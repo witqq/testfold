@@ -61,6 +61,7 @@ src/
 │   └── index.ts          # Exports
 ├── core/                 # Core runner logic
 │   ├── runner.ts         # TestRunner class
+│   ├── run-artifacts.ts  # Run directories, suite paths and history retention
 │   ├── orchestrator.ts   # Suite orchestration
 │   ├── executor.ts       # Command execution
 │   └── index.ts          # Exports
@@ -105,17 +106,17 @@ The package check creates a tarball below `test-results/package/`, installs that
 
 ## Migration from Local Test Scripts
 
-Projects with custom `tests/scripts/run-all-tests.js` can migrate to testfold:
+To replace a local test script, install Testfold in the consuming project. Keep the test frameworks and their configuration in that project.
 
-### 1. Install
+### Install Testfold
 
 ```bash
-npm link testfold
+npm install --save-dev testfold
 ```
 
-### 2. Create config
+### Configure suite output
 
-`testfold.config.ts`:
+Create `test-runner.config.ts` in the project root. Keep the suites you use. These commands assume a POSIX shell.
 
 ```typescript
 import type { Config } from 'testfold';
@@ -128,13 +129,14 @@ const config: Config = {
       name: 'Unit',
       type: 'jest',
       command:
-        'node --experimental-vm-modules node_modules/jest/bin/jest.js --json --outputFile test-results/unit.json',
+        'node --experimental-vm-modules node_modules/jest/bin/jest.js --json --outputFile "$TESTFOLD_RESULT_FILE"',
       resultFile: 'unit.json',
     },
     {
       name: 'E2E',
       type: 'playwright',
-      command: 'npx playwright test --reporter=json',
+      command:
+        'npx playwright test --reporter=json --output="$TESTFOLD_ARTIFACTS_DIR/playwright" > "$TESTFOLD_RESULT_FILE"',
       resultFile: 'playwright-report.json',
     },
   ],
@@ -143,34 +145,50 @@ const config: Config = {
 export default config;
 ```
 
-### 3. Update npm scripts
+Use distinct filenames for `resultFile` and `logFile`, without directory components. The log defaults to the result filename with `.log` appended. Suite names must be valid filenames and remain unique after Unicode normalization, lowercasing and replacing whitespace runs with hyphens.
+
+Testfold gives each command a `TESTFOLD_RUN_ID`, an absolute `TESTFOLD_RESULT_FILE` for the parser and a suite directory in `TESTFOLD_ARTIFACTS_DIR`. Put bundles, screenshots and videos under that directory. Separate invocations can run the same suite concurrently. Your project must isolate any other shared resources, such as ports or databases.
+
+### Update the npm script
 
 ```json
 {
   "scripts": {
-    "test": "node --import tsx tests/scripts/run-all-tests.js"
+    "test": "testfold"
   }
 }
 ```
 
-### 4. Replace run-all-tests.js
+Run `npm test` for all configured suites or `npm test -- unit` for the Jest suite above. Before execution, the CLI writes `TESTFOLD_RUN:` followed by JSON containing `runId` and the absolute `runDir` to stderr.
+
+If your project needs a JavaScript wrapper, use the API in an ES module. The `onRunStart` callback exposes the same location before the commands run.
 
 ```javascript
 import { TestRunner } from 'testfold';
 
 const runner = await TestRunner.fromConfigFile();
-const results = await runner.run();
-process.exit(results.exitCode);
+const results = await runner.run(undefined, {
+  onRunStart: ({ runId, runDir }) => console.error(runId, runDir),
+});
+process.exitCode = results.exitCode;
 ```
 
-### 5. Artifacts
+### Find and retain evidence
 
-After migration:
+Use the reported `runDir` to open `test-results/runs/<runId>/`. With the configuration above, look for these files relative to that directory.
 
-- `summary.json` - aggregated results
-- `test-results/*.json` - raw parser output
-- `test-results/*.log` - stdout/stderr
-- `test-results/failures/*.md` - failure reports per test
+- `summary.json` contains the aggregate `success` and `exitCode`, counts and suite paths. Check the status even if the failure count is zero.
+- `artifacts/suites/unit/unit.json` and `artifacts/suites/unit/unit.json.log` contain the Jest report and command log.
+- `artifacts/suites/e2e/playwright-report.json` contains the Playwright report. Playwright writes its test output under `artifacts/suites/e2e/playwright/`.
+- `artifacts/failures/<suite>/` contains Markdown reports for failures.
+
+Testfold keeps separate histories by local working directory, config path, environment and selected suite set. Each history retains the latest full success. Partial runs share two slots for the most recent distinct successful selections. A repeat success replaces the result for that selection.
+
+File filters, grep, inverse grep and arguments after `--` count as partial selections. For filters applied inside your command, supply a stable `TESTFOLD_SELECTION` value or the API option `selection`. This label identifies the selection for retention. Your command still applies the filter.
+
+Testfold keeps the first and latest unresolved failure for each selection. A successful rerun of that same selection must explicitly pass all known failed tests. Missing and skipped tests leave the failures unresolved. The successful run records recovered run IDs, exit codes and totals in `run.json`.
+
+Use `TESTFOLD_KEEP=1 npm test` or `{ keep: true }` at launch to preserve a run and its links across future cleanups. Pinned runs and unresolved selections can accumulate. Cleanup at completion can reclaim interrupted runs once their processes have stopped. It skips unrecognized directories and runs whose writers may still be active.
 
 ## Contribution and release contracts
 

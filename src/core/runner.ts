@@ -3,9 +3,9 @@
  */
 
 import { resolve } from 'node:path';
-import type { Config, AggregatedResults } from '../config/types.js';
+import type { Config, AggregatedResults, RunContext } from '../config/types.js';
 import { ConfigSchema, type ValidatedConfig } from '../config/schema.js';
-import { loadConfig } from '../config/loader.js';
+import { loadConfig, resolveConfigPath } from '../config/loader.js';
 import { loadEnvFile } from '../config/env-loader.js';
 import { Orchestrator } from './orchestrator.js';
 import { ConsoleReporter } from '../reporters/console.js';
@@ -17,9 +17,15 @@ import { TextReporter } from '../reporters/text.js';
 import { SummaryLogReporter } from '../reporters/summary-log.js';
 import type { Reporter } from '../reporters/types.js';
 import { loadCustomReporter, isReporterPath } from '../reporters/custom.js';
-import { acquireArtifactsLock, cleanSuiteArtifacts, type SuiteArtifacts } from '../utils/files.js';
+import { finishRun, prepareSuite, startRun } from './run-artifacts.js';
 
 export interface RunOptions {
+  /** Identify an application-specific partial selection in addition to CLI filters. */
+  selection?: string;
+  /** Retain all artifacts for this invocation. */
+  keep?: boolean;
+  /** Receives the unique location before test execution. */
+  onRunStart?: (run: RunContext) => void;
   /** Override config.parallel for this run. */
   parallel?: boolean;
   /** Override config.failFast for this run. */
@@ -45,6 +51,7 @@ export interface RunOptions {
 export class TestRunner {
   private config: ValidatedConfig;
   private cwd: string;
+  private configPath?: string;
 
   constructor(config: Config, cwd?: string) {
     // Validate config
@@ -64,8 +71,11 @@ export class TestRunner {
    * Create runner from config file
    */
   static async fromConfigFile(configPath?: string, cwd?: string): Promise<TestRunner> {
-    const config = await loadConfig(configPath);
-    return new TestRunner(config, cwd);
+    const path = resolveConfigPath(configPath);
+    const config = await loadConfig(path);
+    const runner = new TestRunner(config, cwd);
+    runner.configPath = path;
+    return runner;
   }
 
   /**
@@ -73,49 +83,60 @@ export class TestRunner {
    * @param suiteNames - Optional list of suite names to run
    * @param options - Run options
    */
-  async run(suiteNames?: string[], options: RunOptions = {}): Promise<AggregatedResults> {
+  async run(
+    suiteNames?: string[],
+    options: RunOptions = {},
+  ): Promise<AggregatedResults & RunContext> {
     const cwd = options.cwd ?? this.cwd;
-    const artifactsDir = resolve(cwd, this.config.artifactsDir);
-    const releaseArtifactsLock = await acquireArtifactsLock(artifactsDir);
+    // Load environment-specific .env file
+    let envFileVars: Record<string, string> = {};
+    if (options.env) {
+      const envResult = loadEnvFile(options.env, cwd);
+      envFileVars = envResult.env;
+    }
 
+    // Determine which suites will run
+    const suitesToRun =
+      suiteNames && suiteNames.length > 0
+        ? this.config.suites.filter(
+            (s) => suiteNames.includes(s.name) || suiteNames.includes(s.name.toLowerCase()),
+          )
+        : this.config.suites;
+
+    if (!suitesToRun.length) throw new Error(`No matching suites found: ${suiteNames?.join(', ')}`);
+    const run = await startRun(resolve(cwd, this.config.artifactsDir), suitesToRun, {
+      ...options,
+      cwd,
+      configPath: options.configPath ?? this.configPath,
+    });
+    const context = { runId: run.runId, runDir: run.runDir };
+    let orchestrator: Orchestrator | undefined;
+    let results: AggregatedResults | undefined;
+    let jsonReporter: JsonReporter | undefined;
+    let consoleReporter: ConsoleReporter | null;
     try {
-      // Load environment-specific .env file
-      let envFileVars: Record<string, string> = {};
-      if (options.env) {
-        const envResult = loadEnvFile(options.env, cwd);
-        envFileVars = envResult.env;
-      }
-
-      // Determine which suites will run
-      const suitesToRun =
-        suiteNames && suiteNames.length > 0
-          ? this.config.suites.filter(
-              (s) => suiteNames.includes(s.name) || suiteNames.includes(s.name.toLowerCase()),
-            )
-          : this.config.suites;
-
-      // Clean only artifacts for suites being run (preserves other suites' artifacts)
-      const suiteArtifacts: SuiteArtifacts[] = suitesToRun.map((s) => ({
-        name: s.name,
-        resultFile: s.resultFile,
-        logFile: s.logFile ?? s.resultFile.replace('.json', '.log'),
-      }));
-      await cleanSuiteArtifacts(artifactsDir, suiteArtifacts);
+      options.onRunStart?.({ ...context });
+      const artifactsDir = resolve(run.runDir, 'artifacts');
 
       // Create reporters (use override if provided)
       const reporterNames =
         options.reporter && options.reporter.length > 0 ? options.reporter : this.config.reporters;
-      const reporters = await this.createReporters(artifactsDir, reporterNames, cwd);
+      const output = await this.createReporters(artifactsDir, reporterNames, cwd);
+      consoleReporter = output.consoleReporter;
+      jsonReporter = output.jsonReporter;
 
       // Create and run orchestrator
       const effectiveConfig: ValidatedConfig = {
         ...this.config,
+        artifactsDir,
+        suites: await Promise.all(suitesToRun.map((s) => prepareSuite(context, s))),
         ...(options.parallel !== undefined ? { parallel: options.parallel } : {}),
         ...(options.failFast !== undefined ? { failFast: options.failFast } : {}),
       };
-      const orchestrator = new Orchestrator({
+      orchestrator = new Orchestrator({
         config: effectiveConfig,
-        reporters,
+        run: context,
+        reporters: output.reporters,
         environment: options.env,
         cwd,
         passThrough: options.passThrough,
@@ -125,19 +146,28 @@ export class TestRunner {
         file: options.file,
       });
 
-      return await orchestrator.run(suiteNames);
-    } finally {
-      await releaseArtifactsLock();
+      results = await orchestrator.run();
+      await jsonReporter?.onComplete(results);
+    } catch (error) {
+      const failure = orchestrator?.infrastructureFailure();
+      await finishRun(run, failure);
+      if (failure && !results) await jsonReporter?.onComplete({ ...failure, ...context });
+      throw error;
     }
+    try {
+      await finishRun(run, results);
+    } catch (error) {
+      await jsonReporter?.onComplete({ ...orchestrator.infrastructureFailure(), ...context });
+      throw error;
+    }
+    await consoleReporter?.onComplete(results);
+    return { ...results, ...context };
   }
 
-  private async createReporters(
-    artifactsDir: string,
-    reporterNames: string[],
-    cwd: string,
-  ): Promise<Reporter[]> {
+  private async createReporters(artifactsDir: string, reporterNames: string[], cwd: string) {
     const reporters: Reporter[] = [];
     let consoleReporter: ConsoleReporter | null = null;
+    let jsonReporter: JsonReporter | undefined;
 
     for (const name of reporterNames) {
       // Check if reporter name is a file path (custom reporter)
@@ -153,7 +183,7 @@ export class TestRunner {
           consoleReporter = new ConsoleReporter(artifactsDir);
           break;
         case 'json':
-          reporters.push(new JsonReporter(resolve(artifactsDir, '../summary.json')));
+          jsonReporter = new JsonReporter(resolve(artifactsDir, '../summary.json'));
           break;
         case 'markdown-failures':
           reporters.push(new MarkdownReporter(artifactsDir));
@@ -175,11 +205,15 @@ export class TestRunner {
       }
     }
 
-    // Add console reporter last so it can see all generated artifacts
+    // Publish the final console status only after history has been committed.
     if (consoleReporter) {
-      reporters.push(consoleReporter);
+      reporters.push({
+        onStart: consoleReporter.onStart.bind(consoleReporter),
+        onSuiteComplete: consoleReporter.onSuiteComplete.bind(consoleReporter),
+        onComplete: async () => {},
+      });
     }
 
-    return reporters;
+    return { reporters, consoleReporter, jsonReporter };
   }
 }

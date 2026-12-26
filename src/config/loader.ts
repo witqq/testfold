@@ -10,7 +10,7 @@ import type { Config } from './types.js';
 
 const CONFIG_FILES = ['test-runner.config.ts', 'test-runner.config.js', 'test-runner.config.mjs'];
 
-export async function loadConfig(configPath?: string): Promise<ValidatedConfig> {
+export function resolveConfigPath(configPath?: string): string {
   const cwd = process.cwd();
 
   // If explicit path provided, use it
@@ -19,21 +19,22 @@ export async function loadConfig(configPath?: string): Promise<ValidatedConfig> 
     if (!existsSync(fullPath)) {
       throw new Error(`Config file not found: ${fullPath}`);
     }
-    return loadConfigFile(fullPath);
+    return fullPath;
   }
 
   // Search for config file
   for (const filename of CONFIG_FILES) {
     const fullPath = resolve(cwd, filename);
     if (existsSync(fullPath)) {
-      return loadConfigFile(fullPath);
+      return fullPath;
     }
   }
 
   throw new Error(`No config file found. Create one of: ${CONFIG_FILES.join(', ')}`);
 }
 
-async function loadConfigFile(path: string): Promise<ValidatedConfig> {
+export async function loadConfig(configPath?: string): Promise<ValidatedConfig> {
+  const path = resolveConfigPath(configPath);
   const fileUrl = pathToFileURL(path).href;
 
   // Native Node ESM cannot import .ts files. Use tsx's scoped importer only for

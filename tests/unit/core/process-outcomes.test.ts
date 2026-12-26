@@ -10,7 +10,7 @@ describe('framework completion and report outcomes', () => {
   let environment: TestEnvironment;
   let artifacts: string;
   beforeEach(() => {
-    environment = setupTestEnvironment('process-outcomes');
+    environment = setupTestEnvironment(`process-outcomes-${process.pid}`);
     artifacts = resolve(environment.tempDir, 'artifacts');
   });
   afterEach(() => environment.cleanup());
@@ -43,13 +43,17 @@ describe('framework completion and report outcomes', () => {
     };
   }
 
+  function reportCommand(report: unknown, ending: string, command = 'node') {
+    const body = `require('node:fs').writeFileSync(process.env.TESTFOLD_RESULT_FILE,${JSON.stringify(JSON.stringify(report))});${ending}`;
+    return appendShellArgs(command, ['-e', body]);
+  }
+
   async function run(
     report: unknown,
     ending = 'process.exit(0)',
     overrides: Partial<Suite> = {},
     file?: string[],
   ) {
-    const body = `require('node:fs').writeFileSync(${JSON.stringify(join(artifacts, 'result.json'))},${JSON.stringify(JSON.stringify(report))});${ending}`;
     const runner = new TestRunner({
       artifactsDir: artifacts,
       parallel: false,
@@ -59,7 +63,7 @@ describe('framework completion and report outcomes', () => {
           name: 'framework',
           type: 'jest',
           resultFile: 'result.json',
-          command: appendShellArgs('node', ['-e', body]),
+          command: reportCommand(report, ending),
           ...overrides,
         },
       ],
@@ -75,7 +79,7 @@ describe('framework completion and report outcomes', () => {
     expect(result.suites[0]?.failures).toEqual(
       expect.arrayContaining([expect.objectContaining({ error: expect.stringContaining('7') })]),
     );
-    const summary = JSON.parse(await readFile(join(artifacts, '../summary.json'), 'utf8'));
+    const summary = JSON.parse(await readFile(join(result.runDir, 'summary.json'), 'utf8'));
     expect(summary.success).toBe(false);
   });
 
@@ -158,24 +162,25 @@ describe('framework completion and report outcomes', () => {
 
   it('exits the built CLI unsuccessfully when passing JSON hides a failed child', async () => {
     const configPath = resolve(environment.tempDir, 'test-runner.config.mjs');
-    const body = `require('node:fs').writeFileSync(${JSON.stringify(join(artifacts, 'result.json'))},${JSON.stringify(JSON.stringify(jestReport(1)))});process.exit(7)`;
     await writeFile(
       configPath,
-      `export default ${JSON.stringify({ artifactsDir: artifacts, reporters: ['json'], suites: [{ name: 'framework', type: 'jest', resultFile: 'result.json', command: appendShellArgs('node', ['-e', body]) }] })};`,
+      `export default ${JSON.stringify({ artifactsDir: artifacts, reporters: ['json'], suites: [{ name: 'framework', type: 'jest', resultFile: 'result.json', command: reportCommand(jestReport(1), 'process.exit(7)') }] })};`,
     );
     const child = spawnSync(process.execPath, [resolve('dist/cli/index.js'), '-c', configPath], {
       encoding: 'utf8',
     });
     expect(child.status).toBe(2);
-    const summary = JSON.parse(await readFile(join(artifacts, '../summary.json'), 'utf8'));
+    const announcement = child.stderr.match(/^TESTFOLD_RUN:(.+)$/m);
+    expect(announcement).toBeTruthy();
+    const { runDir } = JSON.parse(announcement![1]!);
+    const summary = JSON.parse(await readFile(join(runDir, 'summary.json'), 'utf8'));
     expect(summary.success).toBe(false);
     expect(summary.totals).toMatchObject({ passed: 1, failed: 0 });
   });
 
   it('rejects a framework interrupted by a signal even when failed assertions exist', async () => {
-    const body = `require('node:fs').writeFileSync(${JSON.stringify(join(artifacts, 'result.json'))},${JSON.stringify(JSON.stringify(jestReport(1, 1)))});process.kill(process.pid,'SIGTERM')`;
     const result = await run(jestReport(), 'process.exit(0)', {
-      command: appendShellArgs('exec node', ['-e', body]),
+      command: reportCommand(jestReport(1, 1), "process.kill(process.pid,'SIGTERM')", 'exec node'),
     });
     expect(result.success).toBe(false);
     expect(result.exitCode).toBe(2);

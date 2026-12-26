@@ -3,7 +3,7 @@
  */
 
 import { existsSync, readdirSync } from 'node:fs';
-import { join, basename } from 'node:path';
+import { join, resolve } from 'node:path';
 import type { Reporter } from './types.js';
 import type { AggregatedResults, Suite, SuiteResult } from '../config/types.js';
 
@@ -30,19 +30,11 @@ export class ConsoleReporter implements Reporter {
     this.startTime = Date.now();
 
     console.log();
-    console.log(
-      `${colors.cyan}${'='.repeat(50)}${colors.reset}`,
-    );
-    console.log(
-      `${colors.cyan}${colors.bold}  TEST RUNNER${colors.reset}`,
-    );
-    console.log(
-      `${colors.cyan}${'='.repeat(50)}${colors.reset}`,
-    );
+    console.log(`${colors.cyan}${'='.repeat(50)}${colors.reset}`);
+    console.log(`${colors.cyan}${colors.bold}  TEST RUNNER${colors.reset}`);
+    console.log(`${colors.cyan}${'='.repeat(50)}${colors.reset}`);
     console.log();
-    console.log(
-      `${colors.gray}Running ${suites.length} suite(s)...${colors.reset}`,
-    );
+    console.log(`${colors.gray}Running ${suites.length} suite(s)...${colors.reset}`);
     console.log();
   }
 
@@ -70,9 +62,7 @@ export class ConsoleReporter implements Reporter {
         }
       }
       if (result.failures.length > 3) {
-        console.log(
-          `  ${colors.gray}... and ${result.failures.length - 3} more${colors.reset}`,
-        );
+        console.log(`  ${colors.gray}... and ${result.failures.length - 3} more${colors.reset}`);
       }
     }
   }
@@ -92,13 +82,9 @@ export class ConsoleReporter implements Reporter {
     const totalTime = Date.now() - this.startTime;
 
     console.log();
-    console.log(
-      `${colors.cyan}${'─'.repeat(50)}${colors.reset}`,
-    );
+    console.log(`${colors.cyan}${'─'.repeat(50)}${colors.reset}`);
     console.log(`${colors.bold}  SUMMARY${colors.reset}`);
-    console.log(
-      `${colors.cyan}${'─'.repeat(50)}${colors.reset}`,
-    );
+    console.log(`${colors.cyan}${'─'.repeat(50)}${colors.reset}`);
     console.log();
 
     // Table header
@@ -136,13 +122,9 @@ export class ConsoleReporter implements Reporter {
 
     // Final status
     if (results.success) {
-      console.log(
-        `${colors.green}${colors.bold}✓ ALL TESTS PASSED${colors.reset}`,
-      );
+      console.log(`${colors.green}${colors.bold}✓ ALL TESTS PASSED${colors.reset}`);
     } else {
-      console.log(
-        `${colors.red}${colors.bold}✗ TESTS FAILED${colors.reset}`,
-      );
+      console.log(`${colors.red}${colors.bold}✗ TESTS FAILED${colors.reset}`);
     }
 
     console.log();
@@ -185,9 +167,7 @@ export class ConsoleReporter implements Reporter {
         errorPatterns.set(pattern, (errorPatterns.get(pattern) ?? 0) + 1);
       }
     }
-    const topPatterns = [...errorPatterns.entries()]
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 5);
+    const topPatterns = [...errorPatterns.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5);
 
     console.log(`${colors.cyan}${'─'.repeat(50)}${colors.reset}`);
     console.log('=== AGENT INSTRUCTIONS ===');
@@ -207,7 +187,7 @@ export class ConsoleReporter implements Reporter {
     console.log('Suggested actions:');
     console.log('  1. Review the FAILURES section above for details');
     console.log('  2. Use RE-RUN INSTRUCTIONS to reproduce failures');
-    console.log('  3. Check log files in test-results/ for full output');
+    console.log(`  3. Check log files in ${results.runDir ?? 'test-results/'} for full output`);
     if (results.exitCode === 2) {
       console.log('  4. Exit code 2 indicates infrastructure error — check test setup');
     } else if (results.exitCode === 3) {
@@ -223,6 +203,8 @@ export class ConsoleReporter implements Reporter {
    */
   private printJsonSummary(results: AggregatedResults): void {
     const summary = {
+      runId: results.runId,
+      runDir: results.runDir,
       success: results.success,
       passed: results.totals.passed,
       failed: results.totals.failed,
@@ -237,7 +219,8 @@ export class ConsoleReporter implements Reporter {
    * Print consolidated failure list across all suites
    */
   private printConsolidatedFailures(results: AggregatedResults): void {
-    const allFailures: Array<{ suite: string; testName: string; filePath: string; error: string }> = [];
+    const allFailures: Array<{ suite: string; testName: string; filePath: string; error: string }> =
+      [];
 
     for (const suite of results.suites) {
       for (const failure of suite.failures) {
@@ -258,7 +241,9 @@ export class ConsoleReporter implements Reporter {
     console.log();
 
     for (const f of allFailures) {
-      console.log(`${colors.red}✗${colors.reset} ${colors.bold}[${f.suite}]${colors.reset} ${f.testName}`);
+      console.log(
+        `${colors.red}✗${colors.reset} ${colors.bold}[${f.suite}]${colors.reset} ${f.testName}`,
+      );
       if (f.filePath) {
         console.log(`  ${colors.gray}${f.filePath}${colors.reset}`);
       }
@@ -308,9 +293,7 @@ export class ConsoleReporter implements Reporter {
   private printCoverageHint(): void {
     const coveragePath = join(process.cwd(), 'coverage');
     if (existsSync(coveragePath)) {
-      console.log(
-        `${colors.cyan}📊 Coverage data available: ${coveragePath}${colors.reset}`,
-      );
+      console.log(`${colors.cyan}📊 Coverage data available: ${coveragePath}${colors.reset}`);
       console.log();
     }
   }
@@ -320,15 +303,10 @@ export class ConsoleReporter implements Reporter {
 
     // Collect known artifacts from results
     for (const suite of results.suites) {
-      // Result file
-      if (existsSync(join(this.artifactsDir!, basename(suite.resultFile)))) {
-        artifacts.push(suite.resultFile);
-      }
-
-      // Log file
-      const logFileName = basename(suite.logFile);
-      if (existsSync(join(this.artifactsDir!, logFileName))) {
-        artifacts.push(logFileName);
+      for (const file of [suite.resultFile, suite.logFile]) {
+        if (!file) continue;
+        const path = resolve(this.artifactsDir!, file);
+        if (existsSync(path)) artifacts.push(path);
       }
 
       // Failure reports
@@ -337,11 +315,9 @@ export class ConsoleReporter implements Reporter {
         const failuresDir = join(this.artifactsDir!, 'failures', sanitizedName);
         if (existsSync(failuresDir)) {
           try {
-            const failureFiles = readdirSync(failuresDir).filter((f) =>
-              f.endsWith('.md'),
-            );
+            const failureFiles = readdirSync(failuresDir).filter((f) => f.endsWith('.md'));
             for (const f of failureFiles) {
-              artifacts.push(`failures/${sanitizedName}/${f}`);
+              artifacts.push(join(failuresDir, f));
             }
           } catch {
             // Ignore directory read errors
@@ -352,13 +328,13 @@ export class ConsoleReporter implements Reporter {
 
     // Check for timing.json
     if (existsSync(join(this.artifactsDir!, 'timing.json'))) {
-      artifacts.push('timing.json');
+      artifacts.push(join(this.artifactsDir!, 'timing.json'));
     }
 
     // Check for summary.json (in parent dir)
     const summaryPath = join(this.artifactsDir!, '..', 'summary.json');
     if (existsSync(summaryPath)) {
-      artifacts.push('../summary.json');
+      artifacts.push(summaryPath);
     }
 
     if (artifacts.length === 0) return;

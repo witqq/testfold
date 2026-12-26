@@ -35,9 +35,10 @@ testfold is a unified test runner that orchestrates multiple test frameworks (Je
 
 ### Core Layer (`src/core/`)
 
-- **runner.ts** - `TestRunner` class, main entry point. Creates reporters (built-in + custom from file paths)
+- **runner.ts** - `TestRunner` selects suites, creates reporters for each invocation and publishes the final result
+- **run-artifacts.ts** - Allocates run and suite directories, records completion and rotates local history
 - **orchestrator.ts** - Coordinates suite execution (parallel/sequential), guard-aware hooks, filter flag passing, and `--file` coverage: a requested file that selected no test in any selected suite fails the run with exit code 2
-- **executor.ts** - Spawns child processes with `detached: true`, captures output. SIGKILL escalation on timeout, workers→maxWorkers mapping, progress streaming via onOutput callback
+- **executor.ts** - Registers detached child processes for cleanup, captures output, streams progress and escalates timeouts to SIGKILL on POSIX
 
 ### Parsers (`src/parsers/`)
 
@@ -62,7 +63,7 @@ testfold is a unified test runner that orchestrates multiple test frameworks (Je
 
 - **ansi.ts** - Strip ANSI escape codes
 - **sanitize.ts** - Sanitize strings for filenames
-- **files.ts** - Directory cleanup, file writing
+- **files.ts** - File operations, history lock and process checks
 - **file-filters.ts** - Matches `--file` filters against the test files each suite ran; used by the orchestrator to fail runs where a requested file selected no test
 
 ### CLI (`src/cli/`)
@@ -76,27 +77,22 @@ testfold is a unified test runner that orchestrates multiple test frameworks (Je
 1. Config Loading
    config file → loader.ts → schema validation → ValidatedConfig
 
-2. Test Execution
-   ValidatedConfig → TestRunner → Orchestrator
+2. TestRunner.run()
+   Select suites → create RunContext { runId, runDir } → onRunStart
+   Create reporters → prepare suite paths and environment
 
-   Orchestrator:
-   ├── For each suite (parallel or sequential):
-   │   └── Executor.execute(suite.command)
-   │       ├── Spawn process
-   │       ├── Capture stdout/stderr
-   │       └── Write log file
-   │
-   └── For each completed suite:
-       └── Parser.parse(resultFile, logFile)
-           └── ParseResult { passed, failed, failures[] }
+3. Orchestrator.run()
+   onStart(suites) → beforeAll(run)
+   For each suite (parallel or sequential):
+   ├── beforeSuite(suite)
+   ├── executeCommand → framework report and captured log
+   └── Parser.parse(resultFile, logFile) + process outcome → afterSuite
+   onSuiteComplete for each result (deferred until coverage is known with --file)
+   Aggregate results → afterAll → reporter completion callbacks
 
-3. Reporting
-   ParseResult[] → AggregatedResults
-
-   For each Reporter:
-   ├── onStart(suites)
-   ├── onSuiteComplete(suite, result)
-   └── onComplete(aggregated)
+4. TestRunner finalization
+   JSON summary → publish history and retire obsolete runs → console summary
+   Return AggregatedResults with runId and runDir
 ```
 
 ## Key Interfaces
@@ -110,8 +106,8 @@ interface Config {
   suites: Suite[];
   parallel?: boolean;
   failFast?: boolean;
-  reporters?: ReporterType[];
-  hooks?: Hooks;
+  reporters?: string[];
+  hooks?: HooksConfig;
 }
 
 interface Suite {
@@ -119,10 +115,12 @@ interface Suite {
   type: 'jest' | 'playwright' | 'custom';
   command: string;
   resultFile: string;
+  logFile?: string;
   timeout?: number;
   workers?: number;
   env?: Record<string, string>;
-  environments?: Record<string, EnvironmentConfig>;
+  environments?: Record<string, SuiteEnvironment>;
+  parser?: string;
 }
 ```
 
@@ -130,7 +128,7 @@ interface Suite {
 
 ```typescript
 interface Parser {
-  parse(jsonPath: string, logPath: string): Promise<ParseResult>;
+  parse(jsonPath: string, logPath?: string): Promise<ParseResult>;
 }
 
 interface ParseResult {
@@ -140,6 +138,9 @@ interface ParseResult {
   duration: number;
   success: boolean;
   failures: FailureDetail[];
+  errorCategory?: ErrorCategory;
+  testResults?: TestResult[];
+  testFiles?: string[];
 }
 ```
 
@@ -149,7 +150,7 @@ interface ParseResult {
 interface Reporter {
   onStart(suites: Suite[]): void;
   onSuiteComplete(suite: Suite, result: SuiteResult): void;
-  onComplete(results: AggregatedResults): Promise<void> | void;
+  onComplete(results: AggregatedResults): Promise<void>;
 }
 ```
 
@@ -157,62 +158,85 @@ interface Reporter {
 
 ### Custom Parsers
 
-Implement `Parser` interface:
-
-```typescript
-class CustomParser implements Parser {
-  async parse(jsonPath: string, logPath: string): Promise<ParseResult> {
-    // Parse custom format
-  }
-}
-```
+Implement `Parser` and read the paths passed to `parse`. Use stable file paths and test names in `testResults`. If the list omits failed assertions, report each one through `failures` with `filePath` and `testName`. On a successful retry, include matching `file` and `name` entries with `status: 'passed'` in `testResults` so Testfold can verify recovery. Classify infrastructure errors and timeouts separately from assertion failures.
 
 ### Custom Reporters
 
-Implement `Reporter` interface:
+Testfold passes `<runDir>/artifacts` to the constructor of a default-exported reporter class. A reporter exported as an object can use `results.runDir` at completion. Keep per-run state separate when invocations overlap.
 
 ```typescript
-class SlackReporter implements Reporter {
-  onStart(suites: Suite[]) { /* notify */ }
-  onSuiteComplete(suite: Suite, result: SuiteResult) { /* notify */ }
-  async onComplete(results: AggregatedResults) { /* send summary */ }
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import type { AggregatedResults, Reporter } from 'testfold';
+
+export default class StatusReporter implements Reporter {
+  private readonly outputDir: string;
+  constructor(outputDir: string) {
+    this.outputDir = outputDir;
+  }
+  onStart() {}
+  onSuiteComplete() {}
+  async onComplete(results: AggregatedResults) {
+    await writeFile(join(this.outputDir, 'exit-code.txt'), String(results.exitCode));
+  }
 }
 ```
 
 ### Hooks
 
 ```typescript
-interface GuardResult {
-  ok: boolean;
-  error?: string;
-}
+import type { HooksConfig } from 'testfold';
 
-hooks: {
-  beforeAll: async () => { /* global setup */ },
-  afterAll: async (results) => { /* global cleanup */ },
-  beforeSuite: async (suite) => { /* suite setup, return GuardResult to gate */ },
-  afterSuite: async (suite, result) => { /* suite cleanup, return GuardResult to gate */ }
-}
+export const hooks: HooksConfig = {
+  beforeAll: async (run) => {
+    console.log('Starting', run.runId, run.runDir);
+  },
+  beforeSuite: async (suite) => {
+    console.log('Report destination', suite.env?.TESTFOLD_RESULT_FILE);
+  },
+  afterSuite: async (suite, result) => {
+    console.log(suite.name, result.logFile);
+  },
+  afterAll: async (results) => {
+    console.log('Suites completed', results.runId);
+  },
+};
 ```
 
-`beforeSuite`/`afterSuite` can return `GuardResult`. If `{ ok: false }`, the suite is marked failed regardless of test results.
+`beforeSuite` and `afterSuite` receive the prepared suite, including its command paths in `suite.env`. Either hook can return a `GuardResult` such as `{ ok: false, error: 'Setup failed' }` to fail the suite. A failed `beforeSuite` guard prevents execution and leaves the result and log paths empty in `SuiteResult`.
 
 ## Artifact Management
 
-When running specific suites (`testfold unit`), only artifacts for those suites are cleaned before execution. Artifacts from other suites are preserved:
+Each `TestRunner.run()` allocates a unique ID and an absolute `runDir` under the configured `artifactsDir`. The API exposes both through `onRunStart` before execution. The CLI writes the same JSON object after `TESTFOLD_RUN:` on stderr. A dry run prints the plan without allocating a directory.
 
 ```
-test-results/
-  unit.json        # Cleaned (unit suite running)
-  unit.log         # Cleaned
-  integration.json # Preserved (not running)
-  integration.log  # Preserved
-  failures/
-    unit/          # Cleaned
-    integration/   # Preserved
+<artifactsDir>/runs/<runId>/
+  run.json                         # Local history record
+  summary.json                     # JSON reporter
+  artifacts/
+    suites/ui-tests/               # Suite named "UI Tests"
+      results.json                 # Configured resultFile
+      results.json.log             # Default logFile
+    failures/ui-tests/             # Markdown reporter on failure
+    timing.json                    # Timing reporter
 ```
 
-This allows incremental test runs without losing results from previous suite executions.
+Suite names, `resultFile` and optional `logFile` must be single filename components. Suite names must stay unique after Unicode normalization, lowercasing and replacing whitespace runs with hyphens. The log defaults to `<resultFile>.log` and must differ from the result file.
+
+The child receives `TESTFOLD_RUN_ID`, the absolute report path in `TESTFOLD_RESULT_FILE` and its suite directory in `TESTFOLD_ARTIFACTS_DIR`. Write the framework report to that path and place related bundles, screenshots and video under the suite directory. Testfold rotates the entire run together. Projects coordinate shared services and manage files written elsewhere.
+
+### Retention
+
+Within one artifact root on one host, Testfold groups runs by working directory, resolved config path (when supplied), environment name and selected suite names and types. The CLI and `TestRunner.fromConfigFile()` use the resolved path even for auto-discovered configs. Selecting only one suite creates a separate history from running it alongside other suites.
+
+File filters, grep patterns, inverted grep patterns and pass-through arguments identify partial selections. For filters applied by the application, supply a stable `selection` option or `TESTFOLD_SELECTION`. This labels the selection for retention. The application still applies its filter.
+
+- Each group keeps the latest unfiltered success and the latest success for each of the two most recently successful distinct partial selections, in completion order.
+- For each exact selection, including the unfiltered one, Testfold keeps the first and latest unresolved failures. A successful retry must explicitly pass every known failed assertion, including those from intermediate failures. The identity includes suite, file and test name. Playwright prefixes the name with the project ID or project name when available. Missing and skipped assertions leave the evidence in place.
+- After recovery, the successful run records the retained failures' IDs, exit codes and available totals in `run.json` under `recovered`. These entries remain only as long as that successful run.
+- `keep: true` or `TESTFOLD_KEEP=1` pins the whole invocation outside rotation. Pinned runs and the number of distinct unresolved selections have no automatic size limit.
+
+Commands can overlap even for identical selections. Testfold locks history only while publishing results and moving obsolete directories aside. Recursive deletion happens after release. A later completion in the same group can reclaim an abandoned run once the runner and registered writers have exited. On POSIX, this includes child process groups. Pending registrations, unrecognized directories and records from another host are left alone.
 
 ## Error Handling
 
@@ -222,4 +246,4 @@ This allows incremental test runs without losing results from previous suite exe
 - Successful suites require a zero process exit, a valid successful parser result, and executed passing tests. Process interruption, enforced timeout and Playwright global errors prevent success even when parsed assertion failures are zero.
 - Completion diagnostics preserve partial assertion counts. Aggregate success requires every suite to succeed and its semantic exit code to be zero; consumers must not infer success from assertion counts alone.
 - Invalid custom categories or file metadata fail before downstream filter/reporter consumption. Incomplete process results leave file inventories unknown, so partial output cannot establish an unmatched-file failure.
-- File system errors logged but don't crash the runner
+- A custom reporter exception or history lock failure rejects `run()` and the CLI exits with code 2. When available, the JSON reporter records the infrastructure failure. The console prints its final `TESTFOLD_RESULT:` line only after history publication succeeds. Failures to move or delete obsolete directories produce warnings.

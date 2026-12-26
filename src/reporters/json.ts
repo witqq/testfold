@@ -34,8 +34,11 @@ export class JsonReporter implements Reporter {
     }
 
     const output = {
+      runId: results.runId,
+      runDir: results.runDir,
       timestamp: new Date().toISOString(),
       success: results.success,
+      exitCode: results.exitCode,
       passRate: results.passRate,
       totals: results.totals,
       failedTests,

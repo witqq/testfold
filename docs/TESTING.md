@@ -10,6 +10,9 @@
 ## Running Tests
 
 ```bash
+# Refresh dist/ for the self-test and tests that spawn the built CLI
+npm run build
+
 # Self-hosted unit suite through Testfold
 npm test
 
@@ -25,64 +28,42 @@ npm run verify
 
 ## Self-Testing
 
-The module tests itself using its own `TestRunner`:
-
-```bash
-npm test
-```
-
-This runs `tests/scripts/run-all-tests.js`, which:
-
-1. Loads `test-runner.config.ts`
-2. Creates `TestRunner.fromConfigFile()`
-3. Executes configured suites
-4. Outputs console summary table
-5. Generates `summary.json`
+`npm test` runs `tests/scripts/run-all-tests.js`. The script loads `test-runner.config.ts` through the built `TestRunner.fromConfigFile()`, runs the Unit suite and exits with 0 on success or 1 on failure. Use the result's `exitCode` for the more specific Testfold status.
 
 `npm run test:integration` runs the separate repository integration suite with Node's ESM VM support. `npm run verify` combines type checking, lint, both test routes, workflow validation, and the isolated npm candidate check.
 
 ### Configuration
 
-`test-runner.config.ts`:
+The self-test uses this configuration in `test-runner.config.ts`. The shell expands `TESTFOLD_RESULT_FILE` to the report path for this invocation.
 
 ```typescript
+import type { Config } from './src/config/types.js';
+
 const config: Config = {
   artifactsDir: './test-results',
-  reporters: ['console', 'json'],
+  parallel: false,
+  failFast: false,
+  reporters: ['console', 'json', 'markdown-failures', 'timing'],
   suites: [
     {
       name: 'Unit',
       type: 'jest',
-      command: 'node --experimental-vm-modules node_modules/jest/bin/jest.js ...',
+      command:
+        'node --experimental-vm-modules node_modules/jest/bin/jest.js --config jest.config.js --testPathPatterns tests/unit --json --outputFile "$TESTFOLD_RESULT_FILE"',
       resultFile: 'unit.json',
+      timeout: 120000,
     },
   ],
 };
+
+export default config;
 ```
 
 ### Output
 
-Console summary:
+The console reporter ends its summary with `TESTFOLD_RESULT:` followed by JSON. Read `runId` and `runDir` from that line. Open `<runDir>/summary.json` for `success`, `exitCode`, `totals` and per-suite details. Each executed suite lists absolute `resultFile` and `logFile` paths.
 
-```
-Suite                Passed  Failed  Skipped    Time
-───────────────────────────────────────────────────────
-Unit                    37      0       0    0.4s
-───────────────────────────────────────────────────────
-TOTAL                   37      0       0    1.2s
-
-✓ ALL TESTS PASSED
-```
-
-JSON summary (`summary.json`):
-
-```json
-{
-  "success": true,
-  "passRate": 100,
-  "totals": { "passed": 37, "failed": 0, "skipped": 0 }
-}
-```
+When testing the CLI directly, capture `TESTFOLD_RUN:` on stderr before the command starts. It supplies the same ID and directory even when the console reporter is disabled. Wait for the process to exit before checking the final status. An infrastructure error can prevent the final console line.
 
 ## Completion outcomes
 
@@ -106,7 +87,8 @@ tests/
 │       ├── ansi.test.ts      # ANSI stripping tests
 │       └── sanitize.test.ts  # Filename sanitization tests
 ├── integration/              # Integration tests
-│   └── runner.test.ts        # Full runner tests
+│   ├── run-artifacts.test.ts # Concurrent CLI processes
+│   └── artifact-cleanup.test.ts # Rotation and recovery
 ├── fixtures/                 # Test data
 │   ├── jest/
 │   │   ├── success.json      # Jest success output
@@ -131,11 +113,12 @@ tests/
 ```typescript
 // tests/unit/parsers/jest.test.ts
 import { JestParser } from '../../../src/parsers/jest.js';
-import { resolve } from 'path';
+import { resolve } from 'node:path';
+import { describe, expect, it } from '@jest/globals';
 
 describe('JestParser', () => {
   const parser = new JestParser();
-  const fixturesDir = resolve(__dirname, '../../fixtures/jest');
+  const fixturesDir = resolve('tests/fixtures/jest');
 
   it('should parse successful test results', async () => {
     const result = await parser.parse(
@@ -156,38 +139,54 @@ describe('JestParser', () => {
 
     expect(result.failed).toBeGreaterThan(0);
     expect(result.failures.length).toBeGreaterThan(0);
-    expect(result.failures[0]).toHaveProperty('name');
-    expect(result.failures[0]).toHaveProperty('message');
+    const failure = result.failures[0]!;
+    expect(failure.error).toBeTruthy();
+    expect(result.testResults).toContainEqual(
+      expect.objectContaining({ name: failure.testName, file: failure.filePath, status: 'failed' }),
+    );
   });
 });
 ```
 
 ### Integration Test Example
 
-```typescript
-// tests/integration/runner.test.ts
-import { TestRunner } from '../../src/index.js';
+Use an isolated artifact root and have the command write a real fixture to the assigned report path. This example runs from the repository root in a POSIX shell.
 
-describe('TestRunner', () => {
-  it('should run configured suites', async () => {
+```typescript
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { expect, it } from '@jest/globals';
+import { TestRunner } from '../../src/index.js';
+import { setupTestEnvironment } from '../helpers/test-environment.js';
+
+it('reads the summary for this run', async () => {
+  const env = setupTestEnvironment('summary-' + process.pid);
+  try {
     const runner = new TestRunner({
-      artifactsDir: './test-results/artifacts',
+      artifactsDir: env.tempDir,
       suites: [
         {
           name: 'Unit',
           type: 'jest',
-          command: 'echo "mock"',
+          command: 'cp tests/fixtures/jest/success.json "$TESTFOLD_RESULT_FILE"',
           resultFile: 'unit.json',
         },
       ],
       reporters: ['json'],
     });
 
-    // Test runner initialization
-    expect(runner).toBeDefined();
-  });
+    const { runId, runDir } = await runner.run();
+    const summary = JSON.parse(await readFile(join(runDir, 'summary.json'), 'utf8'));
+    expect(summary).toMatchObject({ runId, runDir, success: true, exitCode: 0 });
+  } finally {
+    env.cleanup();
+  }
 });
 ```
+
+For concurrency tests, wait until both commands have written their own files before releasing either one. Finish them in both orders. For distinct filters, verify that both summaries, reports, logs and media still contain the expected run identifiers. For identical filters, verify that completing one run leaves the other command's directory intact.
+
+For recovery tests, retry the same selection with the failed assertion missing, skipped and then passing. Only the last case should retire the first and latest failure directories. Check `recovered` in the successful run's `run.json` and read a pinned file after rotation to confirm it survived.
 
 ## Test Configuration
 
@@ -217,20 +216,24 @@ Fixtures should represent real-world outputs from the respective test frameworks
 
 ## Test Artifacts
 
-Test runs produce artifacts in `test-results/`:
+The self-test and release checks use separate directories under `test-results/`.
 
 ```
-summary.json                      # Aggregated results
 test-results/
-├── unit.json                     # Unit test results
-├── unit.log                      # Unit test output
-├── integration.json              # Integration test results
-├── integration.log               # Integration test output
+├── runs/<runId>/
+│   ├── run.json                  # History and recovery metadata
+│   ├── summary.json              # Aggregated results
+│   └── artifacts/
+│       ├── suites/unit/
+│       │   ├── unit.json         # Jest results
+│       │   └── unit.json.log     # Captured command output
+│       ├── timing.json
+│       └── failures/unit/        # Markdown reports on failure
 ├── package/                      # Candidate and identity evidence
 └── package-consumers/            # Isolated installed consumers
 ```
 
-The root `summary.json` and the test-owned fixture summary are generated output and ignored by Git. Release evidence, candidate tarballs, and isolated consumers are written below `test-results/package/` and `test-results/package-consumers/`.
+Use `TESTFOLD_KEEP=1 npm test` to preserve the self-test run across [history rotation](ARCHITECTURE.md#retention). The separate integration script runs Jest directly. Its test environments clean up their temporary directories under `test-results/temp/`.
 
 ## Release contract checks
 

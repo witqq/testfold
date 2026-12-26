@@ -2,7 +2,7 @@
 
 ## Project Type
 
-npm-модуль для унифицированного запуска тестов с поддержкой Jest и Playwright.
+Testfold is an npm package for running Jest, Playwright and custom test suites with isolated artifacts for each run.
 
 ## Tech Stack
 
@@ -41,16 +41,19 @@ npm run dev
 
 ### Scripts
 
-| Script | Purpose |
-|--------|---------|
-| `npm run dev` | Watch mode for CLI |
-| `npm run build` | Build TypeScript |
-| `npm test` | Run all tests |
-| `npm run test:unit` | Unit tests only |
-| `npm run lint` | Run ESLint |
-| `npm run format` | Run Prettier |
+| Script                     | Purpose                                   |
+| -------------------------- | ----------------------------------------- |
+| `npm run dev`              | Watch mode for CLI                        |
+| `npm run build`            | Build TypeScript                          |
+| `npm test`                 | Run the unit suite through built Testfold |
+| `npm run test:unit`        | Run Jest unit tests directly              |
+| `npm run test:integration` | Run integration tests                     |
+| `npm run lint`             | Run ESLint                                |
+| `npm run format`           | Run Prettier                              |
 
 ## CLI Usage
+
+These examples assume a consuming project with the named suites, files and reporters. Use `testfold` in npm scripts or `npx testfold` from the project root.
 
 ```bash
 # Basic usage
@@ -80,26 +83,32 @@ testfold unit -- auth                 # If unique match, resolved to full path
 
 ### Exit Codes
 
-| Code | Meaning |
-|------|---------|
-| 0 | All tests passed |
-| 1 | One or more tests failed |
-| 2 | Infrastructure error (config, parse, spawn failure) |
-| 3 | Suite killed by timeout |
+| Code | Meaning                                                                  |
+| ---- | ------------------------------------------------------------------------ |
+| 0    | All selected suites succeeded                                            |
+| 1    | Test failure                                                             |
+| 2    | Infrastructure error, including unmatched file filters or history errors |
+| 3    | Suite timed out                                                          |
 
 ## Testing
 
-### Run tests ONLY via npm scripts:
+### Run tests only via npm scripts
+
 ```bash
-npm test                    # All tests
-npm run test:unit [file]    # Unit only
-npm run test:integration    # Integration only
+npm run build
+npm test
+npm run test:unit -- tests/unit/core/runner.test.ts
+npm run test:integration
 ```
 
-### Test artifacts in `test-results/`:
-- `{category}.json` - structured results
-- `{category}.log` - full output
-- `failures/{category}/` - individual failure reports
+### Self-test artifacts
+
+`npm test` uses the API and maps any failure to exit code 1. For a completed run, read the semantic exit code from the console report or `summary.json`. Use the reported `runDir` to locate this run under `test-results/runs/<runId>/`.
+
+- `summary.json` contains the aggregate result and suite paths.
+- `artifacts/suites/unit/unit.json` and `artifacts/suites/unit/unit.json.log` contain the Jest report and log.
+- `artifacts/failures/unit/` contains individual Markdown failure reports.
+- `artifacts/timing.json` contains test timings.
 
 ## Temporary Files
 
@@ -121,7 +130,7 @@ npm run test:integration    # Integration only
 src/
 ├── index.ts              # Public exports
 ├── config/               # Config loading & validation
-├── core/                 # Runner, orchestrator, executor
+├── core/                 # Runner, run artifacts, orchestrator, executor
 ├── parsers/              # Jest, Playwright, Custom parsers
 ├── reporters/            # Console, JSON, Markdown, Timing, Timing-Text, Text, Summary-Log, Custom reporters
 ├── utils/                # ANSI strip, file ops, sanitization, path resolver, progress formatter
@@ -132,22 +141,15 @@ src/
 
 ### Config Schema (Zod)
 
-```typescript
-const ConfigSchema = z.object({
-  artifactsDir: z.string(),
-  testsDir: z.string().optional().default('./tests'),  // For path prefix resolution
-  suites: z.array(SuiteSchema),
-  parallel: z.boolean().optional().default(true),
-  failFast: z.boolean().optional().default(false),
-  reporters: z.array(z.string()).optional(),
-});
-```
+Use `src/config/schema.ts` for defaults and validation. Configure a nonempty `artifactsDir` and at least one suite. Use filenames without directory components for the suite name, `resultFile` and optional `logFile`. Result and log filenames must differ. Suite names must remain unique after Unicode normalization, lowercasing and replacing whitespace runs with hyphens.
+
+Commands write their report to `TESTFOLD_RESULT_FILE` and additional files under `TESTFOLD_ARTIFACTS_DIR`. Each command also receives `TESTFOLD_RUN_ID`. See [Development Guide](docs/DEVELOPMENT.md#configure-suite-output) for Jest and Playwright examples.
 
 ### Parser Interface
 
 ```typescript
 interface Parser {
-  parse(jsonPath: string, logPath: string): Promise<ParseResult>;
+  parse(jsonPath: string, logPath?: string): Promise<ParseResult>;
 }
 
 interface ParseResult {
@@ -157,56 +159,58 @@ interface ParseResult {
   duration: number;
   success: boolean;
   failures: FailureDetail[];
+  errorCategory?: ErrorCategory;
+  testResults?: TestResult[];
+  testFiles?: string[];
 }
 ```
 
 ### Custom Parser
 
+For a command that writes JSON to stdout, redirect its report to the path supplied by Testfold.
+
 ```typescript
-// Suite config with custom parser
-{
+import type { Suite } from 'testfold';
+
+const suite: Suite = {
   name: 'my-suite',
   type: 'custom',
-  command: 'my-test-runner',
+  command: 'my-test-runner --json > "$TESTFOLD_RESULT_FILE"',
   resultFile: 'results.json',
-  parser: './parsers/my-parser.ts'  // Path to custom parser
-}
-
-// Custom parser module (supports default class, default object, or named 'parser' export)
-import type { Parser, ParseResult } from 'testfold';
-
-export default class MyParser implements Parser {
-  async parse(jsonPath: string, logPath?: string): Promise<ParseResult> {
-    // Parse logic
-    return { passed: 0, failed: 0, skipped: 0, duration: 0, success: false, failures: [] };
-  }
-}
+  parser: './parsers/my-parser.ts',
+};
 ```
+
+Export a default class, default object or named `parser` implementing `Parser`. Use stable file and test names in `failures` and `testResults`. Return individual `passed` results on retries so Testfold can confirm recovery. Playwright test names include a project identifier when available.
 
 ### Reporter Interface
 
 ```typescript
 interface Reporter {
-  onStart(suites: string[]): void;
-  onSuiteComplete(suite: string, result: SuiteResult): void;
-  onComplete(results: AggregatedResults): void;
+  onStart(suites: Suite[]): void;
+  onSuiteComplete(suite: Suite, result: SuiteResult): void;
+  onComplete(results: AggregatedResults): Promise<void>;
 }
 ```
 
+The `onRunStart` option and `beforeAll` hook receive `{ runId, runDir }`. Suite hooks and reporters can read the command paths from `suite.env`. The aggregate result includes the run context. Custom reporter classes receive the run's `artifacts/` directory in their constructor. Keep mutable state local to each invocation.
+
 ### Available Reporters
 
-| Reporter | Output |
-|----------|--------|
-| `console` | Terminal output with colors, test hierarchy, consolidated failures, re-run instructions, agent block, JSON summary line, coverage hint. Progress to stderr |
-| `json` | `summary.json` with failedTests[], errors[], per-suite testResults[] |
-| `markdown-failures` | Per-test failure reports in `failures/` |
-| `timing` | `timing.json` with slowest tests sorted by duration |
-| `timing-text` | Per-suite `.txt` files with top slowest tests and file grouping |
-| `text` | Plain text output for CI (no ANSI, no markdown) |
-| `summary-log` | ANSI-free `test-summary.log` with summary table |
-| Custom path | `./my-reporter.ts` — custom Reporter loaded from file |
+Paths are relative to `runDir`.
 
-## v0.2.0 Features
+| Reporter            | Output                                                              |
+| ------------------- | ------------------------------------------------------------------- |
+| `console`           | Terminal summary, failures, rerun commands and JSON status line     |
+| `json`              | `summary.json` with run context, status, counts, paths and failures |
+| `markdown-failures` | Per-test failure reports in `artifacts/failures/<suite>/`           |
+| `timing`            | `artifacts/timing.json` with slowest tests sorted by duration       |
+| `timing-text`       | `artifacts/<suite>-timing.txt` with slow tests and file grouping    |
+| `text`              | Plain text in `artifacts/results.txt`                               |
+| `summary-log`       | ANSI-free summary table in `artifacts/test-summary.log`             |
+| Custom path         | Reporter loaded from a file such as `./my-reporter.ts`              |
+
+## Run Behavior
 
 ### Graceful Error Recovery
 Orchestrator attempts to parse test results even when executor returns non-zero exit code. Partial results extracted from failed runs.
@@ -216,15 +220,17 @@ Suite success requires zero process exit, valid successful parser output and exe
 ### Environment Routing
 Load environment-specific `.env` files via CLI flag `-e`. Supports static baseUrl or dynamic URL extraction via `urlExtractor` function.
 
-### Per-Suite Artifact Cleanup
-Running a single suite only cleans that suite's artifacts. Previous runs of other suites are preserved.
+### Run retention
+
+Independent invocations can execute the same suite concurrently. Testfold locks history updates only. Projects manage shared resources such as databases and ports.
+
+Each local working directory, config path, environment and selected suite set has a separate history. Testfold keeps the latest full success and two partial successes for distinct selections. A repeat success replaces the result for that selection. File filters, grep, inverse grep and pass-through arguments identify partial selections. Set `TESTFOLD_SELECTION` or `selection` for additional filters applied by the command.
+
+Testfold retains the first and latest unresolved failure per selection. To release their artifacts, a successful retry of that selection must explicitly pass every known failed test. The successful run records recovered IDs, exit codes and totals in `run.json`. Pin evidence at launch with `TESTFOLD_KEEP=1` or `keep: true`. Cleanup skips pinned runs, unrecognized directories and potentially active writers.
 
 ### Path Prefix Resolution
+
 Pass-through arguments that look like file prefixes are resolved to full paths. Single-match prefixes resolved automatically, multi-match kept unchanged.
-
-## Notes
-
-Локальная папка проекта временно называется `claude-test-runner`, но пакет и репозиторий переименованы в `testfold`.
 
 ## Agent-Friendly Features
 
@@ -238,13 +244,15 @@ Exit codes 0-3 instead of boolean. See exit codes table above. `ErrorCategory` o
 On failure, all failing tests across all suites shown in one section with suite name, test name, file path, truncated error.
 
 ### Re-Run Instructions
-Exact CLI commands to re-run failed tests. Framework-appropriate flags, grouped by suite, per-file commands (≤5 unique files).
+
+The console suggests failed suites and individual files when a suite has up to five distinct failing files. Repeat the original filters and environment to verify recovery for the same selection.
 
 ### Agent Instructions Block
 `=== AGENT INSTRUCTIONS ===` delimited block with failure count, affected suites, top error patterns, suggested actions. Only on failure.
 
 ### JSON Summary Line
-`TESTFOLD_RESULT:{json}` as the very last line of console output. Always printed. Contains success, passed, failed, skipped, duration, exitCode.
+
+Before commands start, the CLI writes `TESTFOLD_RUN:{json}` to stderr with `runId` and `runDir`. After history is saved, the console reporter ends its output with `TESTFOLD_RESULT:{json}` containing those fields plus `success`, `passed`, `failed`, `skipped`, `duration` and `exitCode`. If the reporter is disabled or execution throws, use the CLI exit code.
 
 ### Coverage Detection
 Checks for `coverage/` directory in project root. Prints path when found.

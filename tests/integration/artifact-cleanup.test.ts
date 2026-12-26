@@ -1,114 +1,306 @@
-/**
- * Integration tests for per-suite artifact cleanup
- *
- * Tests the full workflow: TestRunner preserves artifacts from other suites
- */
-
-import { join } from 'node:path';
-import { mkdirSync, writeFileSync, rmSync, existsSync, readFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { TestRunner } from '../../src/core/runner.js';
-import type { Config } from '../../src/config/types.js';
+import { setupTestEnvironment, type TestEnvironment } from '../helpers/test-environment.js';
 
-describe('Artifact Cleanup Integration', () => {
-  const testDir = join(process.cwd(), 'test-integration-cleanup');
-  const artifactsDir = join(testDir, 'test-results');
-
-  beforeAll(() => {
-    mkdirSync(artifactsDir, { recursive: true });
-  });
-
-  afterAll(() => {
-    rmSync(testDir, { recursive: true, force: true });
-  });
+describe('retention of command artifacts', () => {
+  let environment: TestEnvironment;
+  let root: string;
+  let runner: TestRunner;
+  const originalEnv = process.env;
 
   beforeEach(() => {
-    // Reset artifacts directory
-    rmSync(artifactsDir, { recursive: true, force: true });
-    mkdirSync(artifactsDir, { recursive: true });
+    process.env = { ...originalEnv };
+    delete process.env.TESTFOLD_KEEP;
+    delete process.env.TESTFOLD_SELECTION;
+    environment = setupTestEnvironment('retention-' + process.pid);
+    const cwd = resolve(environment.tempDir);
+    root = join(cwd, 'test-results');
+    writeFileSync(
+      join(cwd, 'suite.mjs'),
+      `import { copyFileSync, writeFileSync } from 'node:fs';
+       import { join } from 'node:path';
+       const { TESTFOLD_RUN_ID, TESTFOLD_RESULT_FILE, TESTFOLD_ARTIFACTS_DIR } = process.env;
+       copyFileSync('fixture.json', TESTFOLD_RESULT_FILE);
+       const capture = join(TESTFOLD_ARTIFACTS_DIR, 'capture.png');
+       writeFileSync(capture, TESTFOLD_RUN_ID);
+       writeFileSync('capture-path', capture);`,
+    );
+    runner = new TestRunner(
+      {
+        artifactsDir: 'test-results',
+        reporters: ['json'],
+        suites: ['unit', 'integration'].map((name) => ({
+          name,
+          type: 'jest',
+          command: 'node suite.mjs',
+          resultFile: name + '.json',
+        })),
+      },
+      cwd,
+    );
   });
 
-  it('preserves artifacts from other suites when running specific suite', async () => {
-    // Setup: Create pre-existing artifacts for "integration" suite
-    const integrationJson = join(artifactsDir, 'integration.json');
-    const integrationLog = join(artifactsDir, 'integration.log');
-    const integrationFailures = join(artifactsDir, 'failures', 'integration');
-
-    mkdirSync(integrationFailures, { recursive: true });
-    writeFileSync(integrationJson, '{"numPassedTests": 5}');
-    writeFileSync(integrationLog, 'Previous integration run logs');
-    writeFileSync(join(integrationFailures, 'test-1.md'), '# Previous failure');
-
-    // Config with two suites
-    const config: Config = {
-      artifactsDir: './test-results',
-      suites: [
-        {
-          name: 'Unit',
-          type: 'jest',
-          command: 'echo "unit tests" && echo \'{"numPassedTests":1,"numFailedTests":0,"testResults":[]}\'',
-          resultFile: 'unit.json',
-        },
-        {
-          name: 'Integration',
-          type: 'jest',
-          command: 'echo "integration"',
-          resultFile: 'integration.json',
-        },
-      ],
-    };
-
-    const runner = new TestRunner(config, testDir);
-
-    // Run ONLY the "Unit" suite
-    try {
-      await runner.run(['Unit']);
-    } catch {
-      // Expected - echo command won't produce valid JSON
-    }
-
-    // Integration artifacts should be PRESERVED
-    expect(existsSync(integrationJson)).toBe(true);
-    expect(existsSync(integrationLog)).toBe(true);
-    expect(existsSync(integrationFailures)).toBe(true);
-    expect(readFileSync(integrationJson, 'utf-8')).toBe('{"numPassedTests": 5}');
+  afterEach(() => {
+    process.env = originalEnv;
+    environment.cleanup();
   });
 
-  it('cleans only the specified suite artifacts', async () => {
-    // Setup: Create pre-existing artifacts for both suites
-    writeFileSync(join(artifactsDir, 'unit.json'), '{"old": true}');
-    writeFileSync(join(artifactsDir, 'unit.log'), 'Old unit logs');
-    writeFileSync(join(artifactsDir, 'integration.json'), '{"old": true}');
-    writeFileSync(join(artifactsDir, 'integration.log'), 'Old integration logs');
-
-    const config: Config = {
-      artifactsDir: './test-results',
-      suites: [
-        {
-          name: 'Unit',
-          type: 'jest',
-          command: 'echo \'{"numPassedTests":1,"numFailedTests":0,"testResults":[]}\'',
-          resultFile: 'unit.json',
-        },
-        {
-          name: 'Integration',
-          type: 'jest',
-          command: 'echo "integration"',
-          resultFile: 'integration.json',
-        },
-      ],
-    };
-
-    const runner = new TestRunner(config, testDir);
-
-    // Run ONLY "Unit" suite
-    try {
-      await runner.run(['Unit']);
-    } catch {
-      // May fail due to command issues
+  async function run(grep?: string, fail = false, suite = 'unit', retry?: 'passed' | 'pending') {
+    copyFileSync(
+      resolve('tests/fixtures/jest', fail ? 'failures.json' : 'success.json'),
+      join(environment.tempDir, 'fixture.json'),
+    );
+    if (retry) {
+      const path = join(environment.tempDir, 'fixture.json');
+      const report = JSON.parse(readFileSync(resolve('tests/fixtures/jest/failures.json'), 'utf8'));
+      for (const file of report.testResults) {
+        file.status = 'passed';
+        for (const test of file.assertionResults)
+          if (test.status === 'failed') {
+            test.status = retry;
+            test.failureMessages = [];
+          }
+      }
+      report.success = true;
+      report.numPassedTests += retry === 'passed' ? report.numFailedTests : 0;
+      report.numPendingTests = retry === 'pending' ? report.numFailedTests : 0;
+      report.numFailedTests = report.numFailedTestSuites = 0;
+      writeFileSync(path, JSON.stringify(report));
     }
+    const result = await runner.run([suite], { grep });
+    expect(result.exitCode).toBe(fail ? 1 : 0);
+    expect(result.runDir).toBe(join(root, 'runs', result.runId));
+    const capture = readFileSync(join(environment.tempDir, 'capture-path'), 'utf8');
+    expect(readFileSync(capture, 'utf8')).toBe(result.runId);
+    return { runId: result.runId, runDir: result.runDir, capture };
+  }
 
-    // Integration artifacts should still have OLD content
-    expect(readFileSync(join(artifactsDir, 'integration.json'), 'utf-8')).toBe('{"old": true}');
-    expect(readFileSync(join(artifactsDir, 'integration.log'), 'utf-8')).toBe('Old integration logs');
+  function expectRetained(...runs: Awaited<ReturnType<typeof run>>[]) {
+    for (const { capture, runId } of runs) {
+      expect(readFileSync(capture, 'utf8')).toBe(runId);
+    }
+  }
+
+  it('rotates the last full success separately from two recently successful filters', async () => {
+    mkdirSync(root);
+    const legacy = join(root, 'unit.json');
+    writeFileSync(legacy, 'user data');
+    const other = await run(undefined, false, 'integration');
+    const full = await run();
+    const a = await run('A');
+    const b = await run('B');
+    const retry = await run('A');
+    expect(existsSync(a.capture)).toBe(false);
+    expectRetained(b, retry);
+    const c = await run('C');
+    expect(existsSync(b.capture)).toBe(false);
+    expectRetained(full, retry, c);
+    const next = await run();
+    expect(existsSync(full.capture)).toBe(false);
+    expectRetained(other, next, retry, c);
+    expect(readFileSync(legacy, 'utf8')).toBe('user data');
+  });
+
+  it('retains first and last failures until the same external selection passes', async () => {
+    process.env.TESTFOLD_SELECTION = 'part-one';
+    const first = await run('A', true);
+    const middle = await run('A', true);
+    const last = await run('A', true);
+    expect(existsSync(middle.capture)).toBe(false);
+    process.env.TESTFOLD_SELECTION = 'part-two';
+    await run('A');
+    process.env.TESTFOLD_SELECTION = 'part-one';
+    await run('B');
+    expectRetained(first, last);
+    await run('A'); // Same filter, but the failed tests are absent.
+    expectRetained(first, last);
+    await run('A', false, 'unit', 'pending');
+    expectRetained(first, last);
+    const fixed = await run('A', false, 'unit', 'passed');
+    expect(existsSync(first.capture)).toBe(false);
+    expect(existsSync(last.capture)).toBe(false);
+    const record = JSON.parse(readFileSync(join(fixed.runDir, 'run.json'), 'utf8'));
+    expect(record.recovered).toEqual(
+      [last, first].map(({ runId }) =>
+        expect.objectContaining({
+          runId,
+          exitCode: 1,
+          totals: expect.objectContaining({ failed: expect.any(Number) }),
+        }),
+      ),
+    );
+  });
+
+  it('records reporter errors as failures and retains the original test evidence', async () => {
+    writeFileSync(
+      join(environment.tempDir, 'broken.mjs'),
+      "export default {onStart(){},onSuiteComplete(){},async onComplete(){throw Error('report failed')}}",
+    );
+    copyFileSync(
+      resolve('tests/fixtures/jest/failures.json'),
+      join(environment.tempDir, 'fixture.json'),
+    );
+    const dirs: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      await expect(
+        runner.run(['unit'], {
+          grep: 'A',
+          reporter: ['json', './broken.mjs'],
+          onRunStart: ({ runDir }) => dirs.push(runDir),
+        }),
+      ).rejects.toThrow('report failed');
+    }
+    await run('A');
+    expect(existsSync(dirs[1]!)).toBe(false);
+    for (const dir of [dirs[0]!, dirs[2]!]) {
+      expect(JSON.parse(readFileSync(join(dir, 'summary.json'), 'utf8'))).toMatchObject({
+        success: false,
+        exitCode: 2,
+      });
+      expect(JSON.parse(readFileSync(join(dir, 'run.json'), 'utf8'))).toMatchObject({
+        status: 'failed',
+        exitCode: 2,
+        totals: { failed: 2 },
+      });
+    }
+  });
+
+  it('preserves explicitly kept material through recovery and later success rotation', async () => {
+    process.env.TESTFOLD_KEEP = '1';
+    const pinned = await run('A', true);
+    delete process.env.TESTFOLD_KEEP;
+    const fixed = await run('A', false, 'unit', 'passed');
+    const latest = await run('A');
+    expect(existsSync(fixed.capture)).toBe(false);
+    expectRetained(pinned, latest);
+  });
+
+  it.each([
+    'custom',
+    'interrupted',
+    'infra_error',
+    'timeout',
+    'playwright',
+    'expected-failure',
+  ] as const)('requires the same named assertion to pass for %s', async (scenario) => {
+    const expectedFailure = scenario === 'expected-failure';
+    const type = scenario === 'playwright' || expectedFailure ? 'playwright' : 'custom';
+    const cwd = resolve(environment.tempDir);
+    if (scenario === 'interrupted') {
+      writeFileSync(
+        join(cwd, 'interrupted.mjs'),
+        `import './suite.mjs';
+          import { readFileSync } from 'node:fs';
+          if (JSON.parse(readFileSync('fixture.json','utf8')).failed) process.kill(process.pid,'SIGTERM');`,
+      );
+    }
+    writeFileSync(
+      join(cwd, 'parser.mjs'),
+      `import { readFileSync } from 'node:fs';
+      export default { async parse(path) { return JSON.parse(readFileSync(path, 'utf8')); } };`,
+    );
+    const client = new TestRunner(
+      {
+        artifactsDir: root,
+        reporters: ['json'],
+        hooks: { afterSuite: async (_suite, result) => ({ ok: result.failed === 0 }) },
+        suites: [
+          {
+            name: 'checks',
+            type,
+            command: scenario === 'interrupted' ? 'exec node interrupted.mjs' : 'node suite.mjs',
+            parser: './parser.mjs',
+            resultFile: 'report.json',
+          },
+        ],
+      },
+      cwd,
+    );
+    async function check(status: 'failed' | 'skipped' | 'passed') {
+      const failed = Number(status === 'failed');
+      const skipped = Number(status === 'skipped');
+      const report =
+        type === 'custom'
+          ? {
+              passed: 2 - failed - skipped,
+              failed,
+              skipped,
+              duration: 1,
+              success: !failed,
+              errorCategory:
+                failed && (scenario === 'timeout' || scenario === 'infra_error')
+                  ? scenario
+                  : undefined,
+              failures: failed ? [{ testName: 'A', filePath: 'a', error: 'failure' }] : [],
+              testResults: failed
+                ? undefined
+                : [
+                    { name: 'B', file: 'b', status: 'passed', duration: 1 },
+                    { name: 'A', file: 'a', status, duration: 1 },
+                  ],
+            }
+          : {
+              stats: {
+                expected: 2 - failed - skipped,
+                unexpected: failed,
+                skipped,
+                flaky: 0,
+                duration: 1,
+              },
+              suites: [
+                {
+                  title: 'suite',
+                  file: 'a',
+                  specs: [
+                    {
+                      title: 'A',
+                      ok: !failed,
+                      tests: [
+                        {
+                          projectId: 'one',
+                          status: 'expected',
+                          expectedStatus: 'passed',
+                          results: [{ status: 'passed', duration: 1 }],
+                        },
+                        {
+                          projectId: 'two',
+                          status: skipped ? 'skipped' : failed ? 'unexpected' : 'expected',
+                          expectedStatus: expectedFailure ? 'failed' : 'passed',
+                          results: [
+                            {
+                              status:
+                                expectedFailure && !skipped
+                                  ? failed
+                                    ? 'passed'
+                                    : 'failed'
+                                  : status,
+                              duration: 1,
+                            },
+                          ],
+                        },
+                      ],
+                    },
+                  ],
+                },
+              ],
+            };
+      writeFileSync(join(cwd, 'fixture.json'), JSON.stringify(report));
+      const result = await client.run();
+      const failureCode =
+        scenario === 'timeout'
+          ? 3
+          : scenario === 'interrupted' || scenario === 'infra_error'
+            ? 2
+            : 1;
+      expect(result.exitCode).toBe(failed ? failureCode : 0);
+      if (expectedFailure) expect(result.suites[0]?.testResults?.[1]?.status).toBe(status);
+      return result.runDir;
+    }
+    const first = await check('failed');
+    await check('skipped');
+    expect(existsSync(first)).toBe(true);
+    await check('passed');
+    expect(existsSync(first)).toBe(false);
   });
 });

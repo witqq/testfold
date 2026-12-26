@@ -2,13 +2,17 @@
  * Command Executor - runs test commands
  */
 
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { writeFile, mkdir } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import { dirname, join } from 'node:path';
 import type { Suite } from '../config/types.js';
+import { processExists } from '../utils/files.js';
 import { resolvePathPrefix } from '../utils/path-resolver.js';
 
 export interface ExecuteOptions {
+  runDir?: string;
   cwd: string;
   env?: Record<string, string>;
   timeout?: number;
@@ -151,7 +155,7 @@ export async function executeCommand(
 ): Promise<ExecuteResult> {
   const startTime = Date.now();
 
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     // Build command with filter and pass-through arguments
     const filterArgs = buildFilterArgs(suite.type, options);
     const passThrough = options.passThrough ?? [];
@@ -186,21 +190,27 @@ export async function executeCommand(
     };
     delete childEnv.NO_COLOR;
 
-    // detached: true creates a new process group (POSIX only).
-    // On Windows, process group killing is a no-op (caught by try/catch in killProcessGroup).
-    const proc = spawn(actualCommand, {
-      cwd: options.cwd,
-      shell: true,
-      detached: true,
-      env: childEnv,
-    });
-
+    // If the runner dies inside spawn, cleanup must assume a writer may exist.
+    const pending = options.runDir && join(options.runDir, 'child-pending-' + randomUUID());
+    if (pending) writeFileSync(pending, '', { flag: 'wx' });
+    let proc: ChildProcess;
+    try {
+      proc = spawn(actualCommand, {
+        cwd: options.cwd,
+        shell: true,
+        detached: true,
+        env: childEnv,
+      });
+    } catch (error) {
+      if (pending) unlinkSync(pending);
+      throw error;
+    }
     let stdout = '';
     let stderr = '';
     let killed = false;
     let killTimer: ReturnType<typeof setTimeout> | null = null;
 
-    // Timeout handler with SIGKILL escalation
+    // detached creates a process group on POSIX.
     const killProcessGroup = (signal: NodeJS.Signals) => {
       if (proc.pid) {
         try {
@@ -210,6 +220,30 @@ export async function executeCommand(
         }
       }
     };
+
+    let spawnError: Error | undefined;
+    proc.on('error', (error) => {
+      spawnError = error;
+    });
+    if (pending && proc.pid) {
+      const pid = proc.pid;
+      try {
+        renameSync(pending, join(dirname(pending), 'child-' + pid));
+      } catch (error) {
+        // Keep the marker if shutdown is interrupted or the group outlives its leader.
+        proc.once('close', () => {
+          try {
+            if (process.platform === 'win32' || !processExists(-pid)) unlinkSync(pending);
+            reject(error);
+          } catch (cleanupError) {
+            reject(new AggregateError([error, cleanupError], 'Could not register or clear writer'));
+          }
+        });
+        if (process.platform === 'win32') proc.kill('SIGKILL');
+        else killProcessGroup('SIGKILL');
+        return;
+      }
+    }
 
     const timeoutId = options.timeout
       ? setTimeout(() => {
@@ -257,8 +291,6 @@ export async function executeCommand(
 
       const duration = Date.now() - startTime;
 
-      // Write log file
-      await mkdir(dirname(options.logFile), { recursive: true });
       const logContent = [
         `Command: ${actualCommand}`,
         `Exit Code: ${code}`,
@@ -274,31 +306,24 @@ export async function executeCommand(
         .filter(Boolean)
         .join('\n');
 
-      await writeFile(options.logFile, logContent);
+      try {
+        if (pending && !proc.pid) unlinkSync(pending);
+        await mkdir(dirname(options.logFile), { recursive: true });
+        const log = spawnError
+          ? `Error: ${spawnError.message}\n\n${stdout}\n${stderr}`
+          : logContent;
+        await writeFile(options.logFile, log);
+      } catch (error) {
+        reject(error);
+        return;
+      }
 
       resolve({
-        exitCode: killed ? 124 : (code ?? 1),
+        exitCode: killed ? 124 : spawnError ? 1 : (code ?? 1),
         signal,
         timedOut: killed,
         stdout,
-        stderr,
-        duration,
-      });
-    });
-
-    proc.on('error', async (error) => {
-      if (timeoutId) clearTimeout(timeoutId);
-      if (killTimer) clearTimeout(killTimer);
-
-      const duration = Date.now() - startTime;
-
-      await mkdir(dirname(options.logFile), { recursive: true });
-      await writeFile(options.logFile, `Error: ${error.message}\n\n${stdout}\n${stderr}`);
-
-      resolve({
-        exitCode: 1,
-        stdout,
-        stderr: error.message,
+        stderr: spawnError?.message ?? stderr,
         duration,
       });
     });

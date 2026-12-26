@@ -2,6 +2,13 @@
 
 Notable changes to Testfold are documented here. The project follows Semantic Versioning.
 
+## 0.5.0 — 2026-12-26
+
+- **Breaking change.** Each invocation writes to `<artifactsDir>/runs/<runId>`. Configure commands to write their parser input to `TESTFOLD_RESULT_FILE` and bundles to `TESTFOLD_ARTIFACTS_DIR`. Use filenames for suite result and log settings.
+- Run filtered checks concurrently and locate each summary using the CLI’s `TESTFOLD_RUN` message or the API’s `runDir`.
+- Retain full and filtered successes separately, protect unresolved failures and active writers, and pin evidence with `TESTFOLD_KEEP=1`.
+- Distinguish Playwright projects in test names and report the exit code in JSON summaries.
+
 ## 0.4.6 — 2026-10-11
 
 - Reject false passes from nonzero or interrupted framework processes, unsuccessful parser results, empty execution and Playwright global errors while preserving partial assertion counts and normal failed-test diagnostics.

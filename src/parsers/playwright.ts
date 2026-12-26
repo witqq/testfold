@@ -36,6 +36,9 @@ interface PlaywrightSpec {
 }
 
 interface PlaywrightTest {
+  status?: 'expected' | 'unexpected' | 'flaky' | 'skipped';
+  projectId?: string;
+  projectName?: string;
   title: string;
   results: PlaywrightTestResult[];
 }
@@ -208,29 +211,32 @@ export class PlaywrightParser implements Parser {
 
       for (const spec of suite.specs) {
         for (const test of spec.tests) {
-          // Take last result (after retries)
+          // Playwright judges the outcome against the expected status, including test.fail().
           const lastResult = test.results[test.results.length - 1];
           if (!lastResult) continue;
 
-          const fullName = `${suiteTitle} > ${spec.title}`;
+          const project = test.projectId || test.projectName;
+          const fullName = `${project ? '[' + project + '] ' : ''}${suiteTitle} > ${spec.title}`;
+          const outcome = test.status ?? lastResult.status;
+          const status =
+            outcome === 'expected' || outcome === 'flaky' || outcome === 'passed'
+              ? 'passed'
+              : outcome === 'skipped'
+                ? 'skipped'
+                : 'failed';
 
           testResults.push({
             name: fullName,
             file: suite.file,
-            status:
-              lastResult.status === 'passed'
-                ? 'passed'
-                : lastResult.status === 'skipped'
-                  ? 'skipped'
-                  : 'failed',
+            status,
             duration: lastResult.duration,
           });
 
-          if (!spec.ok && lastResult.status !== 'passed') {
+          if (status === 'failed') {
             const error =
               lastResult.error?.message ||
               lastResult.errors?.map((e) => e.message).join('\n') ||
-              'Unknown error';
+              (lastResult.status === 'passed' ? 'Test passed unexpectedly' : 'Unknown error');
 
             const stack =
               lastResult.error?.stack || lastResult.errors?.map((e) => e.stack).join('\n');
