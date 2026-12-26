@@ -281,7 +281,7 @@ The API returns `runId` and `runDir` from `await runner.run(['Unit'], { grep: 'l
 
 Within one local working directory, config, environment and selected suite set, Testfold keeps the latest full success and the two most recent distinct successful selections. File filters, grep, inverse grep and pass-through arguments identify partial runs. Set `TESTFOLD_SELECTION` or the API option `selection` to a stable identifier for additional filtering performed by your command.
 
-For each unresolved selection, Testfold keeps the first and latest failure. A successful retry of the same selection must pass the known failed tests to release their bundles. The successful run records the recovered IDs, exit codes and counts in `run.json`.
+For each unresolved selection, Testfold keeps the first and latest unpinned failure. A successful retry of the same selection must pass the known failed tests to release their bundles. When several cases share a suite, file and name, all must pass and the group must contain at least as many cases as in the failed run. Give parameterized cases distinct names so Testfold can identify replacements. The successful run records the recovered IDs, exit codes and counts in `run.json`.
 
 Custom parsers should return `testResults` with stable file and test names so a retry can prove recovery. If a partial report counts failed tests without listing them all in `testResults`, Testfold uses the named entries in `failures` even after a timeout or infrastructure error. Use zero failed assertions for a purely operational error.
 
@@ -294,7 +294,7 @@ Use `TESTFOLD_KEEP=1 npx testfold` or `{ keep: true }` for release evidence or m
 When tests fail, the console reporter outputs:
 
 - **Consolidated failures** — all failing tests across suites in one section
-- **Re-run instructions** — exact CLI commands to re-run just the failed tests
+- **Re-run instructions** — suggestions for failed suites and files. To verify recovery, repeat the original suite selection, filters, arguments and environment.
 - **Agent instructions block** — structured `=== AGENT INSTRUCTIONS ===` section with error patterns and suggested actions
 - **JSON summary line** — `TESTFOLD_RESULT:{json}` as the last line of a completed console report
 - **Coverage detection** — prints path to `coverage/` directory when present

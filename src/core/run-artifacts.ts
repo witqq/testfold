@@ -20,7 +20,7 @@ const recordSchema = z.object({
   keep: z.boolean(),
   status: z.enum(['running', 'passed', 'failed']),
   order: z.number().int().nonnegative(),
-  failedTests: z.array(z.string().length(64)).default([]),
+  failedTests: z.record(z.string().length(64), z.number().int().positive()),
   exitCode: z.number().int().optional(),
   totals: z
     .object({
@@ -72,7 +72,7 @@ export async function startRun(root: string, suites: Suite[], options: RunOption
     keep: options.keep ?? process.env.TESTFOLD_KEEP === '1',
     status: 'running',
     order: 0,
-    failedTests: [],
+    failedTests: {},
   };
   await mkdir(runDir, { mode: 0o700 });
   await save(runDir, record);
@@ -117,13 +117,15 @@ async function history(runs: string, family: string) {
 
 // Only a successful rerun of the same selection resolves its failures.
 // Distinct partial successes share two slots. Full runs have a separate slot.
-function retention(previous: Record[], current: Record, passed: Set<string>) {
+function retention(previous: Record[], current: Record, passed: Map<string, number>) {
   const same = previous.filter((r) => r.status !== 'running' && r.selection === current.selection);
   const failures = same.filter((r) => r.status === 'failed' && !r.keep);
   const obsolete = new Set<Record>();
   const resolved =
     current.status === 'passed' &&
-    failures.every((r) => r.failedTests.every((id) => passed.has(id)));
+    failures.every((r) =>
+      Object.entries(r.failedTests).every(([id, count]) => (passed.get(id) ?? 0) >= count),
+    );
   if (current.status === 'passed') {
     for (const r of same) if (!r.keep && (r.status === 'passed' || resolved)) obsolete.add(r);
     if (current.selection !== null) {
@@ -134,12 +136,13 @@ function retention(previous: Record[], current: Record, passed: Set<string>) {
         if (recent.size > 2) obsolete.add(r);
       }
     }
-  } else {
+  } else if (!current.keep) {
     for (const r of failures.slice(0, -1)) {
       obsolete.add(r);
-      current.failedTests.push(...r.failedTests);
+      for (const [id, count] of Object.entries(r.failedTests)) {
+        current.failedTests[id] = Math.max(current.failedTests[id] ?? 0, count);
+      }
     }
-    current.failedTests = [...new Set(current.failedTests)];
   }
   const recovered = resolved
     ? failures.map(({ runId, exitCode, totals }) => ({ runId, exitCode, totals }))
@@ -150,16 +153,33 @@ function retention(previous: Record[], current: Record, passed: Set<string>) {
 export async function finishRun(run: Run, result?: AggregatedResults) {
   const runs = dirname(run.runDir);
   if ((await realpath(run.runDir)) !== run.runDir) throw new Error('Run directory changed');
-  const passed = new Set<string>();
-  const failedTests: string[] = [];
+  // A parameterized test can report several rows under the same name.
+  // Only a complete group of passing rows proves recovery.
+  const passed = new Map<string, number>();
+  const failedTests: Record['failedTests'] = {};
   for (const suite of result?.suites ?? []) {
+    const groups = new Map<string, { count: number; passed: number; failed: number }>();
+    const observe = (id: string) => {
+      const group = groups.get(id) ?? { count: 0, passed: 0, failed: 0 };
+      groups.set(id, group);
+      group.count++;
+      return group;
+    };
     for (const test of suite.testResults ?? []) {
-      const id = key([suite.name, test.file, test.name]);
-      if (test.status === 'passed') passed.add(id);
-      if (test.status === 'failed') failedTests.push(id);
+      const group = observe(key([suite.name, test.file, test.name]));
+      if (test.status === 'passed') group.passed++;
+      if (test.status === 'failed') group.failed++;
     }
+    const reported = new Map<string, number>();
     for (const failure of suite.failedAssertions ?? []) {
-      failedTests.push(key([suite.name, failure.filePath, failure.testName]));
+      const id = key([suite.name, failure.filePath, failure.testName]);
+      const count = (reported.get(id) ?? 0) + 1;
+      reported.set(id, count);
+      if (count > (groups.get(id)?.failed ?? 0)) observe(id).failed++;
+    }
+    for (const [id, group] of groups) {
+      if (group.failed) failedTests[id] = group.count;
+      if (group.passed === group.count) passed.set(id, group.count);
     }
   }
   const release = await acquireArtifactsLock(runs).catch(async (error) => {

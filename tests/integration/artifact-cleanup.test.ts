@@ -76,6 +76,65 @@ describe('retention of command artifacts', () => {
     return { runId: result.runId, runDir: result.runDir, capture };
   }
 
+  async function cases(rows: string[], keep = false) {
+    const assertions = rows.map((row) => {
+      const [title, status] = row.split(' ');
+      return {
+        title,
+        status,
+        ancestorTitles: [],
+        duration: 1,
+        failureMessages: status === 'failed' ? ['failure'] : [],
+      };
+    });
+    const count = (status: string) => assertions.filter((entry) => entry.status === status).length;
+    const failed = count('failed');
+    writeFileSync(
+      join(environment.tempDir, 'fixture.json'),
+      JSON.stringify({
+        numPassedTests: count('passed'),
+        numFailedTests: failed,
+        numPendingTests: count('pending'),
+        success: !failed,
+        testResults: [
+          {
+            name: 'cases.test.ts',
+            status: failed ? 'failed' : 'passed',
+            startTime: 0,
+            endTime: 1,
+            assertionResults: assertions,
+          },
+        ],
+      }),
+    );
+    const result = await runner.run(['unit'], { keep });
+    expect(result.exitCode).toBe(failed ? 1 : 0);
+    return readFileSync(join(environment.tempDir, 'capture-path'), 'utf8');
+  }
+
+  it('does not let a pinned failure displace an unresolved ordinary failure', async () => {
+    const first = await cases(['A failed']);
+    const last = await cases(['B failed']);
+    const pinned = await cases(['A failed'], true);
+    await cases(['A passed', 'B pending']);
+    for (const path of [first, last, pinned]) expect(existsSync(path)).toBe(true);
+    await cases(['A passed', 'B passed']);
+    expect([first, last, pinned].map(existsSync)).toEqual([false, false, true]);
+  });
+
+  it('requires every like-named case even after an intermediate failure rotates', async () => {
+    const first = await cases(['A failed']);
+    const middle = await cases(['B passed', 'B failed']);
+    const last = await cases(['C failed']);
+    expect(existsSync(middle)).toBe(false);
+    for (const extra of [['B pending'], []]) {
+      await cases(['A passed', 'B passed', 'C passed', ...extra]);
+      expect([first, last].map(existsSync)).toEqual([true, true]);
+    }
+    await cases(['A passed', 'B passed', 'B passed', 'C passed']);
+    expect([first, last].map(existsSync)).toEqual([false, false]);
+  });
+
   function expectRetained(...runs: Awaited<ReturnType<typeof run>>[]) {
     for (const { capture, runId } of runs) {
       expect(readFileSync(capture, 'utf8')).toBe(runId);
