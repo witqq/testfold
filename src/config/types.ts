@@ -29,10 +29,10 @@ export interface Suite {
   /** Command to run the tests */
   command: string;
 
-  /** Path to JSON result file (relative to artifactsDir) */
+  /** Filename under the suite directory. Commands write to TESTFOLD_RESULT_FILE. */
   resultFile: string;
 
-  /** Path to log file (auto-generated if not specified) */
+  /** Log filename under the suite directory (auto-generated if not specified). */
   logFile?: string;
 
   /** Timeout in milliseconds */
@@ -57,8 +57,13 @@ export interface GuardResult {
   error?: string;
 }
 
+export interface RunContext {
+  runId: string;
+  runDir: string;
+}
+
 export interface HooksConfig {
-  beforeAll?: () => Promise<void>;
+  beforeAll?: (run: RunContext) => Promise<void>;
   afterAll?: (results: AggregatedResults) => Promise<void>;
   beforeSuite?: (suite: Suite) => Promise<void | GuardResult>;
   afterSuite?: (suite: Suite, result: SuiteResult) => Promise<void | GuardResult>;
@@ -119,6 +124,8 @@ export interface SuiteResult {
   resultFile: string;
   /** Individual test results for timing analysis */
   testResults?: TestResult[];
+  /** Named assertions reported by a custom parser without a complete test inventory. */
+  failedAssertions?: Pick<FailureDetail, 'testName' | 'filePath'>[];
   /** Test files the framework ran, when the parser could determine them */
   testFiles?: string[];
   /** Error category for semantic exit code determination */
@@ -141,6 +148,8 @@ export enum ExitCode {
 export type ErrorCategory = 'none' | 'test_failure' | 'infra_error' | 'timeout';
 
 export interface AggregatedResults {
+  runId?: string;
+  runDir?: string;
   suites: SuiteResult[];
   totals: {
     passed: number;

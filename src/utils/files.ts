@@ -3,9 +3,9 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readdir, rm, rmdir, unlink, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
-import { basename, dirname, join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 /**
  * Ensure directory exists
@@ -32,139 +32,58 @@ export async function writeFileWithDir(path: string, content: string): Promise<v
   await writeFile(path, content);
 }
 
-/**
- * Artifact paths for a suite
- */
-export interface SuiteArtifacts {
-  /** Suite name for failure directory */
-  name: string;
-  /** Result JSON file path */
-  resultFile: string;
-  /** Log file path */
-  logFile: string;
-}
-
-/**
- * Clean only artifacts for specific suites
- * Preserves artifacts from other suites
- */
-export async function cleanSuiteArtifacts(
-  artifactsDir: string,
-  suites: SuiteArtifacts[],
-): Promise<void> {
-  // Ensure directory exists
-  await ensureDir(artifactsDir);
-
-  for (const suite of suites) {
-    // Delete result file
-    const resultPath = join(artifactsDir, suite.resultFile);
-    await rm(resultPath, { force: true });
-
-    // Delete log file
-    const logPath = join(artifactsDir, suite.logFile);
-    await rm(logPath, { force: true });
-
-    // Delete failures directory for this suite
-    // Use same sanitization as markdown.ts for consistency
-    const sanitizedName = suite.name.toLowerCase().replace(/\s+/g, '-');
-    const failuresDir = join(artifactsDir, 'failures', sanitizedName);
-    if (existsSync(failuresDir)) {
-      await rm(failuresDir, { recursive: true, force: true });
-    }
-  }
-}
-
-export interface ArtifactsLockOptions {
-  pollIntervalMs?: number;
-}
-
-/**
- * Serialize independent Testfold processes that target the same artifacts directory.
- * A whole-run lock is required: locking cleanup alone still lets two runners overwrite
- * each other's JSON/log files before either parser reads them.
- */
-export async function acquireArtifactsLock(
-  artifactsDir: string,
-  options: ArtifactsLockOptions = {},
-): Promise<() => Promise<void>> {
-  await ensureDir(dirname(artifactsDir));
-  const lockDir = join(dirname(artifactsDir), `.${basename(artifactsDir)}.testfold-lock`);
-  const ownerPath = join(lockDir, 'owner.json');
-  const pollIntervalMs = options.pollIntervalMs ?? 100;
-  if (!Number.isSafeInteger(pollIntervalMs) || pollIntervalMs < 1) {
-    throw new Error('Artifact lock poll interval must be a positive integer');
-  }
-
+/** Serialize history publication only. A stale owner can only remove its
+ * own nonce, never the next owner's file or unrelated lock contents. */
+export async function acquireArtifactsLock(runs: string): Promise<() => Promise<void>> {
+  const lock = join(runs, '.testfold-lock');
+  const owner = join(lock, `${process.pid}-${randomUUID()}`);
   while (true) {
-    const owner = { pid: process.pid, nonce: randomUUID() };
     try {
-      await mkdir(lockDir);
+      await mkdir(lock, { mode: 0o700 });
+      await writeFile(owner, '', { flag: 'wx' });
+      return async () => {
+        await unlink(owner);
+        await removeEmpty(lock);
+      };
     } catch (error) {
-      if (!isAlreadyExists(error)) throw error;
-      if (await lockOwnerIsGone(lockDir, ownerPath)) {
-        await rm(lockDir, { recursive: true, force: true });
-        continue;
-      }
-      await new Promise<void>((resolveDelay) => setTimeout(resolveDelay, pollIntervalMs));
-      continue;
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
     }
     try {
-      await writeFile(ownerPath, JSON.stringify(owner));
+      const info = await lstat(lock);
+      if (!info.isDirectory()) throw new Error('Invalid Testfold history lock');
+      const files = await readdir(lock);
+      if (files.length === 0) {
+        if (Date.now() - info.mtimeMs > 5000) await removeEmpty(lock);
+      } else {
+        const match = /^(\d+)-[a-f0-9-]{36}$/.exec(files[0]!);
+        if (files.length !== 1 || !match) throw new Error('Unrecognized Testfold history lock');
+        if (!processExists(Number(match[1]))) {
+          await unlink(join(lock, files[0]!));
+          await removeEmpty(lock);
+          continue;
+        }
+      }
     } catch (error) {
-      await rm(lockDir, { recursive: true, force: true });
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
       throw error;
     }
-    let released = false;
-    return async () => {
-      if (released) return;
-      released = true;
-      if (await lockIsOwnedBy(ownerPath, owner)) {
-        await rm(lockDir, { recursive: true, force: true });
-      }
-    };
+    await new Promise((resolve) => setTimeout(resolve, 25));
   }
 }
 
-async function lockIsOwnedBy(
-  ownerPath: string,
-  owner: { pid: number; nonce: string },
-): Promise<boolean> {
+async function removeEmpty(dir: string) {
   try {
-    return (await readFile(ownerPath, 'utf8')) === JSON.stringify(owner);
-  } catch {
-    return false;
+    await rmdir(dir);
+  } catch (error) {
+    if (!['ENOTEMPTY', 'ENOENT'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
   }
 }
 
-async function lockOwnerIsGone(lockDir: string, ownerPath: string): Promise<boolean> {
+export function processExists(pid: number): boolean {
   try {
-    const owner = JSON.parse(await readFile(ownerPath, 'utf8')) as { pid?: unknown };
-    if (!Number.isSafeInteger(owner.pid) || Number(owner.pid) <= 0) return true;
-    try {
-      process.kill(Number(owner.pid), 0);
-      return false;
-    } catch (error) {
-      return (
-        typeof error === 'object' &&
-        error !== null &&
-        'code' in error &&
-        (error as NodeJS.ErrnoException).code === 'ESRCH'
-      );
-    }
-  } catch {
-    try {
-      return Date.now() - (await stat(lockDir)).mtimeMs > 5_000;
-    } catch {
-      return false;
-    }
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== 'ESRCH';
   }
-}
-
-function isAlreadyExists(error: unknown): boolean {
-  return (
-    typeof error === 'object' &&
-    error !== null &&
-    'code' in error &&
-    (error as NodeJS.ErrnoException).code === 'EEXIST'
-  );
 }

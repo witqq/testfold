@@ -2,7 +2,7 @@
  * Test Orchestrator - coordinates suite execution
  */
 
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import type { ValidatedConfig } from '../config/schema.js';
 import type {
   Suite,
@@ -10,6 +10,7 @@ import type {
   AggregatedResults,
   GuardResult,
   ErrorCategory,
+  RunContext,
 } from '../config/types.js';
 import { ExitCode } from '../config/types.js';
 import type { Reporter } from '../reporters/types.js';
@@ -23,6 +24,7 @@ import { createProgressCallback } from '../utils/progress.js';
 import { findUnmatchedFileFilters, normalizeFileFilters } from '../utils/file-filters.js';
 
 export interface OrchestratorOptions {
+  run?: RunContext;
   config: ValidatedConfig;
   reporters: Reporter[];
   environment?: string;
@@ -40,6 +42,8 @@ export interface OrchestratorOptions {
 }
 
 export class Orchestrator {
+  private readonly completed: SuiteResult[] = [];
+  private readonly context?: RunContext;
   private config: ValidatedConfig;
   private reporters: Reporter[];
   private environment?: string;
@@ -51,6 +55,7 @@ export class Orchestrator {
   private file?: string | string[];
 
   constructor(options: OrchestratorOptions) {
+    this.context = options.run;
     this.config = options.config;
     this.reporters = options.reporters;
     this.environment = options.environment;
@@ -63,6 +68,7 @@ export class Orchestrator {
   }
 
   async run(suiteNames?: string[]): Promise<AggregatedResults> {
+    this.completed.length = 0;
     // Filter suites if specific ones requested
     const suitesToRun =
       suiteNames && suiteNames.length > 0
@@ -86,7 +92,7 @@ export class Orchestrator {
 
     // Run hooks
     if (this.config.hooks?.beforeAll) {
-      await this.config.hooks.beforeAll();
+      await this.config.hooks.beforeAll(this.context);
     }
 
     // With --file filters, suite results are reported only after every suite has
@@ -111,7 +117,7 @@ export class Orchestrator {
     }
 
     // Aggregate results
-    const aggregated = this.aggregate(results);
+    const aggregated = { ...this.aggregate(results), ...this.context };
 
     // Run hooks
     if (this.config.hooks?.afterAll) {
@@ -169,7 +175,16 @@ export class Orchestrator {
 
   private async runParallel(suites: Suite[], notify: boolean): Promise<SuiteResult[]> {
     const promises = suites.map((suite) => this.runSuite(suite, notify));
-    return Promise.all(promises);
+    // A throwing hook must not finalize history while another suite still writes.
+    const outcomes = await Promise.allSettled(promises);
+    return outcomes.map((outcome) => {
+      if (outcome.status === 'rejected') throw outcome.reason;
+      return outcome.value;
+    });
+  }
+
+  infrastructureFailure(): AggregatedResults {
+    return { ...this.aggregate(this.completed), success: false, exitCode: ExitCode.INFRA_ERROR };
   }
 
   private async runSequential(suites: Suite[], notify: boolean): Promise<SuiteResult[]> {
@@ -210,6 +225,7 @@ export class Orchestrator {
           resultFile: '',
           errorCategory: 'infra_error',
         };
+        this.completed.push(result);
         if (notify) {
           for (const reporter of this.reporters) {
             reporter.onSuiteComplete(suite, result);
@@ -251,10 +267,16 @@ export class Orchestrator {
     const resultFile = join(this.config.artifactsDir, suite.resultFile);
     const logFile =
       suite.logFile ?? join(this.config.artifactsDir, suite.resultFile.replace('.json', '.log'));
+    if (this.context) {
+      env.TESTFOLD_RUN_ID = this.context.runId;
+      env.TESTFOLD_RESULT_FILE = resultFile;
+      env.TESTFOLD_ARTIFACTS_DIR = dirname(resultFile);
+    }
 
     // Execute command with progress tracking
     const progress = createProgressCallback(suite.name, suite.type);
     const execResult = await executeCommand(suite, {
+      runDir: this.context?.runDir,
       cwd: this.cwd,
       env,
       timeout: suite.timeout,
@@ -270,6 +292,7 @@ export class Orchestrator {
     // Parse results with graceful error recovery
     // Attempt to parse even if executor returned non-zero exit code
     let parseResult: ParseResult;
+    let failedAssertions: SuiteResult['failedAssertions'];
     let errorCategory: ErrorCategory = 'none';
 
     // Determine initial error category from executor result
@@ -307,10 +330,23 @@ export class Orchestrator {
       ) {
         throw new Error('Parser returned invalid counts, duration, success or failures');
       }
+      // Infrastructure errors can coexist with named assertion failures.
+      // Capture only parser evidence, before adding our own diagnostics.
+      if (
+        suite.type === 'custom' &&
+        parseResult.failed >
+          (parseResult.testResults?.filter((test) => test.status === 'failed').length ?? 0)
+      ) {
+        failedAssertions = parseResult.failures.map(({ testName, filePath }) => ({
+          testName,
+          filePath,
+        }));
+      }
     } catch (parseError) {
       // Parse failure = infrastructure error
       errorCategory = errorCategory === 'timeout' ? 'timeout' : 'infra_error';
       parseResult = {
+        errorCategory: 'infra_error',
         passed: 0,
         failed: 1,
         skipped: 0,
@@ -383,6 +419,7 @@ export class Orchestrator {
       logFile,
       resultFile,
       testResults: parseResult.testResults,
+      failedAssertions,
       testFiles:
         errorCategory === 'timeout' ||
         execResult.timedOut ||
@@ -393,6 +430,7 @@ export class Orchestrator {
       errorCategory,
     };
 
+    this.completed.push(result);
     // Run after hook and check guard result
     if (this.config.hooks?.afterSuite) {
       const guardResult = await this.config.hooks.afterSuite(suite, result);

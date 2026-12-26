@@ -13,6 +13,7 @@ export type {
   SuiteEnvironment,
   SuiteResult,
   AggregatedResults,
+  RunContext,
   FailureDetail,
   HooksConfig,
   GuardResult,
@@ -31,7 +32,7 @@ export {
 } from './config/index.js';
 
 // Core
-export { TestRunner } from './core/runner.js';
+export { TestRunner, type RunOptions } from './core/runner.js';
 
 // Parsers
 export { JestParser } from './parsers/jest.js';

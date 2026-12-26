@@ -1,173 +1,82 @@
-/**
- * Tests for per-suite artifact cleanup
- */
+import { mkdir, readFile, readdir, symlink, writeFile, unlink } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { join, resolve } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { setupTestEnvironment, type TestEnvironment } from '../../helpers/test-environment.js';
+import { startRun, finishRun } from '../../../src/core/run-artifacts.js';
+import { TestRunner } from '../../../src/core/runner.js';
+import { ExitCode, type Suite } from '../../../src/config/types.js';
 
-import { join } from 'node:path';
-import { mkdirSync, writeFileSync, rmSync, existsSync } from 'node:fs';
-import {
-  acquireArtifactsLock,
-  cleanSuiteArtifacts,
-  type SuiteArtifacts,
-} from '../../../src/utils/files.js';
+const suite: Suite = {
+  name: 'UI Tests',
+  type: 'jest',
+  command: 'unused',
+  resultFile: 'results.json',
+};
+const success = {
+  suites: [],
+  totals: { passed: 1, failed: 0, skipped: 0, duration: 1 },
+  success: true,
+  exitCode: ExitCode.PASS,
+  passRate: 100,
+};
+let environment: TestEnvironment;
+let root: string;
+beforeEach(() => {
+  environment = setupTestEnvironment('history-' + process.pid);
+  root = resolve(environment.tempDir, 'results');
+});
+afterEach(() => environment.cleanup());
 
-describe('cleanSuiteArtifacts', () => {
-  const testDir = join(process.cwd(), 'test-cleanup-artifacts');
+it.each(['../outside', '..', '/tmp/test', 'one\\two'])(
+  'refuses paths outside the managed suite: %s',
+  (bad) => {
+    for (const property of ['resultFile', 'logFile', 'name']) {
+      expect(
+        () => new TestRunner({ artifactsDir: root, suites: [{ ...suite, [property]: bad }] }),
+      ).toThrow('Invalid config');
+    }
+  },
+);
 
-  beforeAll(() => {
-    mkdirSync(testDir, { recursive: true });
-  });
+it('keeps unknown directories and does not descend into a symlink when reclaiming a run', async () => {
+  const old = await startRun(root, [suite], { keep: false });
+  const outside = join(root, 'runs', randomUUID());
+  await mkdir(outside);
+  await writeFile(join(outside, 'run.json'), '{}');
+  await symlink(outside, join(old.runDir, 'external'), 'dir');
+  await finishRun(old, success);
+  await finishRun(await startRun(root, [suite], {}), success);
+  expect(await readFile(join(outside, 'run.json'), 'utf8')).toBe('{}');
+  expect(await readdir(join(root, 'runs'))).not.toContain(old.runId);
+});
 
-  afterAll(() => {
-    rmSync(testDir, { recursive: true, force: true });
-  });
+it('refuses a linked runs root', async () => {
+  await mkdir(root, { recursive: true });
+  await symlink(resolve(environment.tempDir), join(root, 'runs'), 'dir');
+  await expect(startRun(root, [suite], {})).rejects.toThrow(/real Testfold/);
+});
 
-  beforeEach(() => {
-    // Reset test directory
-    rmSync(testDir, { recursive: true, force: true });
-    mkdirSync(testDir, { recursive: true });
-  });
+it('isolates API callers writing to a shared root from different working directories', async () => {
+  const first = await startRun(root, [suite], { cwd: environment.tempDir });
+  await finishRun(first, success);
+  await finishRun(await startRun(root, [suite], { cwd: root }), success);
+  expect(await readdir(join(root, 'runs'))).toContain(first.runId);
+});
 
-  it('deletes only specified suite artifacts', async () => {
-    // Setup: create artifacts for two suites
-    writeFileSync(join(testDir, 'unit.json'), '{"tests":[]}');
-    writeFileSync(join(testDir, 'unit.log'), 'unit logs');
-    writeFileSync(join(testDir, 'integration.json'), '{"tests":[]}');
-    writeFileSync(join(testDir, 'integration.log'), 'integration logs');
-
-    // Clean only unit suite
-    const suites: SuiteArtifacts[] = [
-      { name: 'Unit', resultFile: 'unit.json', logFile: 'unit.log' },
-    ];
-
-    await cleanSuiteArtifacts(testDir, suites);
-
-    // Unit artifacts should be deleted
-    expect(existsSync(join(testDir, 'unit.json'))).toBe(false);
-    expect(existsSync(join(testDir, 'unit.log'))).toBe(false);
-
-    // Integration artifacts should be preserved
-    expect(existsSync(join(testDir, 'integration.json'))).toBe(true);
-    expect(existsSync(join(testDir, 'integration.log'))).toBe(true);
-  });
-
-  it('deletes failures directory for specified suites', async () => {
-    // Setup: create failure directories
-    const unitFailuresDir = join(testDir, 'failures', 'unit');
-    const integrationFailuresDir = join(testDir, 'failures', 'integration');
-    mkdirSync(unitFailuresDir, { recursive: true });
-    mkdirSync(integrationFailuresDir, { recursive: true });
-    writeFileSync(join(unitFailuresDir, 'test-1.md'), '# Failure');
-    writeFileSync(join(integrationFailuresDir, 'test-2.md'), '# Failure');
-
-    // Clean only unit suite
-    const suites: SuiteArtifacts[] = [
-      { name: 'Unit', resultFile: 'unit.json', logFile: 'unit.log' },
-    ];
-
-    await cleanSuiteArtifacts(testDir, suites);
-
-    // Unit failures should be deleted
-    expect(existsSync(unitFailuresDir)).toBe(false);
-
-    // Integration failures should be preserved
-    expect(existsSync(integrationFailuresDir)).toBe(true);
-    expect(existsSync(join(integrationFailuresDir, 'test-2.md'))).toBe(true);
-  });
-
-  it('handles non-existent files gracefully', async () => {
-    // No files exist yet
-    const suites: SuiteArtifacts[] = [
-      { name: 'Unit', resultFile: 'unit.json', logFile: 'unit.log' },
-    ];
-
-    // Should not throw
-    await expect(cleanSuiteArtifacts(testDir, suites)).resolves.not.toThrow();
-  });
-
-  it('creates artifacts directory if not exists', async () => {
-    rmSync(testDir, { recursive: true, force: true });
-
-    const suites: SuiteArtifacts[] = [
-      { name: 'Unit', resultFile: 'unit.json', logFile: 'unit.log' },
-    ];
-
-    await cleanSuiteArtifacts(testDir, suites);
-
-    expect(existsSync(testDir)).toBe(true);
-  });
-
-  it('sanitizes suite name for failures directory (spaces to hyphens)', async () => {
-    // Suite name with spaces - uses same sanitization as markdown.ts
-    // markdown.ts:35: suite.name.toLowerCase().replace(/\s+/g, '-')
-    const failuresDir = join(testDir, 'failures', 'e2e-tests');
-    mkdirSync(failuresDir, { recursive: true });
-    writeFileSync(join(failuresDir, 'test.md'), '# Failure');
-
-    const suites: SuiteArtifacts[] = [
-      { name: 'E2E Tests', resultFile: 'e2e.json', logFile: 'e2e.log' },
-    ];
-
-    await cleanSuiteArtifacts(testDir, suites);
-
-    // Failures directory should be deleted (sanitized: "e2e-tests")
-    expect(existsSync(failuresDir)).toBe(false);
-  });
-
-  it('preserves underscores in suite name (matching markdown.ts behavior)', async () => {
-    // markdown.ts only replaces spaces, keeps underscores
-    const failuresDir = join(testDir, 'failures', 'e2e_tests');
-    mkdirSync(failuresDir, { recursive: true });
-    writeFileSync(join(failuresDir, 'test.md'), '# Failure');
-
-    const suites: SuiteArtifacts[] = [
-      { name: 'E2E_Tests', resultFile: 'e2e.json', logFile: 'e2e.log' },
-    ];
-
-    await cleanSuiteArtifacts(testDir, suites);
-
-    // Failures directory should be deleted (sanitized: "e2e_tests" - underscore preserved)
-    expect(existsSync(failuresDir)).toBe(false);
-  });
-
-  it('cleans multiple suites at once', async () => {
-    // Setup artifacts for three suites
-    writeFileSync(join(testDir, 'unit.json'), '{}');
-    writeFileSync(join(testDir, 'unit.log'), 'logs');
-    writeFileSync(join(testDir, 'integration.json'), '{}');
-    writeFileSync(join(testDir, 'integration.log'), 'logs');
-    writeFileSync(join(testDir, 'e2e.json'), '{}');
-    writeFileSync(join(testDir, 'e2e.log'), 'logs');
-
-    // Clean unit and integration, preserve e2e
-    const suites: SuiteArtifacts[] = [
-      { name: 'Unit', resultFile: 'unit.json', logFile: 'unit.log' },
-      { name: 'Integration', resultFile: 'integration.json', logFile: 'integration.log' },
-    ];
-
-    await cleanSuiteArtifacts(testDir, suites);
-
-    // Unit and integration should be deleted
-    expect(existsSync(join(testDir, 'unit.json'))).toBe(false);
-    expect(existsSync(join(testDir, 'integration.json'))).toBe(false);
-
-    // E2E should be preserved
-    expect(existsSync(join(testDir, 'e2e.json'))).toBe(true);
-    expect(existsSync(join(testDir, 'e2e.log'))).toBe(true);
-  });
-
-  it('serializes independent runs that share one artifacts directory', async () => {
-    const releaseFirst = await acquireArtifactsLock(testDir, { pollIntervalMs: 5 });
-    let secondAcquired = false;
-    const second = acquireArtifactsLock(testDir, { pollIntervalMs: 5 }).then(async (release) => {
-      secondAcquired = true;
-      await release();
-    });
-
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(secondAcquired).toBe(false);
-
-    await releaseFirst();
-    await second;
-    expect(secondAcquired).toBe(true);
-  });
+it('reclaims an abandoned run only after its writer exits', async () => {
+  const old = await startRun(root, [suite], { keep: false });
+  const record = join(old.runDir, 'run.json');
+  // An exited child gives us a real, no longer active pid.
+  const child = spawn(process.execPath, ['-e', '']);
+  await once(child, 'exit');
+  await writeFile(record, JSON.stringify({ ...old.record, pid: child.pid }));
+  const writer = join(old.runDir, 'child-' + process.pid);
+  await writeFile(writer, '');
+  await finishRun(await startRun(root, [suite], {}), success);
+  expect(await readdir(join(root, 'runs'))).toContain(old.runId);
+  await unlink(writer);
+  await finishRun(await startRun(root, [suite], {}), success);
+  expect(await readdir(join(root, 'runs'))).not.toContain(old.runId);
 });

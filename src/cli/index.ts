@@ -9,7 +9,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from './args.js';
 import { TestRunner } from '../core/runner.js';
-import { loadConfig } from '../config/loader.js';
+import { loadConfig, resolveConfigPath } from '../config/loader.js';
 import { appendShellArgs, buildFilterArgs, buildWorkersArg } from '../core/executor.js';
 
 function getVersion(): string {
@@ -34,7 +34,8 @@ async function main(): Promise<void> {
 
   try {
     // Load config
-    const config = await loadConfig(args.config);
+    const configPath = resolveConfigPath(args.config);
+    const config = await loadConfig(configPath);
 
     // Dry-run mode: print planned commands without executing
     if (args.dryRun) {
@@ -47,6 +48,8 @@ async function main(): Promise<void> {
 
     // Run tests
     const results = await runner.run(args.suites, {
+      configPath,
+      onRunStart: (run) => console.error('TESTFOLD_RUN:' + JSON.stringify(run)),
       env: args.env,
       reporter: args.reporter.length > 0 ? args.reporter : undefined,
       passThrough: args.passThrough,
@@ -70,13 +73,12 @@ function printDryRun(
   args: ReturnType<typeof parseArgs>,
 ): void {
   // Filter suites if specific ones requested
-  const suitesToRun = args.suites.length > 0
-    ? config.suites.filter(
-        (s) =>
-          args.suites.includes(s.name) ||
-          args.suites.includes(s.name.toLowerCase()),
-      )
-    : config.suites;
+  const suitesToRun =
+    args.suites.length > 0
+      ? config.suites.filter(
+          (s) => args.suites.includes(s.name) || args.suites.includes(s.name.toLowerCase()),
+        )
+      : config.suites;
 
   if (suitesToRun.length === 0) {
     console.log('No matching suites found.');
@@ -92,9 +94,7 @@ function printDryRun(
       file: args.file,
     });
 
-    const workersArg = suite.workers
-      ? buildWorkersArg(suite.type, suite.workers)
-      : null;
+    const workersArg = suite.workers ? buildWorkersArg(suite.type, suite.workers) : null;
 
     const fullCommand = appendShellArgs(suite.command, [
       ...filterArgs,
@@ -116,7 +116,7 @@ function printDryRun(
     console.log();
   }
 
-  console.log(`Parallel: ${args.parallelOverride ?? (config.parallel !== false)}`);
+  console.log(`Parallel: ${args.parallelOverride ?? config.parallel !== false}`);
   console.log(`Artifacts: ${config.artifactsDir}`);
 }
 
@@ -144,6 +144,11 @@ Options:
   --fail-fast             Stop on first failure
   --help, -h              Show this help
   --version, -v           Show version
+
+Run artifacts:
+  TESTFOLD_RUN on stderr identifies this run. Commands write their report
+  to TESTFOLD_RESULT_FILE and extra files under TESTFOLD_ARTIFACTS_DIR.
+  TESTFOLD_KEEP=1 pins the run. TESTFOLD_SELECTION identifies external filters.
 
 Exit Codes:
   0   All tests passed

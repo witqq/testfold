@@ -25,21 +25,23 @@ When AI agents (Claude Code, Cursor, etc.) run tests, they face issues:
 
 ## Output
 
+Each invocation owns a directory. Before commands start, the CLI prints `TESTFOLD_RUN:{"runId":"…","runDir":"…"}` to stderr. Use that absolute `runDir` to find this invocation's reports. The JSON reporter puts `summary.json` there with the run ID, status, exit code, counts and suite paths.
+
 ```
-summary.json                    # Read first: {"success": false, "failed": 2, "failedTests": [...], "errors": [...]}
-test-results/
-  timing.json                   # Slowest tests sorted by duration
-  unit-timing.txt               # Per-suite timing (top slowest tests, file grouping)
-  test-summary.log              # ANSI-free summary table
-  unit.json                     # Raw Jest/Playwright results
-  unit.log                      # Full command output
-  failures/
-    unit/
-      01-user-service-login.md  # Individual failure report
-      02-auth-middleware.md
+test-results/runs/<runId>/
+  run.json
+  summary.json
+  artifacts/
+    timing.json
+    results.txt
+    suites/unit/
+      unit.json
+      unit.json.log
+    failures/unit/
+      01-user-service-login.md
 ```
 
-Agent reads `summary.json` (50 tokens) instead of scrolling through 2000 lines of test output. For performance analysis, check `timing.json` to identify slow tests.
+The reporters you enable determine which files are present. Start with `summary.json` and open the relevant suite log for details.
 
 ## Setup
 
@@ -47,7 +49,7 @@ Agent reads `summary.json` (50 tokens) instead of scrolling through 2000 lines o
 npm install testfold
 ```
 
-Create `testfold.config.ts`:
+Install the test frameworks your project uses. Create `test-runner.config.ts` and keep the relevant suites. These commands use a POSIX shell.
 
 ```typescript
 import type { Config } from 'testfold';
@@ -57,17 +59,30 @@ export default {
   testsDir: './tests', // For path prefix resolution
   reporters: ['console', 'json', 'markdown-failures', 'timing', 'text'],
   suites: [
-    { name: 'Unit', type: 'jest', command: 'npx jest --json', resultFile: 'unit.json' },
-    { name: 'E2E', type: 'playwright', command: 'npx playwright test', resultFile: 'results.json' },
+    {
+      name: 'Unit',
+      type: 'jest',
+      command: 'npx jest --json --outputFile "$TESTFOLD_RESULT_FILE"',
+      resultFile: 'unit.json',
+    },
+    {
+      name: 'E2E',
+      type: 'playwright',
+      command:
+        'npx playwright test --reporter=json --output="$TESTFOLD_ARTIFACTS_DIR/playwright" > "$TESTFOLD_RESULT_FILE"',
+      resultFile: 'results.json',
+    },
   ],
 } satisfies Config;
 ```
 
 ## Usage
 
+Run `npx testfold` locally or use `testfold` in an npm script. Add `"test": "testfold"` to your package scripts to use `npm test`.
+
 ```bash
 testfold                              # Run all suites
-testfold unit integration             # Run specific suites
+testfold unit e2e                     # Run specific suites
 testfold -e staging                   # Use staging environment
 testfold -r json                      # Override reporters
 testfold -r console,json,timing-text  # Multiple reporters (comma-separated)
@@ -98,15 +113,19 @@ testfold --dry-run                    # Preview commands without executing
 
 ### Environment Support
 
-Load environment-specific `.env` files:
+For environment-specific settings, extend the relevant suite in your config.
 
 ```typescript
+import type { Config } from 'testfold';
+
 export default {
+  artifactsDir: './test-results',
   suites: [
     {
       name: 'E2E',
       type: 'playwright',
-      command: 'npx playwright test',
+      command:
+        'npx playwright test --reporter=json --output="$TESTFOLD_ARTIFACTS_DIR/playwright" > "$TESTFOLD_RESULT_FILE"',
       resultFile: 'results.json',
       environments: {
         staging: {
@@ -129,45 +148,51 @@ Run with: `testfold -e staging`
 For test frameworks beyond Jest/Playwright:
 
 ```typescript
-// testfold.config.ts
+// test-runner.config.ts
+import type { Config } from 'testfold';
+
 export default {
+  artifactsDir: './test-results',
   suites: [
     {
       name: 'Custom',
       type: 'custom',
-      command: 'my-test-runner',
+      command: 'my-test-runner --json > "$TESTFOLD_RESULT_FILE"',
       resultFile: 'results.json',
       parser: './parsers/my-parser.ts', // Path to custom parser
     },
   ],
 } satisfies Config;
+```
 
+```typescript
 // parsers/my-parser.ts
+import { readFile } from 'node:fs/promises';
 import type { Parser, ParseResult } from 'testfold';
 
 export default class MyParser implements Parser {
   async parse(jsonPath: string, logPath?: string): Promise<ParseResult> {
-    // Parse your test framework's output
-    return { passed: 10, failed: 0, skipped: 0, duration: 1000, success: true, failures: [] };
+    // This example assumes the command emits the ParseResult format.
+    return JSON.parse(await readFile(jsonPath, 'utf8'));
   }
 }
 ```
 
 ### Custom Reporters
 
-Load reporters from file paths:
+Load reporters from file paths. For example, save this module as `reporters/slack.ts`.
 
 ```typescript
-import type { Reporter } from 'testfold';
+import type { Reporter, Suite, SuiteResult, AggregatedResults } from 'testfold';
 
 export default class SlackReporter implements Reporter {
-  onStart(suites) {
+  onStart(suites: Suite[]) {
     /* notify start */
   }
-  onSuiteComplete(suite, result) {
+  onSuiteComplete(suite: Suite, result: SuiteResult) {
     /* notify per suite */
   }
-  async onComplete(results) {
+  async onComplete(results: AggregatedResults) {
     /* send summary */
   }
 }
@@ -239,18 +264,39 @@ A suite passes only when its process completes with exit code zero and its parse
 
 Use `success` and the CLI exit code to decide whether a run passed. `failed: 0` and a 100% assertion pass rate can accompany an infrastructure failure; details appear in the suite failures, logs, and summary errors.
 
-### Per-Suite Artifact Cleanup
+### Concurrent runs and retention
 
-Running a single suite only cleans that suite's artifacts, preserving results from previous runs of other suites.
+Two invocations can run different parts of the same suite at once. For example, in a POSIX shell with both filters matching tests, start both and record each exit code.
+
+```sh
+npx testfold unit -g login & login=$!
+npx testfold unit -g checkout & checkout=$!
+wait "$login" && echo "login passed" || echo "login failed"
+wait "$checkout" && echo "checkout passed" || echo "checkout failed"
+```
+
+Each command gets `TESTFOLD_RUN_ID`, an absolute `TESTFOLD_RESULT_FILE` for its parser and a private `TESTFOLD_ARTIFACTS_DIR` for bundles, videos and screenshots. Use filenames for `resultFile` and `logFile`. Suite names must be distinct after lowercasing and replacing whitespace with hyphens. Put generated material inside the suite directory. Isolate shared application resources such as databases and ports separately.
+
+The API returns `runId` and `runDir` from `await runner.run(['Unit'], { grep: 'login' })`. Use `onRunStart` or `beforeAll` for early access. Suite hooks receive the paths in `suite.env`. A custom reporter class receives the run's artifacts directory in its constructor. Keep reporter state local to the invocation.
+
+Within one local working directory, config, environment and selected suite set, Testfold keeps the latest full success and the two most recent distinct successful selections. File filters, grep, inverse grep and pass-through arguments identify partial runs. Set `TESTFOLD_SELECTION` or the API option `selection` to a stable identifier for additional filtering performed by your command.
+
+For each unresolved selection, Testfold keeps the first and latest unpinned failure. A successful retry of the same selection must pass the known failed tests to release their bundles. When several cases share a suite, file and name, all must pass and the group must contain at least as many cases as in the failed run. Give parameterized cases distinct names so Testfold can identify replacements. The successful run records the recovered IDs, exit codes and counts in `run.json`.
+
+Custom parsers should return `testResults` with stable file and test names so a retry can prove recovery. If a partial report counts failed tests without listing them all in `testResults`, Testfold uses the named entries in `failures` even after a timeout or infrastructure error. Use zero failed assertions for a purely operational error.
+
+Playwright names include the project identifier when available. Testfold uses the outcome for that project, so an unexpected pass of a test marked with `test.fail()` counts as a failure.
+
+Use `TESTFOLD_KEEP=1 npx testfold` or `{ keep: true }` for release evidence or material you need to retain. Pinned runs and unresolved selections can accumulate. Cleanup runs at completion and skips unrecognized directories, active writers and uncertain ownership after interruption. It manages only local Testfold run directories. A caller reading a result after later runs have rotated it needs to pin it at launch.
 
 ### Agent-Friendly Output
 
 When tests fail, the console reporter outputs:
 
 - **Consolidated failures** — all failing tests across suites in one section
-- **Re-run instructions** — exact CLI commands to re-run just the failed tests
+- **Re-run instructions** — suggestions for failed suites and files. To verify recovery, repeat the original suite selection, filters, arguments and environment.
 - **Agent instructions block** — structured `=== AGENT INSTRUCTIONS ===` section with error patterns and suggested actions
-- **JSON summary line** — `TESTFOLD_RESULT:{json}` as the last line (always, success or failure)
+- **JSON summary line** — `TESTFOLD_RESULT:{json}` as the last line of a completed console report
 - **Coverage detection** — prints path to `coverage/` directory when present
 - **Real-time progress** — emits `[SuiteName] … N tests` to stderr during long-running suites
 
