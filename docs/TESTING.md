@@ -229,8 +229,9 @@ test-results/
 │       │   └── unit.json.log     # Captured command output
 │       ├── timing.json
 │       └── failures/unit/        # Markdown reports on failure
-├── package/                      # Candidate and identity evidence
-└── package-consumers/            # Isolated installed consumers
+└── package/
+    ├── candidate-…/              # Accepted tarball and its record
+    └── candidate-evidence.json   # Most recent completed acceptance
 ```
 
 Use `TESTFOLD_KEEP=1 npm test` to preserve the self-test run across [history rotation](ARCHITECTURE.md#retention). The separate integration script runs Jest directly. Its test environments clean up their temporary directories under `test-results/temp/`.
@@ -245,6 +246,8 @@ npm run pack:check
 The workflow check parses the committed YAML and enforces immutable Action pins, the supported Node.js matrix, least-privilege OIDC permissions, exact release-asset digest checks, and absence of npm tokens or source rebuilds in the publish job.
 
 The package check builds one candidate, compares npm and tar inventories, scans every packaged file for private paths and credential-shaped data, validates metadata and executable properties, installs the tarball with an isolated npm cache, and exercises ESM, TypeScript, and CLI entry points. It writes `test-results/package/candidate-evidence.json` for the release operator.
+
+Each check uses a private directory for extraction, installation and caches. It removes the directory on success or failure. A later check can reclaim interrupted work on the same host once the owning process and its POSIX process group have exited. Identical checks of the same revision reuse the accepted files. Use the record only after a successful check and match its revision and working tree status to the release source.
 
 ## Debugging Tests
 
