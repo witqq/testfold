@@ -436,6 +436,12 @@ async function checkIncrementalConsumer(consumer, shim) {
   const [changed] = await run('a');
   assert(cold.includes(changed), 'changed test belongs to full inventory');
   assertEqual(await run('ab', '--full'), cold, 'installed full reference');
+  const original = await readFile(path.join(consumer, 'vitest.config.ts'), 'utf8');
+  await write(
+    'vitest.config.ts',
+    original.replace('defineConfig({test:', "defineConfig({root:'tests',test:"),
+  );
+  await filtered(['--file', 'a.test.ts', '--file', '../'], 2);
   await write(
     'vitest.config.ts',
     `export default {test:{dir:'tests',reporters:[['json',{outputFile:process.env.TESTFOLD_RESULT_FILE}]]}}`,

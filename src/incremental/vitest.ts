@@ -7,7 +7,7 @@ export default class Attempts implements Reporter {
   onTestRunEnd(modules: ReadonlyArray<TestModule>, errors: readonly unknown[] = []) {
     for (const mod of modules) {
       const config = mod.project.config;
-      const directory = resolve(config.root, config.dir || '.');
+      const directory = resolve(config.dir || config.root);
       const failed =
         errors.length > 0 ||
         mod.errors().length > 0 ||
