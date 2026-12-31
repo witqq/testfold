@@ -4,7 +4,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { relative, isAbsolute, sep } from 'node:path';
 
-export type ReadKind = 'file' | 'directory' | 'unknown';
+export type ReadKind = 'file' | 'directory' | 'copy' | 'unknown';
 export type Observe = (kind: ReadKind, path: string) => void;
 const installed = Symbol.for('testfold.fs.observers');
 type Listeners = Set<(kind: ReadKind, input: unknown) => void>;
@@ -27,7 +27,7 @@ function patch() {
       opendir: 'directory',
       readlink: 'file',
       copyFile: 'file',
-      cp: 'directory',
+      cp: 'copy',
       glob: 'unknown',
     }) as [string, ReadKind][]) {
       for (const suffix of suffixes) {
@@ -99,7 +99,10 @@ export function watchReads(root: string, observe: Observe, ignore?: string) {
         file.split('/').some((s) => s === 'node_modules' || s === '.git')
       )
         return;
-      observe(kind, file || '.');
+      // Node can copy an entire tree natively without any nested fs calls.
+      // Keep the trailing slash distinct from a read of the directory listing.
+      if (kind === 'copy' && fs.statSync(path).isDirectory()) observe(kind, (file || '.') + '/');
+      else observe(kind === 'copy' ? 'file' : kind, file || '.');
     } catch {
       observe('unknown', '');
     }

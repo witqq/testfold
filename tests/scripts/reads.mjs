@@ -1,4 +1,5 @@
 import { performance } from 'node:perf_hooks';
+import { spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import {
   existsSync,
@@ -152,6 +153,77 @@ for (const [type, command] of Object.entries(commands)) {
     delete process.env.TESTFOLD_INPUT;
   }
   for (const dir of [a, b]) rmSync(dir, { recursive: true });
+}
+
+// The source CLI must observe copies even when Node does the entire operation
+// natively. The independent test reads a directory with a similar prefix.
+{
+  const cwd = mkdtempSync(join(parent, 'source copies-'));
+  const write = (file, data) => writeFileSync(join(cwd, file), data);
+  mkdirSync(join(cwd, 'flows/nested'), { recursive: true });
+  mkdirSync(join(cwd, 'flows-other'));
+  mkdirSync(join(cwd, 'async/nested'), { recursive: true });
+  write('package.json', '{"private":true,"type":"module"}');
+  write('jest.config.cjs', 'module.exports={transform:{}}');
+  write(
+    'test-runner.config.ts',
+    `export default {artifactsDir:'out',reporters:['json'],suites:[
+    {name:'checks',type:'jest',resultFile:'test.json',command:'node ../../node_modules/${commands.jest} --runInBand'}]}`,
+  );
+  write('flows/nested/a.json', '1');
+  write('flows-other/a.json', '1');
+  write('async/nested/a.json', '1');
+  write(
+    'direct.test.js',
+    "test('direct',()=>{for(const n of [require('./flows/nested/a.json'),require('./async/nested/a.json')])expect(n).toBeGreaterThan(0)})",
+  );
+  const copies = {
+    tree: "fs.cpSync('flows',dest,{recursive:true})",
+    file: "fs.cpSync('flows/nested/a.json',dest)",
+    callback: "await require('node:util').promisify(fs.cp)('async',dest,{recursive:true})",
+    promise: "await fs.promises.cp('async',dest,{recursive:true})",
+    other: "fs.cpSync('flows-other/a.json',dest)",
+  };
+  for (const [name, copy] of Object.entries(copies)) {
+    const suffix = ['file', 'other'].includes(name) ? '' : '/nested/a.json';
+    write(
+      name + '.test.js',
+      `test('${name}',async()=>{
+      const fs=require('node:fs'), dest='out/${name}';
+      ${copy};
+      expect(Number(fs.readFileSync(dest+'${suffix}'))).toBe(1);
+    })`,
+    );
+  }
+  function run(args, status) {
+    const result = spawnSync(
+      process.execPath,
+      ['--import', 'tsx', resolve('src/cli/index.ts'), ...args],
+      { cwd, encoding: 'utf8' },
+    );
+    assert.equal(result.status, status, result.stderr + result.stdout);
+    const { runDir } = JSON.parse(result.stderr.match(/TESTFOLD_RUN:(.+)/)[1]);
+    const suite = JSON.parse(readFileSync(join(runDir, 'summary.json'))).suites[0];
+    return suite.testResults.map((t) => [t.name, t.status]).sort();
+  }
+  const all = run(['--full'], 0);
+  assert.equal(all.length, 6);
+  write('flows/nested/a.json', '2');
+  const sync = run([], 1);
+  console.log('source CLI cpSync', sync);
+  assert.deepEqual(
+    sync,
+    run(['--full'], 1).filter(([name]) => ['tree', 'file', 'direct'].includes(name)),
+  );
+  write('flows/nested/a.json', '1');
+  run(['--full'], 0);
+  write('async/nested/a.json', '2');
+  // A callback can lose the caller stack during Node's internal copyFile.
+  const failures = (tests) => tests.filter(([, status]) => status === 'failed');
+  const asyncFailures = failures(run([], 1));
+  assert.equal(asyncFailures.length, 2);
+  assert.deepEqual(asyncFailures, failures(run(['--full'], 1)));
+  rmSync(cwd, { recursive: true });
 }
 
 // A direct reader must never hide a failing process or a lost journal.

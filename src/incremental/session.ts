@@ -14,7 +14,7 @@ import {
   type Plan,
   type Inputs,
 } from './inputs.js';
-import { observeCommand, incorporateReads } from './reads.js';
+import { observeCommand, incorporateReads, readInputs } from './reads.js';
 import { Effects } from './effects.js';
 import { History } from './history.js';
 import { collect } from '../instrumentation/collect.js';
@@ -170,7 +170,7 @@ export class Session {
         policy.adapter ||
         Object.values(s.environments ?? {}).some((env) => env.urlExtractor);
       const fingerprint = hash([
-        'config-v8-early-reads',
+        'config-v9-copied-inputs',
         callbacks && !portable ? this.instance : undefined,
         extra,
         s,
@@ -591,7 +591,10 @@ export class Session {
       if (state && j.policy.coverage) {
         const hits = collect(j.dir!, this.cwd, j.checks!);
         if (!hits) state.incomplete = true;
-        else Object.assign(state.hits, hits);
+        else
+          for (const [id, files] of Object.entries(hits)) {
+            state.hits[id] = [...new Set(files.flatMap((f) => readInputs(f, state.inputs.files)))];
+          }
       }
       if (!state) j.next = undefined;
       this.history.save(j.seq, state || undefined, results.exitCode);

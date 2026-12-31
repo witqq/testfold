@@ -6,8 +6,16 @@ import type { Suite } from '../config/types.js';
 import { z } from 'zod';
 
 const records = z.array(
-  z.tuple([z.enum(['file', 'directory', 'unknown']), z.string()]).rest(z.string()),
+  z.tuple([z.enum(['file', 'directory', 'copy', 'unknown']), z.string()]).rest(z.string()),
 );
+
+// Resolve a copied tree against the same inventory used for change detection.
+// Never traverse a live tree after the test or the server has shut down.
+export function readInputs(file: string, files: Index['inputs']['files']) {
+  if (!file.endsWith('/')) return [file];
+  const prefix = file === './' ? '' : file;
+  return Object.keys(files).filter((f) => f.startsWith(prefix) && !f.endsWith('/'));
+}
 
 export function observeCommand(command: Suite, dir: string, root: string, ignore: string) {
   const events = join(dir, 'read-events');
@@ -61,19 +69,21 @@ export function incorporateReads(dir: string, state: Index, checks: { file: stri
           continue;
         }
         if (!file) continue;
-        const key = kind === 'directory' ? file + '/' : file;
-        // New or removed paths already force a complete inventory scan.
-        if (!Object.hasOwn(state.inputs.files, key) && key !== './') continue;
-        const readers = observed.get(key) ?? new Set<string>();
+        const keys = kind === 'directory' ? [file + '/'] : readInputs(file, state.inputs.files);
         // A helper can be imported by one test and invoked by another
         // through a worker. Static importers alone cannot prove attribution.
         const callers = frames.filter((frame) => tests.has(frame));
-        if (!callers.length) readers.add('');
-        else {
-          readers.add(frames[0]!);
-          for (const test of callers) readers.add(test);
+        for (const key of keys) {
+          // New or removed paths already force a complete inventory scan.
+          if (!Object.hasOwn(state.inputs.files, key) && key !== './') continue;
+          const readers = observed.get(key) ?? new Set<string>();
+          if (!callers.length) readers.add('');
+          else {
+            readers.add(frames[0]!);
+            for (const test of callers) readers.add(test);
+          }
+          observed.set(key, readers);
         }
-        observed.set(key, readers);
       }
     }
     // Store separate edges. Static graph entries may be reused on later scans.

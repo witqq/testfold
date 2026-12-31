@@ -70,7 +70,8 @@ export function collect(dir: string, cwd: string, checks: Check[]) {
         files.some(
           (f) =>
             !resolve(cwd, f).startsWith(resolve(cwd) + '/') ||
-            relative(realpathSync(cwd), realpathSync(resolve(cwd, f))).replaceAll('\\', '/') !== f,
+            relative(realpathSync(cwd), realpathSync(resolve(cwd, f))).replaceAll('\\', '/') !==
+              f.replace(/\/$/, ''),
         )
       )
         return;

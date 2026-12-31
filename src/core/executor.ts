@@ -193,7 +193,8 @@ export async function executeCommand(
     };
     delete childEnv.NO_COLOR;
     if (options.env?.TESTFOLD_READ_EVENTS) {
-      const preload = fileURLToPath(new URL('../instrumentation/bootstrap.cjs', import.meta.url));
+      const bootstrap = import.meta.url.endsWith('.ts') ? 'dev.cjs' : 'bootstrap.cjs';
+      const preload = fileURLToPath(new URL('../instrumentation/' + bootstrap, import.meta.url));
       childEnv.NODE_OPTIONS = ['--require=' + JSON.stringify(preload), childEnv.NODE_OPTIONS]
         .filter(Boolean)
         .join(' ');

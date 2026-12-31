@@ -56,6 +56,8 @@ try {
   for (const f of ['events.js', 'server.js', 'reads.js'])
     copyFileSync('dist/instrumentation/' + f, path(f));
   mkdirSync(path('data'));
+  mkdirSync(path('data/copied'));
+  writeFileSync(path('data/copied/b.json'), '{"id":"b"}');
   for (const k of ['a', 'b']) {
     writeFileSync(path('data/' + k + '.json'), JSON.stringify({ id: k }));
     const code =
@@ -231,8 +233,12 @@ try {
   const seed = await runner.run(undefined, { portable, full: true });
   copyFileSync(join(seed.runDir, 'portable.json'), join(dir, 'baseline.json'));
   runner = createRunner();
+  const original = readFileSync(path('data/a.json'));
   appendFileSync(path('data/a.json'), ' ');
   assert.deepEqual(ids(await run(['alpha'], false, { portable })), alpha);
+  writeFileSync(path('data/a.json'), original);
+  appendFileSync(path('data/copied/b.json'), ' ');
+  assert.deepEqual(ids(await run(['beta'], false, { portable })), beta);
   await run(both, true);
   fault = 'flake';
   const flaky = await run(both, true);

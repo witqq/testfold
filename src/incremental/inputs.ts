@@ -310,6 +310,7 @@ export function choose(
           matchesGlob(f, isolatedTests) &&
           state.tests.some((t) => t.file === f) &&
           ![before, inputs].some((g) => Object.values(g.edges).some((list) => list.includes(f))) &&
+          !state.reads[f]?.some((reader) => reader && reader !== f) &&
           !state.tests.some((t) => t.file !== f && state.hits[t.id]?.includes(f)) &&
           !policy.rules?.some((r) => matchesGlob(f, r.input)),
       )

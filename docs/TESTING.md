@@ -41,6 +41,8 @@ The [CI workflow](../.github/workflows/ci.yml) uses separate Node 22 and 24 arti
 
 Run `node tests/scripts/reads.mjs` after building to compare cold, unindexed, reused, changed and forced runs across two directories. The unindexed comparison disables all indexing. Compare repeated runs on the same host before drawing performance conclusions.
 
+The same script exercises the source CLI through `tsx`. A direct import and a copy read the same JSON. Changing its contents must expose the failing copy reader. In the Docker check the server lists a directory and then copies it during one request. Changing a file in that tree must select the request that copied it.
+
 ### Configuration
 
 The self-test uses this configuration in `test-runner.config.ts`. The shell expands `TESTFOLD_RESULT_FILE` to the report path for this invocation.

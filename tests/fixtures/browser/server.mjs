@@ -32,6 +32,12 @@ const server = createServer((req, res) => {
     if (req.url.endsWith('/api')) {
       const file = fs.readdirSync('./data').find((name) => name === key + '.json');
       const value = JSON.parse(await fs.promises.readFile('./data/' + file, 'utf8'));
+      if (key === 'b') {
+        const [name] = fs.readdirSync('./data/copied');
+        fs.cpSync('./data/copied', '/tmp/copy', { recursive: true });
+        if (JSON.parse(readFileSync('/tmp/copy/' + name, 'utf8')).id !== key)
+          throw Error('Unexpected copied data');
+      }
       if (value.id !== key) throw Error('Unexpected data');
       const item = db.prepare('select id from items where id=?').get(key);
       if (key === 'a' && ['write', 'marker'].includes(process.env.FAULT)) {
