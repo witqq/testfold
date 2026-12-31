@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { relative, resolve, isAbsolute, sep } from 'node:path';
+import { relative, isAbsolute, sep } from 'node:path';
 
 export type ReadKind = 'file' | 'directory' | 'unknown';
 export type Observe = (kind: ReadKind, path: string) => void;
@@ -63,6 +63,7 @@ function writeOnly(flags: unknown) {
 
 export function watchReads(root: string, observe: Observe, ignore?: string) {
   const physicalRoot = fs.realpathSync.native(root);
+  const physicalIgnore = ignore && fs.realpathSync.native(ignore);
   const listeners = (runtime[installed] ??= patch());
   const notify = (kind: ReadKind, input: unknown) => {
     try {
@@ -78,28 +79,26 @@ export function watchReads(root: string, observe: Observe, ignore?: string) {
         : typeof input === 'string'
           ? input
           : fileURLToPath(input as URL);
-      const path = resolve(name);
-      if (ignore && (path === ignore || path.startsWith(ignore + sep))) return;
-      const local = relative(root, path).split(sep).join('/');
+      // Resolve the whole name before testing containment. Even the project
+      // root can be reached through a different spelling or a symlink.
+      let path;
+      try {
+        path = fs.realpathSync.native(name);
+      } catch (error) {
+        // Probes for absent names are covered by inventory changes.
+        if (['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) return;
+        throw error;
+      }
+      if (physicalIgnore && (path === physicalIgnore || path.startsWith(physicalIgnore + sep)))
+        return;
+      const file = relative(physicalRoot, path).split(sep).join('/');
       if (
-        isAbsolute(local) ||
-        local === '..' ||
-        local.startsWith('../') ||
-        local.split('/').some((s) => s === 'node_modules' || s === '.git')
+        isAbsolute(file) ||
+        file === '..' ||
+        file.startsWith('../') ||
+        file.split('/').some((s) => s === 'node_modules' || s === '.git')
       )
         return;
-      // Let the volume resolve aliases. Folding case here would conflate
-      // distinct files on case-sensitive filesystems.
-      let file = local;
-      try {
-        file = relative(physicalRoot, fs.realpathSync.native(path)).split(sep).join('/');
-      } catch (error) {
-        // A probe for an absent name is covered by inventory changes.
-        if (!['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? ''))
-          throw error;
-      }
-      if (isAbsolute(file) || file === '..' || file.startsWith('../'))
-        return observe('unknown', '');
       observe(kind, file || '.');
     } catch {
       observe('unknown', '');

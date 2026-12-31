@@ -116,6 +116,15 @@ for (const [type, command] of Object.entries(commands)) {
     await run(all, { full: true });
     write('flows/a.json', '{"value":3}');
     await run(alias ? 'catalog direct' : 'direct');
+    if (alias) {
+      write(
+        'catalog.cjs',
+        `module.exports=()=>require('node:fs').readFileSync(require('node:path').join(process.cwd().toUpperCase(),'FLOWS','A.json'))`,
+      );
+      await run(all, { full: true });
+      write('flows/a.json', '{"value":4}');
+      await run('catalog direct');
+    }
     write('flows/new.json', '{}');
     await run(all);
     rmSync(join(cwd, 'flows/new.json'));
