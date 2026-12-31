@@ -27,8 +27,17 @@ export interface Engine {
   /** Extra flags for a single invocation with all native retries disabled.
    * Absent if the adapter cannot enforce this for the configured command. */
   singleAttempt?(suite: Suite): string[] | undefined;
+  /** Select every test in a file, allowing new cases to appear. */
+  discover?(file: string, all: Check[]): string[] | undefined;
+  /** Only for custom engines whose inventory cannot depend on imported data. */
+  fixedInventory?: boolean;
   read(result: SuiteResult, cwd: string): Check[];
-  select(tests: Check[], all: Check[], dir: string): string[] | undefined;
+  select(
+    tests: Check[],
+    all: Check[],
+    dir: string,
+    write?: (path: string, data: string) => void,
+  ): string[] | undefined;
 }
 export interface Policy {
   /** Project guarantees no test or framework config overrides retry flags. */
@@ -76,6 +85,15 @@ function singleAttempt(suite: Suite, flags: string[]) {
 }
 function unit(vitest: boolean): Engine {
   return {
+    discover(file, all) {
+      if (file.startsWith('-') || /[\r\n]/.test(file)) return;
+      if (
+        vitest &&
+        all.some((t) => t.file !== file && t.file.toLowerCase().includes(file.toLowerCase()))
+      )
+        return;
+      return vitest ? [file] : ['--runTestsByPath', file];
+    },
     singleAttempt: (s) => singleAttempt(s, vitest ? ['--retry=0'] : []),
     read(result, cwd) {
       const data = jest.parse(JSON.parse(readFileSync(result.resultFile, 'utf8')));
@@ -205,7 +223,7 @@ function browser(independent: boolean): Engine {
         throw Error('Playwright project inventory requires independent, non-repeated projects');
       return collect(data.suites, [], true);
     },
-    select(tests, all, dir) {
+    select(tests, all, dir, write = writeFileSync) {
       const lines = [];
       for (const t of tests) {
         if (
@@ -226,7 +244,7 @@ function browser(independent: boolean): Engine {
         lines.push(['[' + t.project + ']', t.location, ...t.titles].join(' › '));
       }
       const path = join(dir, 'selection.txt');
-      writeFileSync(path, lines.join('\n'));
+      write(path, lines.join('\n'));
       return ['--test-list', path, ...(independent ? ['--no-deps'] : [])];
     },
   };

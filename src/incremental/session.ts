@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, existsSync } from 'node:fs';
+import { mkdirSync, readFileSync, existsSync, writeFileSync } from 'node:fs';
 import { resolve, join, dirname, basename } from 'node:path';
 import { hostname } from 'node:os';
 import type { Suite, Config, SuiteResult, AggregatedResults } from '../config/types.js';
@@ -9,7 +9,9 @@ import { History } from './history.js';
 import { collect } from '../instrumentation/collect.js';
 
 type Invoke = (suite: Suite, args: string[]) => Promise<SuiteResult>;
+type Prepared = { tests: Check[]; args: string[]; list?: string; discover: boolean };
 type Job = {
+  commands?: Prepared[];
   family: string;
   environment: string;
   plan: Plan;
@@ -39,6 +41,55 @@ function batches(tests: Check[]) {
     byFile.get(t.file)!.push(t);
   }
   return [...byFile.values()];
+}
+
+// Resolve every partial command before reserving history or entering hooks.
+// Defer only the private output directory, which does not exist for --plan.
+const placeholder = '__TESTFOLD_SELECTION__';
+function prepare(job: Job) {
+  const { plan, previous, adapter } = job;
+  if (!plan.selected || !previous || !adapter) return;
+  job.commands = [];
+  for (const tests of batches(plan.selected)) {
+    const file = tests[0]!.file;
+    const discover = !!plan.rediscover?.includes(file) && !adapter.fixedInventory;
+    let list: string | undefined;
+    let args: string[] | undefined;
+    if (discover) args = adapter.discover?.(file, previous.tests);
+    else
+      args = adapter.select(tests, previous.tests, placeholder, (_, data) => {
+        list = data;
+      });
+    if (!args) return full('Cannot isolate identities');
+    job.commands.push({ tests, args, list, discover });
+  }
+  return undefined;
+}
+
+// A later infrastructure error must not erase earlier assertions or their identities.
+function combine(results: SuiteResult[], selection: SuiteResult['selection']): SuiteResult {
+  const last = results.at(-1)!;
+  if (results.length === 1) return { ...last, selection };
+  return {
+    ...last,
+    selection,
+    success: results.every((r) => r.success),
+    passed: results.reduce((n, r) => n + r.passed, 0),
+    failed: results.reduce((n, r) => n + r.failed, 0),
+    skipped: selection?.selected ? 0 : results.reduce((n, r) => n + r.skipped, 0),
+    duration: results.reduce((n, r) => n + r.duration, 0),
+    failures: results.flatMap((r) => r.failures),
+    testFiles: results.every((r) => r.testFiles)
+      ? [...new Set(results.flatMap((r) => r.testFiles!))]
+      : undefined,
+    testResults: results.flatMap((r) => r.testResults ?? []).filter((t) => t.status !== 'skipped'),
+    failedAssertions: results.flatMap((r) => r.failedAssertions ?? []),
+    errorCategory:
+      results.find((r) => r.errorCategory === 'timeout')?.errorCategory ??
+      results.find((r) => r.errorCategory === 'infra_error')?.errorCategory ??
+      results.find((r) => !r.success)?.errorCategory ??
+      'none',
+  };
 }
 
 export class Session {
@@ -122,12 +173,18 @@ export class Session {
         o.full || o.rebuildIndex || policy.external
           ? full('Forced full run')
           : choose(job.previous, this.inputs, fingerprint, policy);
+      const fallback = prepare(job);
+      if (fallback) {
+        job.plan = fallback;
+        job.commands = undefined;
+      }
     }
   }
   report(s: Suite) {
     const p = this.jobs.get(s.name)!.plan;
     return {
       reason: p.reason,
+      rediscover: p.rediscover,
       reused: p.reused,
       skipped: p.skipped,
       selected: p.selected?.map((t) => t.id),
@@ -205,20 +262,18 @@ export class Session {
       pending: [],
       incomplete: j.plan.selected ? j.previous!.incomplete : false,
     };
-    const execute = async (tests?: Check[]): Promise<boolean> => {
+    const execute = async (tests?: Check[], prepared?: Prepared): Promise<boolean> => {
       const dir = batch === 0 ? base : join(base, 'attempt-' + batch);
       mkdirSync(dir, { recursive: true });
-      const args = tests ? adapter.select(tests, state.tests, dir) : [];
-      if (!args) {
-        if (batch === 0 && !j.policy.external) {
-          j.plan = full('Cannot isolate identities');
-          pending.clear();
-          state.hits = {};
-          state.incomplete = false;
-          return execute();
-        }
-        throw Error('Cannot isolate test identity. Use --full');
-      }
+      const args = prepared
+        ? prepared.args.map((arg) =>
+            arg === join(placeholder, 'selection.txt') ? join(dir, 'selection.txt') : arg,
+          )
+        : tests
+          ? adapter.select(tests, state.tests, dir)
+          : [];
+      if (prepared?.list !== undefined) writeFileSync(join(dir, 'selection.txt'), prepared.list);
+      if (!args) throw Error('Cannot isolate retry');
       const command =
         batch === 0
           ? s
@@ -251,7 +306,9 @@ export class Session {
         ran.filter((t) => t.status === 'failed').length !== result.failed ||
         ran.length !== result.passed + result.failed ||
         (tests &&
-          (ran.length !== tests.length || tests.some((t) => !ran.some((r) => r.id === t.id))))
+          (prepared?.discover
+            ? !ran.length || checks.some((t) => t.file !== tests[0]!.file)
+            : ran.length !== tests.length || tests.some((t) => !ran.some((r) => r.id === t.id))))
       ) {
         if (tests) {
           result.success = false;
@@ -270,6 +327,10 @@ export class Session {
       )
         return false;
       if (!tests) state.tests = checks;
+      if (tests && prepared?.discover) {
+        state.tests = [...state.tests.filter((t) => t.file !== tests[0]!.file), ...checks];
+        for (const t of tests) pending.delete(t.id);
+      }
       for (const t of ran) {
         const prior = actual.get(t.id);
         if (prior) t.tokens = [...(prior.tokens ?? []), ...(t.tokens ?? [])];
@@ -292,13 +353,13 @@ export class Session {
     };
     let ok = true;
     if (j.plan.selected) {
-      for (const group of batches(j.plan.selected))
-        if (!j.plan.selected) break;
-        else if (!(await execute(group))) {
+      for (const cmd of j.commands!)
+        if (!(await execute(cmd.tests, cmd))) {
           ok = false;
           break;
         }
     } else ok = await execute();
+    const initial = results.length;
     const limit = j.policy.retrySafe ? (j.policy.retries ?? 0) : 0;
     for (let n = 0; ok && n < limit; n++) {
       const failed = [...actual.values()].filter((t) => t.status === 'failed');
@@ -338,9 +399,15 @@ export class Session {
         )
         .map((t) => t.id),
     };
-    if ((results.length === 1 && !j.plan.selected) || !ok) {
-      const last = results.at(-1)!;
-      return { ...last, selection };
+    if (!ok || initial === results.length) {
+      const combined = combine(results, selection);
+      if (j.plan.selected && ok) {
+        combined.skipped = state.tests.filter(
+          (t) => t.status === 'skipped' && j.plan.rediscover?.includes(t.file),
+        ).length;
+        combined.testResults = combined.testResults?.filter((t) => t.status !== 'skipped');
+      }
+      return combined;
     }
     const failures = ran.filter((t) => t.status === 'failed');
     return {

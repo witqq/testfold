@@ -100,7 +100,7 @@ export class TestRunner {
     // Load environment-specific .env file
     let envFileVars: Record<string, string> = {};
     if (options.env) {
-      const envResult = loadEnvFile(options.env, cwd);
+      const envResult = loadEnvFile(options.env, cwd, {});
       envFileVars = envResult.env;
     }
 

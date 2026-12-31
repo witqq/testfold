@@ -213,7 +213,7 @@ Use via CLI: `testfold -r ./reporters/slack.ts` or in config `reporters: ['conso
 
 ### Guard Hooks
 
-Execution hooks run only when there is work. Move checks that must always run outside Testfold. Read `suite.env.TESTFOLD_PLAN` for an indexed command's mode and partial count. In `afterSuite`, check `result.selection?.selected` and the executed inventory instead of requiring every project file. Reused files do not appear in `testFiles`.
+Execution hooks run only when there is work. Move checks that must always run outside Testfold. A changed import can register new cases. Jest and Vitest rediscover tests in affected files. The previous IDs in the plan are provisional for files listed under `rediscover`. Testfold checks whether all partial commands can be built before running hooks. Read `suite.env.TESTFOLD_PLAN` for an indexed command's mode and partial count. In `afterSuite`, check `result.selection?.selected` and the executed inventory instead of requiring every project file. Reused files do not appear in `testFiles`.
 
 Hooks can return a `GuardResult` to fail a suite even when all tests pass (e.g., leak detection):
 

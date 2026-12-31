@@ -171,16 +171,71 @@ for (const args of [
   ['--', '--verbose'],
   ['--rebuild-index'],
 ]) {
+  write('results/calls', '');
   const r = cli(...args);
+  assert.equal(
+    readFileSync(path('results/calls'), 'utf8').split('').sort().join(''),
+    args.includes('--affected') ? '' : args.includes('--file') ? 'a' : 'ab',
+    r.stderr,
+  );
   assert.equal(r.status, 0, r.stderr);
 }
 assert.equal(cli('--file', 'missing', '--file', 'b.test.cjs').status, 2);
 
+const planned = cli('--plan', '--explain');
+assert.equal(JSON.parse(planned.stdout).reused, 2);
+const kill = spawnSync(
+  process.execPath,
+  [
+    '--input-type=module',
+    '-e',
+    `
+ import fs from 'node:fs/promises';import {syncBuiltinESMExports} from 'node:module';
+ const original=fs.rename;
+ fs.rename=async (a,b)=>{if(b.endsWith('/run.json')&&JSON.parse(await fs.readFile(a)).status==='passed')process.kill(process.pid,'SIGKILL');return original(a,b)};
+ syncBuiltinESMExports();
+ process.argv=['node','testfold','--full'];
+ await import(${JSON.stringify(resolve('dist/cli/index.js'))});
+`,
+  ],
+  { cwd, encoding: 'utf8' },
+);
+assert.equal(kill.signal, 'SIGKILL', kill.stderr);
+assert.equal(JSON.parse(cli('--plan').stdout).reason, 'Cold index');
+write('.env.plan', 'TESTFOLD_PLAN_LEAK=no');
+await runner.run(undefined, { env: 'plan', plan: true });
+assert.equal(process.env.TESTFOLD_PLAN_LEAK, undefined);
+write('cases.cjs', 'module.exports=[1]');
+write('a.test.cjs', "test.each(require('./cases.cjs'))('row %i',n=>expect(n).toBe(1));");
+const plain = new TestRunner(config, cwd);
+assert.equal((await plain.run()).totals.passed, 2);
+write('cases.cjs', 'module.exports=[1,2]');
+const added = await plain.run();
+assert.equal(added.exitCode, 1);
+assert.equal(added.totals.passed, 1);
+assert.equal((await plain.run(undefined, { full: true })).totals.failed, 1);
+write('cases.cjs', 'module.exports=[1]');
+write('bootstrap.cjs', "global.shared=require('./a-leaf.cjs')");
+write(
+  'jest.config.cjs',
+  "module.exports={transform:{},setupFilesAfterEnv:['<rootDir>/bootstrap.cjs']}",
+);
+write('a.test.cjs', "test('a',()=>{require('./a-leaf.cjs')})");
+write('b.test.cjs', "test('b',()=>expect(global.shared).toBe(1))");
+assert.equal((await plain.run()).totals.passed, 2);
+write('a-leaf.cjs', 'module.exports=2');
+const setup = await plain.run();
+assert.equal(setup.exitCode, 1);
+assert.equal(setup.totals.passed, 1);
+assert.equal((await plain.run(undefined, { full: true })).exitCode, 1);
+rmSync(path('bootstrap.cjs'));
+write('jest.config.cjs', 'module.exports={transform:{}}');
+for (const key of ['a', 'b']) rmSync(path(key + '-middle.cjs'));
 // Exercise a custom engine including hooks and a parser. A lying wrapper loses the assigned ID.
 write(
   'custom.mjs',
   `import {writeFileSync} from 'node:fs';const ids=process.argv.slice(2);
-writeFileSync(process.env.TESTFOLD_RESULT_FILE,JSON.stringify(ids.length?ids:['a','b']))`,
+writeFileSync(process.env.TESTFOLD_RESULT_FILE,JSON.stringify(ids.length?ids:process.env.SUBSET?['a']:['a','b']))`,
 );
 write(
   'parser.mjs',
@@ -188,7 +243,8 @@ write(
  const ids=JSON.parse(readFileSync(file));return {passed:ids.length,skipped:0,failed:0,success:true,failures:[],duration:1,testResults:ids.map(id=>({name:id,file:id+'.check.js',status:'passed',duration:1}))}}}`,
 );
 for (const name of ['a', 'b']) write(name + '.check.js', "import './" + name + "-leaf.cjs'");
-let wrong = false,
+let refuse = false,
+  wrong = false,
   guarded = false;
 const custom = {
   name: 'custom',
@@ -198,6 +254,7 @@ const custom = {
   parser: './parser.mjs',
   incremental: {
     adapter: {
+      fixedInventory: true,
       read: (r) =>
         r.testResults.map((t) => ({
           ...t,
@@ -206,7 +263,8 @@ const custom = {
           known: true,
           attempts: ['passed'],
         })),
-      select: (ts) => (wrong ? ['b'] : ts.map((t) => t.id)),
+      select: (ts) =>
+        refuse && ts[0].id === 'b' ? undefined : wrong ? ['b'] : ts.map((t) => t.id),
     },
   },
 };
@@ -236,6 +294,13 @@ wrong = true;
 assert.equal((await c.run()).exitCode, 2);
 wrong = false;
 assert.equal((await c.run()).totals.passed, 2);
+refuse = true;
+for (const key of ['a', 'b']) appendFileSync(path(key + '-leaf.cjs'), '\n// both');
+const expanded = await c.run(undefined, { explain: true });
+assert.equal(expanded.totals.passed, 2);
+assert.equal(expanded.suites[0].selection.reason, 'Cannot isolate identities');
+assert.equal(JSON.parse(readFileSync(join(expanded.runDir, 'run.json'))).selection, null);
+refuse = false;
 // A competing generation must never combine partial reports, even in reverse completion order.
 for (const order of [
   [0, 1],
@@ -243,32 +308,83 @@ for (const order of [
 ]) {
   const waits = [Promise.withResolvers(), Promise.withResolvers()];
   const entered = [Promise.withResolvers(), Promise.withResolvers()];
-  const launch = (i) =>
+  const launch = (i, force = true) =>
     new TestRunner(
       {
         ...config,
         suites: [custom],
         hooks: {
-          async beforeSuite() {
+          async beforeSuite(s) {
+            if (i === 0) s.env.SUBSET = '1';
             entered[i].resolve();
             await waits[i].promise;
           },
         },
       },
       cwd,
-    ).run(undefined, { full: true, keep: true });
+    ).run(undefined, { full: force, keep: i === 1 });
   const runs = [launch(0)];
   await entered[0].promise;
   runs.push(launch(1));
   await entered[1].promise;
   for (const i of order) {
     waits[i].resolve();
-    assert.equal((await runs[i]).totals.passed, 2);
+    assert.equal((await runs[i]).totals.passed, i === 0 ? 1 : 2);
   }
   const data = new DatabaseSync(dbPath);
   const latest = data.prepare('select run,state from runs order by seq desc limit 1').get();
   assert.equal(latest.run, (await runs[1]).runId);
   assert(latest.state);
+  assert.equal((await launch(1, false)).suites[0].selection.reused, 2);
   data.close();
+}
+for (const code of [2, 3]) {
+  const mix = {
+    ...custom,
+    parser: './parser' + code + '.mjs',
+    timeout: 1000,
+    incremental: {
+      ...custom.incremental,
+      adapter: {
+        ...custom.incremental.adapter,
+        read: (r) =>
+          custom.incremental.adapter.read(r).map((t) => ({ ...t, attempts: [t.status] })),
+      },
+    },
+  };
+  write(
+    'custom.mjs',
+    `import {writeFileSync} from 'node:fs';const ids=process.argv.slice(2);
+ if(ids[0]==='b'){${code === 2 ? 'process.exit(2)' : 'setTimeout(()=>{},10000)'}}else{
+ writeFileSync(process.env.TESTFOLD_RESULT_FILE,JSON.stringify(ids.length?ids:['a','b']))}`,
+  );
+  write(
+    'parser' + code + '.mjs',
+    `import {readFileSync} from 'node:fs';export default {async parse(f){
+ const ids=JSON.parse(readFileSync(f));const fail=ids.length===1;
+ return {passed:fail?0:2,failed:fail?1:0,skipped:0,success:!fail,failures:fail?[{testName:'a',filePath:'a.check.js',error:'failure'}]:[],duration:1,testResults:ids.map(id=>({name:id,file:id+'.check.js',status:fail?'failed':'passed',duration:1}))}}}`,
+  );
+  let observed;
+  const mixed = new TestRunner(
+    {
+      ...config,
+      suites: [mix],
+      hooks: {
+        async afterSuite(s, r) {
+          observed = r;
+        },
+      },
+    },
+    cwd,
+  );
+  assert.equal((await mixed.run()).totals.passed, 2);
+  for (const key of ['a', 'b']) appendFileSync(path(key + '-leaf.cjs'), '\n// changed');
+  const failed = await mixed.run();
+  assert.equal(failed.exitCode, code);
+  assert(observed.failures.some((f) => f.testName === 'a'));
+  assert(JSON.parse(readFileSync(join(failed.runDir, 'summary.json'))).failedTests.includes('a'));
+  assert(Object.keys(JSON.parse(readFileSync(join(failed.runDir, 'run.json'))).failedTests).length);
+  await mixed.run(undefined, { full: true });
+  assert(existsSync(failed.runDir));
 }
 rmSync(cwd, { recursive: true });

@@ -43,6 +43,12 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
     if (existsSync(path) && lstatSync(path).isFile())
       files[file] = createHash('sha256').update(readFileSync(path)).digest('hex');
   }
+  for (const f of Object.keys(files))
+    if (
+      /(?:^|\/)tsconfig.*\.json$/.test(f) &&
+      /"(?:paths|baseUrl)"\s*:/.test(readFileSync(resolve(cwd, f), 'utf8'))
+    )
+      unknown.push('alias');
   const baseFiles = base
     ? execFileSync(
         'git',
@@ -69,7 +75,12 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
     Object.keys(files).every((f) => Object.hasOwn(previous.files, f));
   for (const file of Object.keys(files)) {
     if (!source.test(file)) continue;
-    if (stable && previous.files[file] === files[file] && previous.edges[file]) {
+    if (
+      !globalInput.test(file) &&
+      stable &&
+      previous.files[file] === files[file] &&
+      previous.edges[file]
+    ) {
       edges[file] = previous.edges[file];
       if (previous.unknown.includes(file)) unknown.push(file);
       continue;
@@ -128,6 +139,23 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
       else unknown.push(file);
     }
     function visit(n: Node) {
+      if (
+        globalInput.test(file) &&
+        !file.startsWith('test-runner.config.') &&
+        ts.isStringLiteralLike(n)
+      ) {
+        const value = n.text.replace(/^<rootDir>\//, '');
+        if (Object.hasOwn(files, value)) imports.add(value);
+        if (/^(?:\.|<rootDir>)/.test(n.text)) {
+          const local = relative(cwd, resolve(path, '..', value)).replaceAll('\\', '/');
+          if (Object.hasOwn(files, local)) imports.add(local);
+        }
+      }
+      if (
+        ts.isPropertyAssignment(n) &&
+        /^(?:paths|alias|moduleNameMapper)$/.test(n.name.getText(ast).replace(/['"]/g, ''))
+      )
+        unknown.push('alias');
       if (ts.isImportEqualsDeclaration(n) && ts.isExternalModuleReference(n.moduleReference))
         add(n.moduleReference.expression);
       if (
@@ -164,6 +192,7 @@ export interface Index {
 export interface Plan {
   reason: string;
   selected?: Check[];
+  rediscover?: string[];
   reused: number;
   skipped: number;
 }
@@ -189,12 +218,15 @@ export function choose(
       ),
     );
   for (const f of inputs.base) dirty.add(f);
+  const rediscover = new Set<string>();
   const chosen = new Set([
     ...state.pending,
     ...state.tests.filter((t) => t.status === 'failed').map((t) => t.id),
   ]);
   const reasons = chosen.size ? ['failed or unfinished'] : [];
   if (dirty.size) {
+    if (inputs.unknown.includes('alias') || before.unknown.includes('alias'))
+      return full('Custom module resolution');
     if (state.incomplete) return full('Incomplete coverage');
     const reach = new Map<string, Set<string>>();
     function closure(root: string) {
@@ -205,11 +237,17 @@ export function choose(
       reach.set(root, seen);
       return seen;
     }
+    const tests = new Set(state.tests.map((t) => t.file));
+    const traversed = new Set(
+      state.tests
+        .flatMap((t) => [t.file, ...(state.hits[t.id] ?? [])])
+        .flatMap((f) => [...closure(f)]),
+    );
     const globals = Object.keys(inputs.files).filter(
       (f) =>
-        globalInput.test(f) &&
+        (globalInput.test(f) || !traversed.has(f)) &&
         source.test(f) &&
-        !state.tests.some((t) => t.file === f) &&
+        !tests.has(f) &&
         !/(test|spec)\.[cm]?[jt]sx?$/.test(f),
     );
     if (globals.some((f) => [...dirty].some((changed) => closure(f).has(changed))))
@@ -238,7 +276,16 @@ export function choose(
       );
       if (!matched.length || matched.some((t) => t.status === 'skipped'))
         return full('Unknown impact: ' + file);
-      matched.forEach((t) => chosen.add(t.id));
+      for (const t of matched) {
+        chosen.add(t.id);
+        if (
+          closure(t.file).has(file) ||
+          policy.rules?.some(
+            (rule) => matchesGlob(file, rule.input) && matchesGlob(t.file, rule.tests),
+          )
+        )
+          rediscover.add(t.file);
+      }
       reasons.push(file);
     }
   }
@@ -248,6 +295,7 @@ export function choose(
   );
   return {
     selected,
+    rediscover: [...rediscover],
     reason: reasons.join(', ') || 'Inputs unchanged',
     reused: state.tests.filter((t) => t.status === 'passed' && !selected.includes(t)).length,
     skipped: state.tests.filter((t) => t.status === 'skipped').length,
