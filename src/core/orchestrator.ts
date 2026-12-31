@@ -166,7 +166,14 @@ export class Orchestrator {
       filters,
       results.map((result) => result.testFiles),
       this.cwd,
-      suites.map((s) => (usesVitest(s) ? matchesVitestFile : matchesFileFilter)),
+      suites.map((s, i) =>
+        usesVitest(s)
+          ? (filter, file, cwd) =>
+              results[i]?.fileDirectories?.[file]?.some((dir) =>
+                matchesVitestFile(filter, file, cwd, dir),
+              ) ?? false
+          : matchesFileFilter,
+      ),
     );
     if (!unmatched || unmatched.length === 0) return;
 
@@ -490,6 +497,7 @@ export class Orchestrator {
       resultFile,
       testResults: parseResult.testResults,
       failedAssertions,
+      ...(parseResult.fileDirectories ? { fileDirectories: parseResult.fileDirectories } : {}),
       testFiles:
         errorCategory === 'timeout' ||
         execResult.timedOut ||
@@ -520,7 +528,7 @@ export class Orchestrator {
     switch (suite.type) {
       case 'vitest':
       case 'jest':
-        return new JestParser(usesVitest(suite));
+        return new JestParser(usesVitest(suite), normalizeFileFilters(this.file).length > 0);
       case 'playwright':
         return new PlaywrightParser();
       case 'custom':

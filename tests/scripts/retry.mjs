@@ -342,6 +342,18 @@ write('a.test.mjs', transient + "afterAll(()=>{throw Error('browser close failed
 fresh();
 run(2);
 assert.equal(calls(), 'v');
+for (const message of [' ', 'nested teardown']) {
+  write(
+    'a.test.mjs',
+    transient
+      .replace('import {test', 'import {describe,test')
+      .replace("test('unstable'", "describe('nested',()=>{test('unstable'") +
+      `afterAll(()=>{throw Error('${message}')})});`,
+  );
+  fresh();
+  run(2);
+  assert.equal(calls(), 'v');
+}
 suite.type = 'jest';
 suite.command += ' --maxWorkers=1';
 configure({});

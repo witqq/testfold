@@ -83,7 +83,7 @@ Start at the project root with Node.js 22.18 or newer. Install the candidate as 
 ### Connect the engines
 
 - **Jest** uses `type: 'jest'` and the JSON command in Setup. Keep test titles unique within each file and include parameters in names.
-- **Vitest** projects that used the Jest parser should change their suite to `{ name: 'components', type: 'vitest', command: 'vitest run', resultFile: 'components.json' }`. In `vitest.config.ts`, import `Attempts` as the default export of `testfold/vitest`. Set `test.reporters` to `[new Attempts(), ['json', { outputFile: process.env.TESTFOLD_RESULT_FILE }]]`. Keep assertion metadata enabled to preserve native attempts. Use the local binary on the npm script PATH.
+- **Vitest** projects that used the Jest parser should change their suite to `{ name: 'components', type: 'vitest', command: 'vitest run', resultFile: 'components.json' }`. In `vitest.config.ts`, import `Attempts` as the default export of `testfold/vitest`. Set `test.reporters` to `[new Attempts(), ['json', { outputFile: process.env.TESTFOLD_RESULT_FILE }]]`. Keep assertion metadata enabled. Testfold needs both `testfoldAttempts` and `testfoldVitest`. Removing the reporter or filtering out its evidence can turn a failed assertion or a file-filtered run into exit 2. A CLI reporter override can replace the configured reporters. Use the local binary on the npm script PATH.
 - **Playwright** needs a private output directory per command. Playwright clears this directory. Never point it at a shared artifact root. For multiple projects set `incremental: { independentProjects: true }` only after checking project dependencies and setup. Repeated tests and ambiguous identities prevent exact selection. See [Trace browser and server code](#trace-browser-and-server-code) for E2E.
 - **Other engines** need a custom parser for outcomes. Supply `incremental.adapter` implementing the exported `Engine` for indexing. Return stable unique IDs, project-relative files, titles and attempts from `read`. Return exact arguments or `undefined` from `select`. Use the supplied writer for selection files so planning stays read-only. Implement `discover` for inventory changes and certify `singleAttempt` only if you can enforce it. See [Engine adapters](https://github.com/witqq/testfold/blob/master/docs/ARCHITECTURE.md#engine-adapters).
 
@@ -302,7 +302,7 @@ Returning `void` or `undefined` is treated as success (backward compatible).
 
 ### File Filters
 
-Vitest matches literal path substrings without regard to case. For example, `--file ADMIN.TEST.TS` can match `admin.test.ts`, while `--file admin.test.ts$` searches for a literal dollar sign. Set `type: 'vitest'` for wrapped commands. A Vitest file error such as a failed `afterAll` blocks retries even if an assertion also failed.
+Vitest matches literal path substrings without regard to case, relative to each project's discovery directory (`dir` or `root`). For example, `--file ADMIN.TEST.TS` can match `admin.test.ts`, while `--file admin.test.ts$` searches for a literal dollar sign. Set `type: 'vitest'` for wrapped commands. A Vitest file error such as a failed `afterAll` blocks retries even if an assertion also failed.
 
 `--file` (`-f`) values are passed to Jest and Playwright as positional test-path filters, which the frameworks treat as regular expressions searched in each test file's path; Playwright also accepts a `:line` suffix. The frameworks combine several filters as a union, so testfold checks each requested filter after the run:
 

@@ -202,7 +202,7 @@ Pushes, pull requests, tags, GitHub Releases, and npm publication are separate o
 
 ### Vitest
 
-Use `type: 'vitest'` with Vitest 5. Its JSON output uses the Jest parser. Put the Testfold reporter before JSON to include native retry counts. The reporter reads `test.attempts()` and adds ordered `testfoldAttempts` statuses to assertion metadata.
+Use `type: 'vitest'` with Vitest 5. Its JSON output uses the Jest parser. Put the Testfold reporter before JSON to include native retry counts. The reporter reads `test.attempts()` and adds ordered `testfoldAttempts` statuses to assertion metadata. Preserve `testfoldVitest` too. It carries the discovery directory and a failure flag for module, nested suite and unhandled errors. An empty message cannot prove a successful teardown.
 
 ```ts
 import { defineConfig } from 'vitest/config';

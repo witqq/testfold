@@ -25,6 +25,8 @@ export interface ParseResult {
    * files are then used instead.
    */
   testFiles?: string[];
+  /** Vitest discovery directory for each reported file. */
+  fileDirectories?: Record<string, string[]>;
 }
 
 export interface Parser {

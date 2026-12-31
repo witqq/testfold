@@ -141,6 +141,8 @@ export interface SuiteResult {
   failedAssertions?: Pick<FailureDetail, 'testName' | 'filePath'>[];
   /** Test files the framework ran, when the parser could determine them */
   testFiles?: string[];
+  /** Vitest discovery directory for each reported file. */
+  fileDirectories?: Record<string, string[]>;
   /** Error category for semantic exit code determination */
   errorCategory?: ErrorCategory;
 }

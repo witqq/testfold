@@ -377,18 +377,19 @@ async function checkIncrementalConsumer(consumer, shim) {
     `
  import {defineConfig} from 'vitest/config';
  import Attempts from 'testfold/vitest';
- export default defineConfig({test:{reporters:[new Attempts(),['json',{outputFile:process.env.TESTFOLD_RESULT_FILE}]]}});
+ export default defineConfig({test:{dir:'tests',reporters:[new Attempts(),['json',{outputFile:process.env.TESTFOLD_RESULT_FILE}]]}});
  `,
   );
+  await mkdir(path.join(consumer, 'tests'));
   for (const key of ['a', 'b']) {
     await write(key + '.ts', 'export const value=1;');
     await write(key + '-middle.ts', `export {value} from './${key}';`);
     await write(
-      key + '.test.ts',
+      'tests/' + key + '.test.ts',
       `
  import {test,expect} from 'vitest';
  import {appendFileSync} from 'node:fs';
- import {value} from './${key}-middle';
+ import {value} from '../${key}-middle';
  test('value',()=>{appendFileSync('out/calls','${key}');expect(value).toBeGreaterThan(0)});
  `,
     );
@@ -428,10 +429,16 @@ async function checkIncrementalConsumer(consumer, shim) {
   }
   await filtered(['--file', 'A.TEST.TS'], 0);
   await filtered(['--file', 'a.test.ts', '--file', 'a.test.ts$'], 2);
+  await filtered(['--file', 'a.test.ts', '--file', 'ests/'], 2);
   const cold = await run('ab');
   await run('');
   await write('a.ts', 'export const value=2;');
   const [changed] = await run('a');
   assert(cold.includes(changed), 'changed test belongs to full inventory');
   assertEqual(await run('ab', '--full'), cold, 'installed full reference');
+  await write(
+    'vitest.config.ts',
+    `export default {test:{dir:'tests',reporters:[['json',{outputFile:process.env.TESTFOLD_RESULT_FILE}]]}}`,
+  );
+  await filtered(['--file', 'a.test.ts'], 2);
 }

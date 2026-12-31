@@ -2,6 +2,7 @@
  * Jest JSON Result Parser
  */
 
+import { isAbsolute } from 'node:path';
 import { readFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import type { Parser, ParseResult, TestResult } from './types.js';
@@ -33,10 +34,14 @@ interface JestAssertionResult {
   status: 'passed' | 'failed' | 'pending';
   duration: number | null;
   failureMessages: string[];
+  meta?: { testfoldVitest?: { directory: string; failed: boolean } };
 }
 
 export class JestParser implements Parser {
-  constructor(private readonly vitest = false) {}
+  constructor(
+    private readonly vitest = false,
+    private readonly verifyFiles = false,
+  ) {}
   async parse(jsonPath: string, logPath?: string): Promise<ParseResult> {
     if (!existsSync(jsonPath)) {
       // Check if framework crashed by looking at log
@@ -87,6 +92,7 @@ export class JestParser implements Parser {
     let totalDuration = 0;
 
     let crashedSuites = 0;
+    const fileDirectories: Record<string, string[]> = Object.create(null);
 
     for (const fileResult of data.testResults) {
       const fileDuration = fileResult.endTime - fileResult.startTime;
@@ -96,6 +102,15 @@ export class JestParser implements Parser {
       const failedAssertion = fileResult.assertionResults.filter(
         (t) => t.status === 'failed',
       ).length;
+      const evidence = this.vitest
+        ? fileResult.assertionResults[0]?.meta?.testfoldVitest
+        : undefined;
+      const verified =
+        evidence &&
+        typeof evidence.directory === 'string' &&
+        isAbsolute(evidence.directory) &&
+        typeof evidence.failed === 'boolean';
+      if (verified) (fileDirectories[fileResult.name] ??= []).push(evidence.directory);
       const headings: string[] = stripAnsi(fileResult.message ?? '').match(/^ {2}● .*$/gmu) ?? [];
       const lifecycleFailure =
         headings.length > failedAssertion && headings.includes('  ● Test suite failed to run');
@@ -103,13 +118,18 @@ export class JestParser implements Parser {
       if (
         (fileResult.status === 'failed' && !failedAssertion) ||
         lifecycleFailure ||
+        (this.vitest &&
+          (evidence?.failed || ((failedAssertion || this.verifyFiles) && !verified))) ||
         ((this.vitest || !failedAssertion) && !!fileResult.message?.trim())
       ) {
         crashedSuites++;
         failures.push({
           testName: 'Test Suite Crash',
           filePath: fileResult.name,
-          error: this.crashMessage(fileResult.message, executionLog),
+          error:
+            this.vitest && !verified && !fileResult.message?.trim()
+              ? 'Missing Vitest evidence. Load testfold/vitest before JSON.'
+              : this.crashMessage(fileResult.message, executionLog),
         });
       }
 
@@ -143,6 +163,7 @@ export class JestParser implements Parser {
       ...(crashedSuites > 0 ? { errorCategory: 'infra_error' as const } : {}),
       failures,
       testResults,
+      ...(this.vitest ? { fileDirectories } : {}),
       testFiles: data.testResults.map((fileResult) => fileResult.name),
     };
   }
