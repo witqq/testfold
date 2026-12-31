@@ -322,11 +322,9 @@ const timed = run(0, '--grep', 'slow');
 assert.equal(timed.selection.flaky.length, 1);
 assert.deepEqual(Object.values(timed.selection.attempts), [['timedOut', 'passed']]);
 
-write(
-  'vitest.config.mjs',
-  `import Attempts from '../../dist/incremental/vitest.js';
-export default {test:{reporters:[new Attempts(),['json',{outputFile:process.env.TESTFOLD_RESULT_FILE}]]}}`,
-);
+const vitestConfig = `import Attempts from '../../dist/incremental/vitest.js';
+export default {test:{reporters:[new Attempts(),['json',{outputFile:process.env.TESTFOLD_RESULT_FILE}]]}}`;
+write('vitest.config.mjs', vitestConfig);
 rmSync(path('serial.spec.cjs'));
 rmSync(path('a.test.js'));
 suite.type = 'vitest';
@@ -338,6 +336,28 @@ write('a.test.mjs', transient);
 fresh();
 assert.equal(run(0).selection.flaky.length, 1);
 assert.equal(calls(), 'vv');
+// Vitest 5.0 provides assertion and lifecycle evidence but lacks attempts().
+write(
+  'vitest.config.mjs',
+  vitestConfig.replace(
+    'new Attempts()',
+    `new class extends Attempts {
+  onTestRunEnd(modules,errors) {
+    const tests = modules.flatMap(mod=>[...mod.children.allTests()]);
+    try {
+      for(const test of tests) test.attempts=undefined;
+      super.onTestRunEnd(modules,errors);
+    } finally {
+      for(const test of tests) delete test.attempts;
+    }
+  }
+}()`,
+  ),
+);
+fresh();
+assert.equal(run(1, '--full').selection.flaky.length, 0);
+assert.equal(calls(), 'v');
+write('vitest.config.mjs', vitestConfig);
 write('a.test.mjs', transient + "afterAll(()=>{throw Error('browser close failed')});");
 fresh();
 run(2);

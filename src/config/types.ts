@@ -129,6 +129,10 @@ export interface SuiteResult {
     attempts: Record<string, string[]>;
     attemptsFiles?: string[];
     selected?: string[];
+    /** Planned identities from the previous inventory, absent for a full run. */
+    tests?: { id: string; file: string; project?: string; titles: string[] }[];
+    /** Files selected for discovery. The current run may find different tests. */
+    rediscover?: string[];
   };
   name: string;
   passed: number;

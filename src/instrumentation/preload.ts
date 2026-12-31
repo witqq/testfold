@@ -34,7 +34,9 @@ function caller(cwd: string) {
     if (
       normalized.includes('/node_modules/jest-haste-map/') ||
       (normalized.includes('/node_modules/vitest/dist/') &&
-        frame.includes('ModuleTransformService.readFileConcurrently ')) ||
+        (frame.includes('ModuleTransformService.readFileConcurrently ') ||
+          frame.includes('getSpecificationsOptions ') ||
+          frame.includes('getSpecificationDocblock '))) ||
       (normalized.includes('/node_modules/vite/dist/') && frame.includes('loadAndTransform ')) ||
       /\/node_modules\/testfold\/(dist|src)\/instrumentation\/playwright\.[jt]s$/.test(
         normalized,

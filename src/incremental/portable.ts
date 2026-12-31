@@ -35,6 +35,8 @@ const path = z
 const digest = z.string().regex(/^[0-9a-f]{64}$/);
 const edges = z.record(path, z.array(path));
 const schema = z.object({
+  vitest: z.object({ config: z.array(path), setup: z.array(path), edges }).optional(),
+  missingViteGraph: z.boolean().optional(),
   environment: digest,
   inputs: z.object({
     files: z.record(path, digest),
@@ -42,6 +44,8 @@ const schema = z.object({
     unknown: z.array(path),
     base: z.array(path),
     settings: z.record(path, z.enum(frameworkKeys)).optional(),
+    opaque: z.array(path).optional(),
+    typeOnly: edges.optional(),
   }),
   tests: checkSchema.omit({ tokens: true }).extend({ file: path }).array().min(1),
   hits: edges,

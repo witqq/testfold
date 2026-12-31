@@ -1,0 +1,226 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync, cpSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { TestRunner } from 'testfold';
+
+const parent = resolve('agent_temp_files_local');
+mkdirSync(parent, { recursive: true });
+const cwd = mkdtempSync(join(parent, 'resolution-'));
+const copy = mkdtempSync(join(parent, 'portable-resolution-'));
+const write = (name, content) => writeFileSync(join(cwd, name), content);
+const read = (file) => readFileSync(join(cwd, file), 'utf8');
+const config = {
+  artifactsDir: 'out',
+  reporters: ['json'],
+  suites: [
+    {
+      name: 'math',
+      type: 'jest',
+      command:
+        'node ../../node_modules/vitest/vitest.mjs run --reporter=json --outputFile="$TESTFOLD_RESULT_FILE"',
+      resultFile: 'report.json',
+    },
+  ],
+};
+const header = "import {describe,test,expect} from 'vitest';";
+const main =
+  header +
+  "import {value} from '@math/one';describe('nested',()=>test('unit',()=>expect(value).toBe(1)))";
+const aliases = `import {fileURLToPath} from 'node:url'
+import ts from './tsconfig.json' with {type:'json'}
+export default {resolve:{alias:Object.entries(ts.compilerOptions.paths).map(([name,[path]])=>({
+  find:new RegExp('^'+name+'$'),replacement:fileURLToPath(new URL(path,import.meta.url))
+}))},test:{setupFiles:['./prepare.ts']}}`;
+function cli(flag = '--explain', expected = 0) {
+  write('out/calls', '');
+  const r = spawnSync(process.execPath, [resolve('dist/cli/index.js'), 'math', flag], {
+    cwd,
+    encoding: 'utf8',
+    env: { ...process.env, TESTFOLD_KEEP: '1' },
+  });
+  assert.equal(r.status, expected, r.stdout + r.stderr);
+  const plan =
+    flag !== '--full' &&
+    JSON.parse(r.stdout.split('\n').find((line) => line.startsWith('{"suite"')));
+  const calls = read('out/calls').trim().split('\n').filter(Boolean).sort();
+  if (flag === '--plan') {
+    assert.deepEqual(calls, []);
+    return plan;
+  }
+  const run = JSON.parse(
+    r.stderr
+      .split('\n')
+      .find((line) => line.startsWith('TESTFOLD_RUN:'))
+      .slice('TESTFOLD_RUN:'.length),
+  );
+  const { selection } = JSON.parse(readFileSync(join(run.runDir, 'summary.json'), 'utf8'))
+    .suites[0];
+  if (flag === '--explain') assert.equal(plan.reason, selection.reason);
+  return { ...selection, calls };
+}
+try {
+  mkdirSync(join(cwd, 'out'));
+  write('package.json', '{"type":"module","private":true}');
+  write('test-runner.config.mjs', 'export default ' + JSON.stringify(config));
+  write('vitest.config.ts', aliases);
+  write(
+    'tsconfig.json',
+    '{"compilerOptions":{"paths":{"@math/one":["./one.ts"],"@math/shared":["./shared.ts"]}}}',
+  );
+  mkdirSync(join(cwd, 'sibling'));
+  write('sibling/tsconfig.json', '{"extends":"uninstalled/strict"}');
+  write('types.ts', "import type {Value} from '@types/missing';export type Name=Value");
+  write('shared.ts', 'export const shared=1');
+  write(
+    'prepare.ts',
+    `import '@math/shared'
+import {appendFileSync} from 'node:fs'
+import {beforeEach} from 'vitest'
+beforeEach(({task})=>{appendFileSync('out/calls',task.name+'\\n')})`,
+  );
+  write('one.ts', 'export const value=1');
+  write('alternate.ts', 'export const value=2');
+  write('one.test.ts', main);
+  write(
+    'two.test.ts',
+    header +
+      "import './shared';test('reader',async()=>{(await import('node:fs')).readFileSync('one.ts')})",
+  );
+  write(
+    'three.test.ts',
+    header +
+      "import type {Name} from './types';const data={alias:1,paths:2};test('other',()=>expect(data.paths).toBe(2))",
+  );
+  const all = ['other', 'reader', 'unit'];
+  const base = cli();
+  assert.deepEqual(base.calls, all);
+  const ids = Object.keys(base.attempts);
+  assert.equal(ids.length, 3);
+  assert.equal(cli().reused, 3);
+  write('one.test.ts', main + '\n// edited');
+  const plan = cli('--plan');
+  assert.equal(plan.reused, 2, JSON.stringify(plan));
+  assert.deepEqual(plan.tests[0].titles, ['nested', 'unit']);
+  assert(ids.includes(plan.selected[0]));
+  assert.deepEqual(cli().calls, ['unit']);
+  write('one.ts', 'export const value=1 // edited');
+  assert.deepEqual(cli().calls, ['reader', 'unit']);
+  write('shared.ts', 'export const shared=2');
+  assert.equal(cli('--plan').cause.dependency, 'shared.ts');
+  assert.deepEqual(cli().calls, all);
+  write('one.test.ts', main + ";test('new',()=>expect(1).toBe(2))");
+  const red = cli('--explain', 2);
+  assert.deepEqual(red.calls, ['new', 'unit']);
+  const reference = cli('--full', 2);
+  assert.deepEqual(reference.calls, ['new', ...all]);
+  for (const [id, attempts] of Object.entries(red.attempts))
+    assert.deepEqual(reference.attempts[id], attempts);
+  write('one.test.ts', main);
+  write('vitest.config.ts', 'export default {resolve:{tsconfigPaths:true}}');
+  write('tsconfig.json', '{"extends":"./mapping.json"}');
+  write('mapping.json', '{"compilerOptions":{"paths":{"@math/*":["./*.ts"]}}}');
+  write(
+    'two.test.ts',
+    header +
+      "import data from './mapping.json';test('reader',()=>expect(data.compilerOptions.paths).toBeDefined())",
+  );
+  assert.equal(cli('--full').executed, 3);
+  write('mapping.json', '{"compilerOptions":{"paths":{"@math/one":["./alternate.ts"]}}}');
+  assert.equal(cli('--plan').cause.dependency, 'mapping.json');
+  const remapped = cli('--explain', 2);
+  assert.equal(remapped.executed, 3);
+  assert.deepEqual(remapped.attempts, cli('--full', 2).attempts);
+  write('mapping.json', '{"compilerOptions":{"paths":{"@math/one":["./one.ts"]}}}');
+  write('one.test.ts', main + ";const p='./one.ts';test('dynamic',async()=>{await import(p)})");
+  cli('--full');
+  write('three.test.ts', read('three.test.ts') + '\n// edited');
+  assert.equal(cli('--plan').cause.dependency, 'one.test.ts');
+  write('one.test.ts', main);
+  write('vitest.config.ts', aliases);
+  write(
+    'tsconfig.json',
+    '{"compilerOptions":{"paths":{"@math/one":["./one.ts"],"@math/shared":["./shared.ts"]}}}',
+  );
+  write('one.test.ts', main + ";import {globSync} from 'node:fs';globSync('*.ts')");
+  assert.equal(cli('--full').executed, 3);
+  write('one.ts', 'export const value=1 // glob');
+  assert.equal(cli('--plan').cause.file, 'one.test.ts');
+  write('one.test.ts', main + ";test.each([1,2])('duplicate',()=>{})");
+  assert.equal(cli().executed, 5);
+  const duplicate = cli('--plan');
+  assert.match(duplicate.reason, /Duplicate test identity/);
+  assert.equal(duplicate.cause.file, 'one.test.ts');
+  write('one.test.ts', main);
+  write('second.ts', "import '@math/shared';import './prepare'");
+  write('alternate.ts', 'export const value=1');
+  write(
+    'second.config.ts',
+    aliases
+      .replace('./prepare.ts', './second.ts')
+      .replace('new URL(path,', "new URL(name==='@math/shared'?'./one.ts':'./alternate.ts',"),
+  );
+  cpSync(cwd, copy, {
+    recursive: true,
+    filter: (path) => path !== join(cwd, 'out') && path !== join(cwd, 'node_modules'),
+  });
+  const portable = { project: 'vitest', profile: 'node', environment: [] };
+  const suites = [
+    { ...config.suites[0], type: 'vitest' },
+    {
+      ...config.suites[0],
+      name: 'second',
+      command: config.suites[0].command + ' --config second.config.ts',
+    },
+  ];
+  const runner = (dir) =>
+    new TestRunner({ ...config, parallel: true, suites }, dir).run(undefined, { portable });
+  const cold = await runner(cwd);
+  mkdirSync(join(copy, 'out'), { recursive: true });
+  const history = readFileSync(join(cold.runDir, 'portable.json'), 'utf8');
+  assert(!history.includes(cwd));
+  writeFileSync(join(copy, 'out/baseline.json'), history);
+  writeFileSync(join(copy, 'one.ts'), 'export const value=1 // moved');
+  function compareSuites(result, expected) {
+    assert.equal(result.exitCode, 0);
+    assert.equal(result.suites.length, 2);
+    for (const suite of result.suites) {
+      const all = cold.suites.find((item) => item.name === suite.name).selection.attempts;
+      assert.equal(Object.keys(all).length, 3);
+      const wanted = expected[suite.name] ?? Object.keys(all);
+      assert.equal(suite.selection.executed, wanted.length, suite.selection.reason);
+      assert.deepEqual(
+        { ...suite.selection.attempts },
+        Object.fromEntries(wanted.map((id) => [id, all[id]])),
+      );
+    }
+  }
+  // The same input is a private leaf in one project and shared setup in the other.
+  compareSuites(await runner(copy), { math: plan.selected });
+  // Isolate the other project's alias target against the same trusted baseline.
+  writeFileSync(join(copy, 'one.ts'), read('one.ts'));
+  writeFileSync(join(copy, 'alternate.ts'), 'export const value=1 // second only');
+  const privateChange = await runner(copy);
+  // No known reader in math cannot prove absence of an external consumer.
+  assert.equal(
+    privateChange.suites.find((s) => s.name === 'math').selection.reason,
+    'Unknown impact: alternate.ts',
+  );
+  compareSuites(privateChange, { second: plan.selected });
+  writeFileSync(join(copy, 'out/baseline.json'), '{}');
+  compareSuites(await runner(copy), {});
+  write(
+    'vitest.config.ts',
+    `export default {test:{projects:[
+    {test:{name:'a',include:['one.test.ts','two.test.ts']}},
+    {test:{name:'b',include:['three.test.ts']}}
+  ]}}`,
+  );
+  write('one.test.ts', main.replace('@math/one', './one'));
+  assert.equal(cli('--full').executed, 3);
+  write('one.ts', 'export const value=1 // no project evidence');
+  assert.match(cli('--plan').reason, /Incomplete Vitest dependency graph/);
+  console.log('Vitest resolution, setup, selection and portable history passed');
+} finally {
+  for (const dir of [cwd, copy]) rmSync(dir, { recursive: true, force: true });
+}

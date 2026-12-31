@@ -342,6 +342,12 @@ function framework(command: string) {
   return name;
 }
 
+export class DuplicateIdentity extends Error {
+  constructor(readonly file: string) {
+    super('Duplicate test identity');
+  }
+}
+
 export function engine(s: Suite): Engine | undefined {
   if (s.incremental === false) return;
   if (s.incremental?.adapter) return s.incremental.adapter;
@@ -353,8 +359,11 @@ export function engine(s: Suite): Engine | undefined {
     ...adapter,
     read(result, cwd) {
       const checks = adapter.read(result, cwd);
-      if (new Set(checks.map((t) => t.id)).size !== checks.length)
-        throw Error('Duplicate test identity');
+      const seen = new Set<string>();
+      for (const check of checks) {
+        if (seen.has(check.id)) throw new DuplicateIdentity(check.file);
+        seen.add(check.id);
+      }
       return checks;
     },
   };

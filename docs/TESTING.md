@@ -336,3 +336,9 @@ In `afterSuite`, stop accepting requests, await server shutdown, then `await cov
 The suite hook receives the private coverage directory on filtered runs and for opaque commands too. Explicit filters keep their own history and cannot publish a complete map. Artifact rotation can retire the previous map's validating `run.json`, which makes the next run cold. Pin the run with `TESTFOLD_KEEP=1` if you need its evidence across several different selections. Treat a write error as incomplete even if application code catches it. Testfold withholds the server's closing manifest in that case.
 
 The package gate also runs the installed CLI with a Vitest configuration importing `testfold/vitest` and a Testfold config importing the package root. Keep each public subpath resolvable from the dependency scanner. Check an indirect source change against a forced full inventory. The framework packages for these consumer checks come from the checkout.
+
+## Vitest selection
+
+After building, run `npm run test:vitest-selection`. The CLI fixture checks actual calls against the plan and a forced run, including nested names, setup, computed aliases, an inherited paths change, unknown reads and missing project evidence. The portable fixture gives the same file different roles in two concurrent suites. Compare IDs in each suite with its own full report. The absence of a known consumer still requires a full run.
+
+Run `npm run pack:check` to verify the installed reporter, alias resolution, setup changes and the public `afterSuite` contract. The retry fixture in `npm run test:selection` checks engines with and without an attempt list. Preserve the real assertion exit code in both cases.

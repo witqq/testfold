@@ -229,6 +229,10 @@ const evidence = await checkPackage(evidenceRoot, async (candidateRoot) => {
       "extended('custom',async ({key,page})=>{await page.goto(key)});",
       "coverageTest(options)('normal',async ({page})=>{await page.close()});",
       'void new Attempts(); void instrument;',
+      "const hooks: Config['hooks'] = {afterSuite:async (_,result)=>{",
+      'const files: string[] | undefined = result.selection?.tests?.map(test=>test.file);',
+      'const rediscover: string[] | undefined = result.selection?.rediscover;',
+      'void [files,rediscover];}}; void hooks;',
       'declare const reporter: Reporter;',
       'const runner = new TestRunner(config);',
       'void reporter;',
@@ -367,7 +371,14 @@ async function checkIncrementalConsumer(consumer, shim) {
     'test-runner.config.ts',
     `
  import {defineConfig, type Config} from 'testfold';
- export default defineConfig({artifactsDir:'./out',reporters:['json'], suites:[
+ import {writeFileSync} from 'node:fs';
+ export default defineConfig({artifactsDir:'./out',reporters:['json'],
+ hooks:{afterSuite:async (_,result)=>{
+   const plan=result.selection;
+   if(plan?.selected?.length) writeFileSync('out/selected.json',JSON.stringify({
+     tests:plan.tests, rediscover:plan.rediscover
+   }));
+ }}, suites:[
  {name:'components',type:'vitest',command:'vitest run',resultFile:'components.json'}
  ]} satisfies Config);
  `,
@@ -377,13 +388,15 @@ async function checkIncrementalConsumer(consumer, shim) {
     `
  import {defineConfig} from 'vitest/config';
  import Attempts from 'testfold/vitest';
- export default defineConfig({test:{dir:'tests',reporters:[new Attempts(),['json',{outputFile:process.env.TESTFOLD_RESULT_FILE}]]}});
+ import {resolve} from 'node:path';
+ export default defineConfig({resolve:{alias:{'@leaf':resolve('a.ts')}},test:{setupFiles:['./bootstrap.ts'],dir:'tests',reporters:[new Attempts(),['json',{outputFile:process.env.TESTFOLD_RESULT_FILE}]]}});
  `,
   );
+  await write('bootstrap.ts', 'export {};');
   await mkdir(path.join(consumer, 'tests'));
   for (const key of ['a', 'b']) {
     await write(key + '.ts', 'export const value=1;');
-    await write(key + '-middle.ts', `export {value} from './${key}';`);
+    await write(key + '-middle.ts', `export {value} from '${key === 'a' ? '@leaf' : './b'}';`);
     await write(
       'tests/' + key + '.test.ts',
       `
@@ -435,7 +448,17 @@ async function checkIncrementalConsumer(consumer, shim) {
   await write('a.ts', 'export const value=2;');
   const [changed] = await run('a');
   assert(cold.includes(changed), 'changed test belongs to full inventory');
+  const plan = JSON.parse(await readFile(path.join(consumer, 'out/selected.json'), 'utf8'));
+  assertEqual(
+    plan.tests.map((t) => [t.id, t.file, t.titles]),
+    [[changed, 'tests/a.test.ts', ['value']]],
+    'afterSuite planned identities',
+  );
+  assertEqual(plan.rediscover, ['tests/a.test.ts'], 'afterSuite discovery files');
   assertEqual(await run('ab', '--full'), cold, 'installed full reference');
+  await write('bootstrap.ts', 'export const shared = true;');
+  assertEqual(await run('ab'), cold, 'installed shared setup');
+  await write('a-middle.ts', "export {value} from './a';");
   const original = await readFile(path.join(consumer, 'vitest.config.ts'), 'utf8');
   await write(
     'vitest.config.ts',
