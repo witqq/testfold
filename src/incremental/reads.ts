@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Index } from './inputs.js';
@@ -26,7 +27,15 @@ export function incorporateReads(dir: string, state: Index) {
   try {
     const files = readdirSync(dir);
     const markers = files.filter((file) => file.endsWith('.jsonl'));
-    const workers = readFileSync(join(dir, 'workers'), 'utf8').trim().split('\n');
+    const ledger = new Map<string, string[]>();
+    for (const entry of readFileSync(join(dir, 'workers'), 'utf8').trim().split('\n')) {
+      const [id, digest, ...extra] = entry.split(' ');
+      if (!id || extra.length) throw Error('Invalid worker entry');
+      if (digest === undefined && !ledger.has(id)) ledger.set(id, []);
+      else if (digest && ledger.has(id)) ledger.get(id)!.push(digest);
+      else throw Error('Unregistered or duplicate worker');
+    }
+    const workers = [...ledger.keys()];
     if (
       !markers.length ||
       markers.length + 1 !== files.length ||
@@ -37,12 +46,15 @@ export function incorporateReads(dir: string, state: Index) {
     const observed = new Map<string, Set<string>>();
     for (const marker of markers) {
       const input = readFileSync(join(dir, marker), 'utf8');
-      for (const [kind, file, owner] of records.parse(
-        input
-          .split('\n')
-          .filter(Boolean)
-          .map((line) => JSON.parse(line)),
-      )) {
+      const lines = input.split('\n');
+      const expected = ledger.get(marker.slice(0, -6))!;
+      if (
+        lines.pop() !== '' ||
+        lines.length !== expected.length ||
+        lines.some((line, i) => createHash('sha256').update(line).digest('hex') !== expected[i])
+      )
+        throw Error('Incomplete read journal');
+      for (const [kind, file, owner] of records.parse(lines.map((line) => JSON.parse(line)))) {
         if (kind === 'unknown') {
           state.incomplete = true;
           continue;

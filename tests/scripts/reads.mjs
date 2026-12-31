@@ -130,3 +130,67 @@ for (const [type, command] of Object.entries(commands)) {
   }
   for (const dir of [a, b]) rmSync(dir, { recursive: true });
 }
+
+// A direct reader must never hide a failing process or a lost journal.
+for (const mode of ['child', 'loss']) {
+  const cwd = mkdtempSync(join(parent, 'read-loss-'));
+  const write = (f, data) => writeFileSync(join(cwd, f), data);
+  write('package.json', '{"private":true}');
+  write('jest.config.cjs', 'module.exports={transform:{},maxWorkers:2}');
+  write('a.json', '1');
+  write(
+    'helper.cjs',
+    `module.exports=Number(require('node:fs').readFileSync('a.json'));
+ if(require.main===module)process.stdout.write(String(module.exports));`,
+  );
+  write('direct.test.js', `test('direct',()=>expect(require('./helper.cjs')).toBeGreaterThan(0))`);
+  const op =
+    mode === 'child'
+      ? `const data=require('node:child_process').execFileSync(process.execPath,['helper'+'.cjs']);`
+      : `
+ const data=fs.readFileSync('a'+'.json');
+ const dir=process.env.TESTFOLD_READ_EVENTS;
+ for(const name of fs.readdirSync(dir)){
+ if(name.endsWith('.jsonl')&&fs.readFileSync(dir+'/'+name,'utf8').includes('a.json","dynamic.test.js')){
+ fs.truncateSync(dir+'/'+name,0);
+ fs.writeFileSync('out/fault','yes');
+ }}
+ `;
+  write(
+    'dynamic.test.js',
+    `const fs=require('node:fs'); test('dynamic',()=>{${op}expect(Number(data)).toBe(1)})`,
+  );
+  const runner = new TestRunner(
+    {
+      artifactsDir: 'out',
+      reporters: ['json'],
+      suites: [
+        {
+          type: 'jest',
+          name: 'checks',
+          resultFile: 'test.json',
+          command: 'node ../../node_modules/' + commands.jest,
+        },
+      ],
+    },
+    cwd,
+  );
+  const portable = { project: 'reads', profile: mode, environment: [] };
+  const cold = await runner.run(undefined, { portable });
+  assert.equal(cold.exitCode, 0);
+  const file = join(cold.runDir, 'portable.json');
+  if (mode === 'child') write('out/baseline.json', readFileSync(file));
+  else {
+    assert.equal(readFileSync(join(cwd, 'out/fault'), 'utf8'), 'yes');
+    assert.throws(() => readFileSync(file), { code: 'ENOENT' });
+  }
+  write('a.json', '2');
+  for (const full of [false, true]) {
+    const result = await runner.run(undefined, { portable, full });
+    assert.equal(result.exitCode, 1);
+    assert.equal(result.suites[0].failed, 1);
+    assert.equal(result.suites[0].selection.executed, 2);
+    console.log(mode, full, result.suites[0].selection.reason, result.exitCode);
+  }
+  rmSync(cwd, { recursive: true });
+}

@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { appendFileSync, writeFileSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -52,22 +52,28 @@ function caller(cwd: string) {
 if (directory && root && ignored) {
   const id = randomUUID();
   const reads = new Set<string>();
+  // A program started by a test can also be imported by a different test.
+  // Its static importers do not identify the spawning test.
+  const entry = process.argv[1]?.replaceAll('\\', '/');
+  const shared = !entry || !entry.includes('/node_modules/');
+  const ledger = join(directory, 'workers');
   const output = join(directory, id + '.jsonl');
   const failed = join(directory, id + '.failed');
   // Commit each unique dependency before the operation. Workers can be terminated
   // by the engine without running exit handlers.
   try {
     writeFileSync(output, '', { flag: 'wx', mode: 0o600 });
-    appendFileSync(join(directory, 'workers'), id + '\n', { mode: 0o600 });
+    appendFileSync(ledger, id + '\n', { mode: 0o600 });
     watchReads(
       resolve(root),
       (kind, file) => {
-        const owner = caller(root);
+        const owner = shared ? '' : caller(root);
         if (owner === undefined) return;
         const line = JSON.stringify([kind, file, owner]);
         if (reads.has(line)) return;
         try {
           appendFileSync(output, line + '\n', { flag: 'a' });
+          appendFileSync(ledger, id + ' ' + createHash('sha256').update(line).digest('hex') + '\n');
           reads.add(line);
         } catch {
           try {
