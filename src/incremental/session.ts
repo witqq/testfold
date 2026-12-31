@@ -390,7 +390,12 @@ export class Session {
     const selection = {
       ...this.report(s),
       attempts,
-      executed: ran.length || first.passed + first.failed,
+      executed:
+        ran.length ||
+        results.reduce(
+          (n, r) => n + (r.testResults?.filter((t) => t.status !== 'skipped').length ?? 0),
+          0,
+        ),
       flaky: ran
         .filter(
           (t) =>

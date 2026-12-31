@@ -228,7 +228,37 @@ const setup = await plain.run();
 assert.equal(setup.exitCode, 1);
 assert.equal(setup.totals.passed, 1);
 assert.equal((await plain.run(undefined, { full: true })).exitCode, 1);
+rmSync(path('jest.config.cjs'));
+write(
+  'package.json',
+  JSON.stringify({
+    type: 'module',
+    jest: { transform: {}, setupFilesAfterEnv: ['<rootDir>/bootstrap.cjs'] },
+  }),
+);
+write('a.test.cjs', "require('./bootstrap.cjs');test('a',()=>{})");
+write('a-leaf.cjs', 'module.exports=1');
+assert.equal((await plain.run()).totals.passed, 2);
+write('a-leaf.cjs', 'module.exports=2');
+const sharedJson = await plain.run();
+assert.equal(sharedJson.exitCode, 1);
+assert.equal(sharedJson.totals.passed, 1);
+assert.equal((await plain.run(undefined, { full: true })).exitCode, 1);
+write('package.json', '{"private":true,"type":"module"}');
+const missing = new TestRunner(
+  {
+    ...config,
+    suites: [
+      { ...suite, command: 'node ../../node_modules/jest/bin/jest.js --config missing.cjs --json' },
+    ],
+  },
+  cwd,
+);
+const diagnostic = await missing.run();
+assert.equal(diagnostic.exitCode, 2);
+assert.equal(diagnostic.suites[0].selection.executed, 0);
 rmSync(path('bootstrap.cjs'));
+write('a.test.cjs', "test('a',()=>{})");
 write('jest.config.cjs', 'module.exports={transform:{}}');
 for (const key of ['a', 'b']) rmSync(path(key + '-middle.cjs'));
 // Exercise a custom engine including hooks and a parser. A lying wrapper loses the assigned ID.

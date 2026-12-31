@@ -43,12 +43,18 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
     if (existsSync(path) && lstatSync(path).isFile())
       files[file] = createHash('sha256').update(readFileSync(path)).digest('hex');
   }
-  for (const f of Object.keys(files))
+  // Configuration can register shared code by string, including a module
+  // already reachable from just one test. An import graph cannot prove isolation.
+  for (const f of Object.keys(files)) {
+    if (!/\.(?:jsonc?|[cm]?[jt]s|ya?ml)$/i.test(f)) continue;
+    const content = readFileSync(resolve(cwd, f), 'utf8');
     if (
-      /(?:^|\/)tsconfig.*\.json$/.test(f) &&
-      /"(?:paths|baseUrl)"\s*:/.test(readFileSync(resolve(cwd, f), 'utf8'))
+      /\b(?:setupFiles(?:AfterEnv)?|globalSetup|globalTeardown|moduleNameMapper|testEnvironment|testRunner|resolver|alias|baseUrl|paths)\b["']?\s*:/.test(
+        content,
+      )
     )
-      unknown.push('alias');
+      unknown.push('shared-config');
+  }
   const baseFiles = base
     ? execFileSync(
         'git',
@@ -225,6 +231,8 @@ export function choose(
   ]);
   const reasons = chosen.size ? ['failed or unfinished'] : [];
   if (dirty.size) {
+    if ([inputs, before].some((g) => g.unknown.includes('shared-config')))
+      return full('Shared setup or custom resolution');
     if (inputs.unknown.includes('alias') || before.unknown.includes('alias'))
       return full('Custom module resolution');
     if (state.incomplete) return full('Incomplete coverage');
