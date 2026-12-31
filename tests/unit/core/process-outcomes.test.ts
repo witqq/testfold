@@ -298,3 +298,5 @@ describe('framework completion and report outcomes', () => {
     },
   );
 });
+
+// CI selection probe: keep the same test identities.
