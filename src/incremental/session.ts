@@ -105,7 +105,7 @@ function flaky(test: Check, attempts = test.attempts) {
   return (
     test.status === 'passed' &&
     attempts.length > 1 &&
-    attempts.some((a) => a === 'failed' || a === 'timedOut')
+    attempts.some((a) => a !== 'skipped' && a !== (test.expectedStatus ?? 'passed'))
   );
 }
 
@@ -435,7 +435,7 @@ export class Session {
         state.tests = [...state.tests.filter((t) => t.file !== tests[0]!.file), ...checks];
         for (const t of tests) pending.delete(t.id);
       }
-      for (const t of ran) {
+      for (const t of covered) {
         const prior = actual.get(t.id);
         if (prior) t.tokens = [...(prior.tokens ?? []), ...(t.tokens ?? [])];
         actual.set(t.id, t);
@@ -493,7 +493,12 @@ export class Session {
       if (!retried) break;
     }
     const first = results[0]!;
-    const ran = [...actual.values()];
+    const ran = [...actual.values()].filter((t) => t.status !== 'skipped');
+    const skipped = state.tests.filter(
+      (t) =>
+        t.status === 'skipped' &&
+        (!j.plan.selected || actual.has(t.id) || j.plan.rediscover?.includes(t.file)),
+    ).length;
     if (ok && ran.length) {
       j.next = state;
       j.checks = ran;
@@ -508,9 +513,7 @@ export class Session {
     if (!ok || initial === results.length) {
       const combined = combine(results, selection);
       if (j.plan.selected && ok) {
-        combined.skipped = state.tests.filter(
-          (t) => t.status === 'skipped' && j.plan.rediscover?.includes(t.file),
-        ).length;
+        combined.skipped = skipped;
         combined.testResults = combined.testResults?.filter((t) => t.status !== 'skipped');
       }
       return combined;
@@ -521,7 +524,7 @@ export class Session {
       selection,
       passed: ran.length - failures.length,
       failed: failures.length,
-      skipped: j.plan.selected ? 0 : state.tests.filter((t) => t.status === 'skipped').length,
+      skipped,
       duration: results.reduce((n, r) => n + r.duration, 0),
       success: !failures.length,
       errorCategory: failures.length ? 'test_failure' : 'none',

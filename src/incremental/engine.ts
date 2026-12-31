@@ -19,6 +19,7 @@ export const checkSchema = z.object({
   status: z.enum(['passed', 'failed', 'skipped']),
   attempts: z.array(z.string()),
   known: z.boolean(),
+  expectedStatus: z.string().optional(),
   blocked: z.boolean().optional(),
   duration: z.number().nonnegative(),
   tokens: z.array(z.string()).optional(),
@@ -205,6 +206,7 @@ function browser(independent: boolean): Engine {
                     : t.status === 'skipped'
                       ? 'skipped'
                       : 'passed',
+                expectedStatus: t.expectedStatus,
                 blocked: t.status === 'skipped' && t.expectedStatus !== 'skipped',
                 known: true,
                 attempts: t.results.map((r) => r.status),

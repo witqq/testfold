@@ -287,6 +287,32 @@ fresh();
 run(1);
 run(0, '--failed');
 assert.equal(calls(), 'aab');
+fresh();
+write(
+  'serial.spec.cjs',
+  mark +
+    `const {test,expect}=require('@playwright/test');
+test.describe.serial('flow',()=>{
+ test('first',()=>{call('a');expect(fs.readFileSync('out/calls','utf8')).not.toBe('aba')});
+ test('second',()=>{call('b');expect(fs.readFileSync('out/calls','utf8').length).toBeGreaterThan(2)});
+ test('third',()=>call('c'))})`,
+);
+assert.equal(run(1).skipped, 1);
+assert.equal(run(1, '--failed').skipped, 2);
+assert.equal(run(0, '--failed').passed, 3);
+assert.equal(calls(), 'aaabbc');
+configure({ ...policy, groupByFile: true });
+fresh();
+write(
+  'serial.spec.cjs',
+  mark +
+    `const {test,expect}=require('@playwright/test');
+test.fail('known',()=>{throw Error('expected')});
+test('transient',()=>{call('a');expect(fs.readFileSync('out/calls','utf8')).toBe('aa')})`,
+);
+const expected = run(0);
+assert.equal(expected.selection.flaky.length, 1);
+assert.deepEqual(expected.selection.attempts[expected.selection.flaky[0]], ['failed', 'passed']);
 configure({ retrySafe: true });
 write(
   'serial.spec.cjs',
