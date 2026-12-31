@@ -54,6 +54,8 @@ export interface Suite {
 
 /** Guard result returned by hooks to influence suite success */
 export interface GuardResult {
+  /** afterSuite only. The guard repeats an existing assertion failure and reports no independent fault. */
+  confirmsTestFailure?: boolean;
   ok: boolean;
   error?: string;
 }

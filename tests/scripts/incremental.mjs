@@ -207,6 +207,76 @@ assert.equal(JSON.parse(cli('--plan').stdout).reason, 'Cold index');
 write('.env.plan', 'TESTFOLD_PLAN_LEAK=no');
 await runner.run(undefined, { env: 'plan', plan: true });
 assert.equal(process.env.TESTFOLD_PLAN_LEAK, undefined);
+
+// A public configPath is not proof that the functions came from that file.
+const apiOptions = { configPath: path('test-runner.config.mjs'), env: 'plan' };
+const apiFor = (url, ok = true) =>
+  new TestRunner(
+    {
+      ...config,
+      suites: [
+        { ...suite, environments: { plan: { envFile: '.env.plan', urlExtractor: () => url } } },
+      ],
+      hooks: { afterSuite: async () => ({ ok }) },
+    },
+    cwd,
+  );
+write(
+  'a.test.cjs',
+  "test('address',()=>require('node:fs').writeFileSync('results/address',process.env.TEST_BASE_URL))",
+);
+const old = apiFor('old');
+assert.equal((await old.run(undefined, apiOptions)).exitCode, 0);
+assert.equal((await old.run(undefined, apiOptions)).suites[0].selection.reused, 2);
+assert.equal((await apiFor('new').run(undefined, apiOptions)).exitCode, 0);
+assert.equal(readFileSync(path('results/address'), 'utf8'), 'new');
+const guardedApi = (ok) =>
+  new TestRunner({ ...config, hooks: { afterSuite: async () => ({ ok }) } }, cwd);
+write('a.test.cjs', "test('a',()=>{})");
+assert.equal((await guardedApi(true).run(undefined, apiOptions)).exitCode, 0);
+assert.equal((await guardedApi(false).run(undefined, apiOptions)).exitCode, 2);
+
+write('approval.mjs', 'export default true');
+write(
+  'test-runner.config.mjs',
+  `import ok from './approval.mjs';export default {...${JSON.stringify(config)},hooks:{afterSuite:async()=>({ok})}}`,
+);
+const stale = await TestRunner.fromConfigFile(path('test-runner.config.mjs'), cwd);
+write('approval.mjs', 'export default false');
+assert.equal((await stale.run()).exitCode, 0);
+assert.equal(cli().status, 2);
+write('approval.mjs', 'export default true');
+appendFileSync(
+  path('test-runner.config.mjs'),
+  "\nimport fs from 'node:fs';fs.writeFileSync('approval.mjs','export default false');",
+);
+const racing = cli();
+assert.equal(racing.status, 2);
+assert.match(racing.stderr, /inputs changed while loading configuration/);
+write('test-runner.config.mjs', 'export default ' + JSON.stringify(config));
+for (const [timeout, code] of [
+  [false, 2],
+  [true, 3],
+]) {
+  write('a.test.cjs', "test('failure',()=>{throw Error('assertion failed')})");
+  const mixed = await new TestRunner(
+    {
+      ...config,
+      suites: [
+        {
+          ...suite,
+          ...(timeout ? { command: 'node -e "setTimeout(()=>{},10000)"', timeout: 200 } : {}),
+        },
+      ],
+      hooks: { afterSuite: async () => ({ ok: false, error: 'shutdown failed' }) },
+    },
+    cwd,
+  ).run();
+  assert.equal(mixed.exitCode, code);
+  const errors = mixed.suites[0].failures.map((f) => f.error).join(' ');
+  assert.match(errors, /shutdown failed/);
+  assert.match(errors, timeout ? /timeout/i : /assertion failed/);
+}
 write('cases.cjs', 'module.exports=[1]');
 write('a.test.cjs', "test.each(require('./cases.cjs'))('row %i',n=>expect(n).toBe(1));");
 const plain = new TestRunner(config, cwd);
@@ -364,21 +434,24 @@ for (const order of [
 ]) {
   const waits = [Promise.withResolvers(), Promise.withResolvers()];
   const entered = [Promise.withResolvers(), Promise.withResolvers()];
-  const launch = (i, force = true) =>
-    new TestRunner(
-      {
-        ...config,
-        suites: [custom],
-        hooks: {
-          async beforeSuite(s) {
-            if (i === 0) s.env.SUBSET = '1';
-            entered[i].resolve();
-            await waits[i].promise;
+  const clients = [0, 1].map(
+    (i) =>
+      new TestRunner(
+        {
+          ...config,
+          suites: [custom],
+          hooks: {
+            async beforeSuite(s) {
+              if (i === 0) s.env.SUBSET = '1';
+              entered[i].resolve();
+              await waits[i].promise;
+            },
           },
         },
-      },
-      cwd,
-    ).run(undefined, { full: force, keep: i === 1 });
+        cwd,
+      ),
+  );
+  const launch = (i, force = true) => clients[i].run(undefined, { full: force, keep: i === 1 });
   const runs = [launch(0)];
   await entered[0].promise;
   runs.push(launch(1));

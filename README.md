@@ -95,6 +95,14 @@ Start disposable services in `beforeSuite` and drain them in `afterSuite`. An en
 
 Testfold scans working files including uncommitted additions and deletions. Keep generated files under `artifactsDir`. Put source, lockfiles and build inputs inside the project root. Use rules such as `incremental: { rules: [{ input: 'schema/**', tests: 'tests/api/**' }] }` to add dependencies missing from imports. The scan excludes Git internals, installed package trees except selected install metadata, and artifact directories. Rebuild after local dependency patches. If external services, time, ignored inputs or runtime discovery can change outcomes without a tracked change, use `incremental: false` or run unfiltered with `--full`. Review [Retries and interrupted runs](#retries-and-interrupted-runs) before enabling retries or running external actions.
 
+A failed `afterSuite` check is an infrastructure failure (exit 2), even alongside failed assertions. A timeout still takes priority (3). If your guard only mirrors an existing assertion failure, remove that redundant check or return `{ ok: false, confirmsTestFailure: true }` for that case alone to retain exit 1. Never use this flag for cleanup, missing tests or other independent errors.
+
+### Reuse a programmatic runner
+
+Keep one `TestRunner` instance while the values captured by hooks, custom adapters and URL extractors stay fixed. A new instance with such functions starts cold. This also applies to `TestRunner.fromConfigFile()`. Passing `configPath` to `run()` cannot establish callback identity. Recreate the runner with fresh configuration when a captured value changes. Use a new process to reload imported modules. For reuse between invocations, run the CLI with stable project-local config files.
+
+If a local input changes while the CLI loads configuration, rerun on a stable tree. Keep config helpers inside the indexed root and outside generated directories. Declare dependencies on external services or mutable state through tracked inputs or disable caching for that suite. File checks cannot observe changes to a remote service or a closed-over variable.
+
 ### Trace browser and server code
 
 Use `incremental: { coverage: true }` on the Playwright suite, `NODE_ENV=test`, Chromium and `use: { serviceWorkers: 'block' }`. Mount the suite's `TESTFOLD_COVERAGE_DIR` writable in the isolated Node test container. Use this same private directory for all attempts in the suite. Set the variable to the mounted path inside the container.
@@ -293,6 +301,8 @@ export default {
 Returning `void` or `undefined` is treated as success (backward compatible).
 
 ### File Filters
+
+Vitest matches literal path substrings without regard to case. For example, `--file ADMIN.TEST.TS` can match `admin.test.ts`, while `--file admin.test.ts$` searches for a literal dollar sign. Set `type: 'vitest'` for wrapped commands. A Vitest file error such as a failed `afterAll` blocks retries even if an assertion also failed.
 
 `--file` (`-f`) values are passed to Jest and Playwright as positional test-path filters, which the frameworks treat as regular expressions searched in each test file's path; Playwright also accepts a `:line` suffix. The frameworks combine several filters as a union, so testfold checks each requested filter after the run:
 

@@ -321,6 +321,33 @@ write(
 const timed = run(0, '--grep', 'slow');
 assert.equal(timed.selection.flaky.length, 1);
 assert.deepEqual(Object.values(timed.selection.attempts), [['timedOut', 'passed']]);
+
+write(
+  'vitest.config.mjs',
+  `import Attempts from '../../dist/incremental/vitest.js';
+export default {test:{reporters:[new Attempts(),['json',{outputFile:process.env.TESTFOLD_RESULT_FILE}]]}}`,
+);
+rmSync(path('serial.spec.cjs'));
+rmSync(path('a.test.js'));
+suite.type = 'vitest';
+suite.command = 'node ../../node_modules/vitest/vitest.mjs run';
+const transient = `import {test,expect,afterAll} from 'vitest';import fs from 'node:fs';
+test('unstable',()=>{fs.appendFileSync('out/calls','v');expect(fs.readFileSync('out/calls','utf8')).toBe('vv')});`;
+configure(policy);
+write('a.test.mjs', transient);
+fresh();
+assert.equal(run(0).selection.flaky.length, 1);
+assert.equal(calls(), 'vv');
+write('a.test.mjs', transient + "afterAll(()=>{throw Error('browser close failed')});");
+fresh();
+run(2);
+assert.equal(calls(), 'v');
+suite.type = 'jest';
+suite.command += ' --maxWorkers=1';
+configure({});
+fresh();
+run(2);
+assert.equal(calls(), 'v');
 console.log(
   'Retries, groups, native attempts, changed inputs, interruption and external admission passed',
 );

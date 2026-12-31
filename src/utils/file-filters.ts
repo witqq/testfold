@@ -8,7 +8,7 @@
  * selected suites actually ran.
  */
 
-import { isAbsolute, resolve } from 'node:path';
+import { isAbsolute, resolve, relative, join } from 'node:path';
 
 /** Normalize the `file` option into a list of non-empty filters. */
 export function normalizeFileFilters(file?: string | string[]): string[] {
@@ -72,10 +72,26 @@ export function findUnmatchedFileFilters(
   filters: string[],
   inventories: Array<readonly string[] | undefined>,
   cwd: string,
+  matchers: Array<typeof matchesFileFilter> = [],
 ): string[] | null {
   if (filters.length === 0) return [];
   if (inventories.some((inventory) => inventory === undefined)) return null;
 
-  const files = inventories.flatMap((inventory) => inventory ?? []);
-  return filters.filter((filter) => !files.some((file) => matchesFileFilter(filter, file, cwd)));
+  return filters.filter(
+    (filter) =>
+      !inventories.some((files, i) =>
+        files?.some((file) => (matchers[i] ?? matchesFileFilter)(filter, file, cwd)),
+      ),
+  );
+}
+
+// Vitest 5 filterTestFiles uses literal, case-insensitive substrings.
+export function matchesVitestFile(filter: string, testFile: string, cwd: string) {
+  const absolute = resolve(cwd, testFile);
+  if (isAbsolute(filter) && absolute.startsWith(filter)) return true;
+  const file = toPosix(relative(cwd, absolute)).toLocaleLowerCase();
+  const value = process.platform === 'win32' ? toPosix(filter) : filter;
+  const path = relative(cwd, resolve(cwd, value));
+  const normalized = toPosix(value.endsWith('/') ? join(path, '/') : path);
+  return file.includes(value.toLocaleLowerCase()) || file.includes(normalized.toLocaleLowerCase());
 }

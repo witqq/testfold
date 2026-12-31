@@ -119,6 +119,7 @@ export class Session {
     private config: Config,
     private cwd: string,
     private options: RunOptions,
+    private instance?: string,
   ) {
     this.root = resolve(cwd, config.artifactsDir);
   }
@@ -156,7 +157,14 @@ export class Session {
           ? hash(readFileSync(resolve(this.cwd, f), 'utf8'))
           : null,
       );
+      // Serialized functions cannot identify captured data or validated wrappers.
+      const callbacks =
+        this.config.hooks ||
+        policy.adapter ||
+        Object.values(s.environments ?? {}).some((env) => env.urlExtractor);
       const fingerprint = hash([
+        'config-v2',
+        callbacks ? this.instance : undefined,
         extra,
         s,
         this.config.hooks,

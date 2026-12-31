@@ -413,6 +413,21 @@ async function checkIncrementalConsumer(consumer, shim) {
     assertEqual(ids.length, expected.length, 'actual identities');
     return ids;
   }
+  async function filtered(flags, code) {
+    await write('out/calls', '');
+    const result = await execFileAsync(shim, flags, { cwd: consumer, timeout: 60000 }).catch(
+      (error) => error,
+    );
+    assertEqual(result.code ?? 0, code, 'Vitest filter exit ' + result.stderr);
+    assertEqual(
+      await readFile(path.join(consumer, 'out/calls'), 'utf8'),
+      'a',
+      'Vitest literal match',
+    );
+    if (code === 2) assert(result.stderr.includes('TESTFOLD_RUN:'), 'filtered run started');
+  }
+  await filtered(['--file', 'A.TEST.TS'], 0);
+  await filtered(['--file', 'a.test.ts', '--file', 'a.test.ts$'], 2);
   const cold = await run('ab');
   await run('');
   await write('a.ts', 'export const value=2;');

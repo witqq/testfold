@@ -21,7 +21,13 @@ import { CustomParserLoader } from '../parsers/custom.js';
 import { executeCommand } from './executor.js';
 import { readEnvFileContent } from '../config/env-loader.js';
 import { createProgressCallback } from '../utils/progress.js';
-import { findUnmatchedFileFilters, normalizeFileFilters } from '../utils/file-filters.js';
+import { usesVitest } from '../incremental/engine.js';
+import {
+  matchesVitestFile,
+  matchesFileFilter,
+  findUnmatchedFileFilters,
+  normalizeFileFilters,
+} from '../utils/file-filters.js';
 
 import type { Session } from '../incremental/session.js';
 export interface OrchestratorOptions {
@@ -160,6 +166,7 @@ export class Orchestrator {
       filters,
       results.map((result) => result.testFiles),
       this.cwd,
+      suites.map((s) => (usesVitest(s) ? matchesVitestFile : matchesFileFilter)),
     );
     if (!unmatched || unmatched.length === 0) return;
 
@@ -267,14 +274,15 @@ export class Orchestrator {
         guardResult &&
         typeof guardResult === 'object' &&
         'ok' in guardResult &&
-        !guardResult.ok
+        !guardResult.ok &&
+        !(result.errorCategory === 'test_failure' && guardResult.confirmsTestFailure === true)
       ) {
         const errorMsg = (guardResult as GuardResult).error ?? 'afterSuite guard failed';
         result.success = false;
         result.failed += 1;
         result.failures.push({ testName: 'afterSuite Guard', filePath: '', error: errorMsg });
         this.session?.invalidate(suite);
-        if (!result.errorCategory || result.errorCategory === 'none') {
+        if (result.errorCategory !== 'timeout') {
           result.errorCategory = 'infra_error';
         }
       }
@@ -512,7 +520,7 @@ export class Orchestrator {
     switch (suite.type) {
       case 'vitest':
       case 'jest':
-        return new JestParser();
+        return new JestParser(usesVitest(suite));
       case 'playwright':
         return new PlaywrightParser();
       case 'custom':

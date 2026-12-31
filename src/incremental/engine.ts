@@ -257,7 +257,7 @@ function browser(independent: boolean): Engine {
 
 // This is a deliberately small language, not a shell parser. A wrapper or
 // positional filter can silently union its own tests with appended selectors.
-function framework(command: string) {
+function identify(command: string) {
   const tokens = command.trim().split(/[ \t]+/);
   if (/[\n\r]/.test(command)) return;
   let name = tokens.shift();
@@ -278,6 +278,20 @@ function framework(command: string) {
     name = name?.replace(/^\.\/node_modules\/\.bin\//, '');
   }
   if (name !== 'jest' && name !== 'vitest' && name !== 'playwright') return;
+  return { name, tokens };
+}
+
+// Interpreting a report never grants permission to rewrite a command.
+export function usesVitest(suite: Suite) {
+  return (
+    suite.type === 'vitest' || (suite.type === 'jest' && identify(suite.command)?.name === 'vitest')
+  );
+}
+
+function framework(command: string) {
+  const input = identify(command);
+  if (!input) return;
+  const { name, tokens } = input;
   if ((name === 'vitest' && tokens[0] === 'run') || (name === 'playwright' && tokens[0] === 'test'))
     tokens.shift();
   while (tokens.length) {

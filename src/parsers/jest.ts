@@ -36,6 +36,7 @@ interface JestAssertionResult {
 }
 
 export class JestParser implements Parser {
+  constructor(private readonly vitest = false) {}
   async parse(jsonPath: string, logPath?: string): Promise<ParseResult> {
     if (!existsSync(jsonPath)) {
       // Check if framework crashed by looking at log
@@ -102,7 +103,7 @@ export class JestParser implements Parser {
       if (
         (fileResult.status === 'failed' && !failedAssertion) ||
         lifecycleFailure ||
-        (!failedAssertion && !!fileResult.message?.trim())
+        ((this.vitest || !failedAssertion) && !!fileResult.message?.trim())
       ) {
         crashedSuites++;
         failures.push({

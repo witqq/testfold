@@ -19,6 +19,8 @@ import type { Reporter } from '../reporters/types.js';
 import { loadCustomReporter, isReporterPath } from '../reporters/custom.js';
 import { finishRun, prepareSuite, startRun } from './run-artifacts.js';
 
+import { randomUUID } from 'node:crypto';
+import { cliLoads } from '../incremental/inputs.js';
 import { Session } from '../incremental/session.js';
 export interface RunOptions {
   full?: boolean;
@@ -59,6 +61,7 @@ export interface RunOptions {
 
 export class TestRunner {
   private config: ValidatedConfig;
+  private readonly instance = randomUUID();
   private cwd: string;
   private configPath?: string;
 
@@ -113,12 +116,19 @@ export class TestRunner {
         : this.config.suites;
 
     if (!suitesToRun.length) throw new Error(`No matching suites found: ${suiteNames?.join(', ')}`);
-    const session = new Session(this.config, resolve(cwd), {
-      ...options,
-      configPath: options.configPath ?? this.configPath,
-    });
+    const verifyLoad = cliLoads.get(this);
+    const session = new Session(
+      this.config,
+      resolve(cwd),
+      {
+        ...options,
+        configPath: options.configPath ?? this.configPath,
+      },
+      verifyLoad ? undefined : this.instance,
+    );
     try {
       await session.plan(suitesToRun);
+      verifyLoad?.(resolve(cwd, this.config.artifactsDir));
       if (options.plan || options.explain)
         for (const s of suitesToRun)
           console.log(JSON.stringify({ suite: s.name, ...session.report(s) }));

@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { readFileSync, readdirSync, lstatSync, existsSync } from 'node:fs';
-import { relative, resolve, join, matchesGlob } from 'node:path';
+import { relative, resolve, join, sep, matchesGlob } from 'node:path';
 import { isBuiltin, createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
 import type { Node } from 'typescript';
@@ -15,12 +15,22 @@ export interface Inputs {
 const source = /\.[cm]?[jt]sx?$/i;
 const globalInput =
   /(^|\/)(?:\.env|.*config\b|.*lock\b|package\.json|Dockerfile|compose\.|.*setup\b|.*teardown\b|.*\.(?:test|spec)\.|.*\.d\.ts$)/i;
-export function snapshot(cwd: string, artifacts: string, base?: string, previous?: Inputs): Inputs {
-  const files: Inputs['files'] = Object.create(null),
-    edges: Inputs['edges'] = Object.create(null),
-    unknown: string[] = [];
+function walk(
+  cwd: string,
+  artifacts: string | undefined,
+  visit: (path: string, file: string, regular: boolean) => void,
+) {
   const scan = (dir: string) => {
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch (error) {
+      // Before config load, another run may be rotating its artifact tree.
+      // The authoritative scan after loading never tolerates missing inputs.
+      if (artifacts === undefined && (error as NodeJS.ErrnoException).code === 'ENOENT') return;
+      throw error;
+    }
+    for (const entry of entries) {
       const path = join(dir, entry.name),
         file = relative(cwd, path).replaceAll('\\', '/');
       if (
@@ -30,13 +40,45 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
       )
         continue;
       if (entry.isDirectory()) scan(path);
-      else if (entry.isFile())
-        files[file] = createHash('sha256').update(readFileSync(path)).digest('hex');
-      else unknown.push('*');
+      else visit(path, file, entry.isFile());
     }
   };
   if (artifacts === cwd) throw Error('artifactsDir must be separate from the project root');
   scan(cwd);
+}
+
+// Only the CLI can attest that its config was imported between these checks.
+// Record metadata before loading, when the artifact directory is still unknown.
+export function watchConfigLoad(cwd: string, configPath: string) {
+  const before = new Map<string, bigint>();
+  const stamp = (path: string) => lstatSync(path, { bigint: true }).ctimeNs;
+  const initial = stamp(configPath);
+  walk(cwd, undefined, (path) => {
+    const info = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+    if (info) before.set(path, info.ctimeNs);
+  });
+  return (artifacts: string) => {
+    const changed = () => {
+      throw Error('Project inputs changed while loading configuration. Run again.');
+    };
+    if (stamp(configPath) !== initial) changed();
+    walk(cwd, artifacts, (path) => {
+      if (before.get(path) !== stamp(path)) changed();
+      before.delete(path);
+    });
+    for (const path of before.keys())
+      if (!path.startsWith(artifacts + sep) && path !== artifacts) changed();
+  };
+}
+export const cliLoads = new WeakMap<object, ReturnType<typeof watchConfigLoad>>();
+export function snapshot(cwd: string, artifacts: string, base?: string, previous?: Inputs): Inputs {
+  const files: Inputs['files'] = Object.create(null),
+    edges: Inputs['edges'] = Object.create(null),
+    unknown: string[] = [];
+  walk(cwd, artifacts, (path, file, regular) => {
+    if (regular) files[file] = createHash('sha256').update(readFileSync(path)).digest('hex');
+    else unknown.push('*');
+  });
   for (const name of ['.package-lock.json', '.modules.yaml', '.yarn-state.yml']) {
     const file = 'node_modules/' + name,
       path = resolve(cwd, file);
