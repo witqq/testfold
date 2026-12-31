@@ -1,3 +1,4 @@
+import { checkShared } from './shared-inputs.mjs';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import {
@@ -278,6 +279,7 @@ beforeEach(({task})=>{appendFileSync('out/calls',task.name+'\\n')})`,
   const affected = cli('--explain', 2, ...custom);
   assert.deepEqual(affected.cause, { file: 'custom.mjs', dependency: 'settings.mjs' });
   assert.deepEqual(affected.attempts, cli('--full', 2, ...custom).attempts);
+  await checkShared({ cwd, config, cli, write, header });
   console.log('Vitest resolution, setup, selection and portable history passed');
 } finally {
   for (const dir of [cwd, copy]) rmSync(dir, { recursive: true, force: true });

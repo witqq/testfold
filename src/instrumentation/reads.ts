@@ -7,7 +7,8 @@ import { relative, isAbsolute, sep } from 'node:path';
 export type ReadKind = 'file' | 'directory' | 'copy' | 'unknown';
 export type Observe = (kind: ReadKind, path: string) => void;
 const installed = Symbol.for('testfold.fs.observers');
-type Listeners = Set<(kind: ReadKind, input: unknown) => void>;
+type Operation = ReadKind | 'glob';
+type Listeners = Set<(kind: Operation, input: unknown) => void>;
 const runtime = globalThis as typeof globalThis & { [installed]?: Listeners };
 
 function patch() {
@@ -28,8 +29,8 @@ function patch() {
       readlink: 'file',
       copyFile: 'file',
       cp: 'copy',
-      glob: 'unknown',
-    }) as [string, ReadKind][]) {
+      glob: 'glob',
+    }) as [string, Operation][]) {
       for (const suffix of suffixes) {
         const key = operation + suffix;
         const original = target[key];
@@ -61,14 +62,22 @@ function writeOnly(flags: unknown) {
     : typeof flags === 'string' && /^[wa]/.test(flags) && !flags.includes('+');
 }
 
-export function watchReads(root: string, observe: Observe, ignore?: string) {
+export function watchReads(
+  root: string,
+  observe: Observe,
+  ignore?: string,
+  options?: { inventory?: boolean },
+) {
   const physicalRoot = fs.realpathSync.native(root);
   const physicalIgnore = ignore && fs.realpathSync.native(ignore);
   const listeners = (runtime[installed] ??= patch());
-  const notify = (kind: ReadKind, input: unknown) => {
+  const notify = (kind: Operation, input: unknown) => {
     try {
-      if (kind === 'unknown') {
-        observe(kind, '');
+      // Parent hooks have a complete name inventory. Content reads still
+      // arrive separately. Worker observations must also cover opaque globs.
+      if (kind === 'glob' && options?.inventory) return;
+      if (kind === 'unknown' || kind === 'glob') {
+        observe('unknown', '');
         return;
       }
       // A file descriptor is attributed at open, before it can cross an async boundary.

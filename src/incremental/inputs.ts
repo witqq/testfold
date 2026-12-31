@@ -31,6 +31,8 @@ export interface Inputs {
   edges: Record<string, string[]>;
   unknown: string[];
   base: string[];
+  shared?: string[];
+  sharedUnknown?: boolean;
   settings?: Record<string, FrameworkKey>;
   /** Uncertainty that a transformed ESM graph cannot resolve. */
   opaque?: string[];
@@ -99,7 +101,10 @@ export function watchConfigLoad(cwd: string, configPath: string) {
       if (!path.startsWith(artifacts + sep) && path !== artifacts) changed();
   };
 }
-export const cliLoads = new WeakMap<object, ReturnType<typeof watchConfigLoad>>();
+export const cliLoads = new WeakMap<
+  object,
+  { verify: ReturnType<typeof watchConfigLoad>; reads: import('./shared.js').SharedReads }
+>();
 export function snapshot(cwd: string, artifacts: string, base?: string, previous?: Inputs): Inputs {
   const files: Inputs['files'] = Object.create(null),
     edges: Inputs['edges'] = Object.create(null),
@@ -419,7 +424,10 @@ export function choose(
   ]);
   const reasons = chosen.size ? ['failed or unfinished'] : [];
   if (dirty.size) {
+    if (before.sharedUnknown || inputs.sharedUnknown) return full('Incomplete Testfold reads');
+    const common = [...(before.shared ?? []), ...(inputs.shared ?? [])].find((f) => dirty.has(f));
     if (
+      !common &&
       isolatedTests &&
       !state.incomplete &&
       !vite &&
@@ -496,7 +504,7 @@ export function choose(
           if (dependency)
             return full('Vitest setup dependency changed', {
               file,
-              setting: 'setupFiles',
+              setting: vite.globalSetup.includes(file) ? 'globalSetup' : 'setupFiles',
               dependency,
             });
         }
@@ -524,6 +532,7 @@ export function choose(
         if (changed)
           return full('Global dependency changed', { file: runnerConfig, dependency: changed });
       }
+      if (common) return full('Shared Testfold read', { file: common });
       if (vite) {
         // A static Vite transform cannot prove what import(expression) or a
         // native require loaded. Do not discharge those with an alias match.

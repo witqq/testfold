@@ -341,4 +341,6 @@ The package gate also runs the installed CLI with a Vitest configuration importi
 
 After building, run `npm run test:vitest-selection`. The CLI fixture checks actual calls against the plan and a forced run, including nested names, setup, computed aliases, an inherited paths change, unknown reads and missing project evidence. The portable fixture gives the same file different roles in two concurrent suites. Compare IDs in each suite with its own full report. The absence of a known consumer still requires a full run.
 
+The shared-input fixture changes an input consumed by one test directly and by the others through configuration or a hook. Compare the result with `--full` for default and custom config names. Exercise a mixed run where only one suite starts, transfer its history, then change a newly observed shared input. Both suites must run. Check `cause.setting` for both `globalSetup` and `setupFiles`.
+
 Run `npm run pack:check` to verify the installed reporter, alias resolution, setup changes and the public `afterSuite` contract. The retry fixture in `npm run test:selection` checks engines with and without an attempt list. Preserve the real assertion exit code in both cases.

@@ -8,6 +8,7 @@ import type { Index } from './inputs.js';
 export interface ViteGraph {
   config: string[];
   setup: string[];
+  globalSetup: string[];
   edges: Record<string, string[]>;
 }
 
@@ -36,7 +37,8 @@ export default class Dependencies implements Reporter {
       const { config, environments } = project.vite;
       const inputs = new Set(config.configFileDependencies.map(local));
       if (config.configFile) inputs.add(local(config.configFile));
-      const setup = [...project.config.setupFiles, ...project.config.globalSetup].map(local);
+      const globalSetup = [project.config.globalSetup].flat().map(local);
+      const setup = [...project.config.setupFiles.map(local), ...globalSetup];
       const files = modules.map((m) => local(m.moduleId));
       const edges: ViteGraph['edges'] = Object.create(null);
       // Restrict traversal to links from the reported tests and shared setup.
@@ -46,7 +48,7 @@ export default class Dependencies implements Reporter {
           [
             ...modules.map((m) => m.moduleId),
             ...project.config.setupFiles,
-            ...project.config.globalSetup,
+            ...[project.config.globalSetup].flat(),
           ].flatMap((id) => {
             const node = environment.moduleGraph.getModuleById(id);
             return node ? [node] : [];
@@ -65,10 +67,14 @@ export default class Dependencies implements Reporter {
         }
       }
       if (![...files, ...setup].every((f) => Object.hasOwn(edges, f))) return;
-      writeFileSync(output, JSON.stringify({ files, config: [...inputs], setup, edges }), {
-        flag: 'wx',
-        mode: 0o600,
-      });
+      writeFileSync(
+        output,
+        JSON.stringify({ files, config: [...inputs], setup, globalSetup, edges }),
+        {
+          flag: 'wx',
+          mode: 0o600,
+        },
+      );
     } catch {
       // Missing evidence must widen selection, never change Vitest's own result.
     }
@@ -98,11 +104,18 @@ export function incorporateGraph(path: string, state: Index, checks: { file: str
       files.size !== data.files.length ||
       ![...files].every((f) => data.files.includes(f) && Object.hasOwn(data.edges, f)) ||
       ![...data.config, ...data.setup].every(known) ||
+      !data.globalSetup.every((f) => data.setup.includes(f)) ||
       !data.setup.every((f) => Object.hasOwn(data.edges, f))
     )
       throw Error('Incomplete Vitest inputs');
-    const graph = (state.vitest ??= { config: [], setup: [], edges: Object.create(null) });
+    const graph = (state.vitest ??= {
+      config: [],
+      setup: [],
+      globalSetup: [],
+      edges: Object.create(null),
+    });
     graph.config = [...new Set([...graph.config, ...data.config])];
+    graph.globalSetup = [...new Set([...graph.globalSetup, ...data.globalSetup])];
     graph.setup = [...new Set([...graph.setup, ...data.setup])];
     for (const [file, deps] of Object.entries(data.edges)) {
       if (!known(file) || !Array.isArray(deps) || !deps.every(known))

@@ -26,6 +26,7 @@ import {
 } from './inputs.js';
 import { observeCommand, incorporateReads, readInputs } from './reads.js';
 import { Effects } from './effects.js';
+import { SharedReads } from './shared.js';
 import { History } from './history.js';
 import { collect } from '../instrumentation/collect.js';
 
@@ -134,8 +135,12 @@ export class Session {
     private cwd: string,
     private options: RunOptions,
     private instance?: string,
+    private shared = new SharedReads(),
   ) {
     this.root = resolve(cwd, config.artifactsDir);
+  }
+  async observe<T>(call: () => T) {
+    return this.inputs ? this.shared.during(this.cwd, call) : call();
   }
   close() {
     this.effects?.close();
@@ -182,7 +187,7 @@ export class Session {
         policy.adapter ||
         Object.values(s.environments ?? {}).some((env) => env.urlExtractor);
       const fingerprint = hash([
-        'config-v10-vitest-graph',
+        'config-v11-shared-reads',
         callbacks && !portable ? this.instance : undefined,
         extra,
         s,
@@ -244,6 +249,7 @@ export class Session {
           o.base,
           o.rebuildIndex ? undefined : job.previous?.inputs,
         );
+        this.shared.apply(this.inputs);
         this.indexing = {
           durationMs: performance.now() - start,
           entries: Object.keys(this.inputs.files).length,
@@ -264,6 +270,8 @@ export class Session {
                   ? relative(this.cwd, resolve(this.cwd, o.configPath)).replaceAll('\\', '/')
                   : undefined,
               );
+      if (job.previous && job.previous.environment === fingerprint)
+        this.shared.merge(job.previous.inputs, !!job.plan.selected);
       const fallback = prepare(job);
       if (fallback) {
         job.plan = fallback;
@@ -307,7 +315,7 @@ export class Session {
     if (this.options.portable && results.exitCode <= 1 && !selected(this.options)) {
       const states: Record<string, Index> = {};
       for (const j of this.jobs.values()) {
-        const state = j.plan.selected?.length === 0 ? j.previous : j.next;
+        const state = j.next ?? (j.plan.selected?.length === 0 ? j.previous : undefined);
         if (!state || j.policy.external || state.incomplete) return;
         states[j.family] = state;
       }
@@ -328,7 +336,14 @@ export class Session {
     }
     for (const s of suites) {
       const j = this.jobs.get(s.name)!;
-      if (!this.active(s)) continue;
+      if (!this.active(s)) {
+        // Publish newly observed shared inputs to reused suites as well.
+        if (j.previous && this.inputs && suites.some((x) => this.active(x))) {
+          j.seq = this.history!.begin(j.family, run, j.plan.reason);
+          j.next = { ...j.previous, inputs: this.inputs };
+        }
+        continue;
+      }
       j.dir = join(s.env!.TESTFOLD_ARTIFACTS_DIR!, 'coverage');
       if (j.policy.coverage) {
         mkdirSync(j.dir, { recursive: true });
@@ -548,8 +563,19 @@ export class Session {
         pending.size &&
         hash(state.inputs.files) ===
           hash(snapshot(this.cwd, this.root, undefined, state.inputs).files)
-      )
-        this.history!.save(j.seq!, state);
+      ) {
+        this.shared.apply(state.inputs);
+        // URL extraction for another batch may still be pending.
+        this.history!.save(j.seq!, {
+          ...state,
+          incomplete:
+            state.incomplete ||
+            !!state.inputs.sharedUnknown ||
+            this.config.suites.some((s) =>
+              Object.values(s.environments ?? {}).some((e) => e.urlExtractor),
+            ),
+        });
+      }
       return true;
     };
     let ok = true;
@@ -640,6 +666,7 @@ export class Session {
   }
   finish(results: AggregatedResults) {
     if (!this.history) return;
+    if (this.inputs) this.shared.apply(this.inputs);
     const stable =
       this.inputs &&
       hash(this.inputs.files) === hash(snapshot(this.cwd, this.root, undefined, this.inputs).files);
@@ -651,7 +678,8 @@ export class Session {
 
       if (!j.seq) continue;
       const state = stable && results.exitCode <= 1 && j.next;
-      if (state && j.policy.coverage) {
+      if (state && state.inputs.sharedUnknown) state.incomplete = true;
+      if (state && j.policy.coverage && j.checks) {
         const hits = collect(j.dir!, this.cwd, j.checks!);
         if (!hits) state.incomplete = true;
         else

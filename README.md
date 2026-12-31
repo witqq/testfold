@@ -115,6 +115,12 @@ If the graph is incomplete, check for multiple Vitest projects, browser mode, ex
 
 In `afterSuite`, compare the reported files with the unique project-relative paths from `result.selection?.tests?.map(test => test.file)` when that list is present. Keep your normal inventory check for full runs and account for explicit filters separately. `tests` describes the previous identities. Files listed in `rediscover` can contain different names or counts now. Validate their current results. For large selections compare wall time with `--full`. Testfold starts Vitest separately for each selected file, and retries can add launches. Check `selection.attemptsFiles` for the individual reports.
 
+### Track shared Testfold inputs
+
+The CLI observes project files read through Node while loading the Testfold config, including a custom `-c` path. The runner also observes reads during hooks and URL extraction. Return the promise for asynchronous work. A shared helper can load data once for several suites, so these reads apply across the invocation. Expect a full suite when a shared input changes, even when a single test also imports it.
+
+Keep inputs in the indexed project tree. The runner cannot observe a config object that your program already constructed, work continuing after a hook returns, or reads inside a separate service through these callbacks. Map those dependencies explicitly or disable incremental reuse for the affected suite. Changing the index format requires a fresh full run.
+
 ### Reuse a programmatic runner
 
 In local mode keep one `TestRunner` instance while the values captured by hooks, custom adapters and URL extractors stay fixed. A new instance with such functions starts cold. This also applies to `TestRunner.fromConfigFile()`. Passing `configPath` to `run()` cannot establish callback identity. Recreate the runner with fresh configuration when a captured value changes. Use a new process to reload imported modules. For reuse between invocations, run the CLI with stable project-local config files.
