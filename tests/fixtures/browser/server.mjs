@@ -5,7 +5,9 @@ import { DatabaseSync } from 'node:sqlite';
 import { serverCoverage } from './server.js';
 import { answer as a } from './a.mjs';
 import { answer as b } from './b.mjs';
-import { readFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import { shared } from './shared.mjs';
+import fs, { readFileSync } from 'node:fs';
 const db = new DatabaseSync('/tmp/test.sqlite');
 db.exec("create table items(id text primary key); insert into items values ('a'), ('b')");
 const coverage = serverCoverage();
@@ -29,6 +31,22 @@ const server = createServer((req, res) => {
     }
     if (req.url.endsWith('/api')) {
       const item = db.prepare('select id from items where id=?').get(key);
+      if (key === 'a' && ['write', 'marker'].includes(process.env.FAULT)) {
+        const original = fs.writeFileSync;
+        fs.writeFileSync = () => {
+          throw Error('write denied');
+        };
+        syncBuiltinESMExports();
+        try {
+          if (process.env.FAULT === 'marker') coverage.incomplete();
+          else shared();
+        } catch (error) {
+          if (error.message !== 'write denied') throw error;
+        } finally {
+          fs.writeFileSync = original;
+          syncBuiltinESMExports();
+        }
+      } else shared();
       if (process.env.FAULT === 'lost') detached.runInAsyncScope(() => b(item.id));
       if (process.env.FAULT === 'late')
         jobs.push(

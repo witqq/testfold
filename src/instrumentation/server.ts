@@ -23,16 +23,23 @@ export function serverCoverage() {
   let active = 0,
     closed = false;
   const manifest: string[] = [];
-  const incomplete = () => {
-    manifest.push(emit(dir, 'incomplete'));
-  };
+  let lost = false;
+  function record(kind: string, id?: string, files?: string[]) {
+    try {
+      manifest.push(emit(dir, kind, id, files));
+    } catch (error) {
+      lost = true;
+      throw error;
+    }
+  }
+  const incomplete = () => record('incomplete');
   emit(dir, 'open', instance);
   runtime[key] = (file) => {
     const scope = context.getStore();
     if (!scope?.open || closed) return incomplete();
     if (!scope.seen.has(file)) {
+      record('hit', scope.id, [file]);
       scope.seen.add(file);
-      manifest.push(emit(dir, 'hit', scope.id, [file]));
     }
   };
   return {
@@ -48,7 +55,7 @@ export function serverCoverage() {
         if (!scope.open) return;
         active--;
         scope.open = false;
-        if (res.writableFinished) manifest.push(emit(dir, 'request', id));
+        if (res.writableFinished) record('request', id);
         else incomplete();
       };
       res.once('finish', finish);
@@ -60,6 +67,7 @@ export function serverCoverage() {
       await drain();
       if (active || closed) incomplete();
       closed = true;
+      if (lost) return;
       emit(dir, 'close', instance, [], [], manifest);
     },
   };

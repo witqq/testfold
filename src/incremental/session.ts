@@ -267,6 +267,11 @@ export class Session {
     for (const s of suites) {
       const j = this.jobs.get(s.name)!;
       if (!this.active(s)) continue;
+      j.dir = join(s.env!.TESTFOLD_ARTIFACTS_DIR!, 'coverage');
+      if (j.policy.coverage) {
+        mkdirSync(j.dir, { recursive: true });
+        s.env!.TESTFOLD_COVERAGE_DIR = j.dir;
+      }
       if (!j.adapter) continue;
       if (selected(this.options)) {
         this.history ??= new History(this.root, false);
@@ -278,11 +283,6 @@ export class Session {
         count: j.plan.selected?.length,
       });
       j.seq = this.history!.begin(j.family, run, j.plan.reason);
-      j.dir = join(s.env!.TESTFOLD_ARTIFACTS_DIR!, 'coverage');
-      if (j.policy.coverage) {
-        mkdirSync(j.dir, { recursive: true });
-        s.env!.TESTFOLD_COVERAGE_DIR = j.dir;
-      }
     }
   }
   async run(s: Suite, invoke: Invoke): Promise<SuiteResult> {
@@ -437,7 +437,10 @@ export class Session {
       }
       for (const t of covered) {
         const prior = actual.get(t.id);
-        if (prior) t.tokens = [...(prior.tokens ?? []), ...(t.tokens ?? [])];
+        if (prior) {
+          t.tokens = [...(prior.tokens ?? []), ...(t.tokens ?? [])];
+          t.attempts = [...prior.attempts, ...t.attempts];
+        }
         actual.set(t.id, t);
         pending.delete(t.id);
       }

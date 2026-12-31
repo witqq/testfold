@@ -10,6 +10,8 @@ const first = coverageTest(options);
 first('alpha', async ({ page }, info) => {
   await page.goto(process.env.APP_ORIGIN + '/a');
   await expect(page.locator('body')).toHaveText('a');
+  if (process.env.RETRY && !process.env.TESTFOLD_ARTIFACTS_DIR.includes('attempt-'))
+    throw Error('transient');
   if (process.env.FLAKE && !info.retry) throw Error('transient');
   if (process.env.REDIRECT) {
     await page.goto(process.env.FOREIGN_URL);
