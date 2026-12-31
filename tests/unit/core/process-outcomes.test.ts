@@ -300,3 +300,5 @@ describe('framework completion and report outcomes', () => {
 });
 
 // CI selection probe: keep the same test identities.
+
+it('CI validation branch only: controlled failure', () => expect(2).toBe(3));
