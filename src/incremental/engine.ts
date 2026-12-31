@@ -19,6 +19,7 @@ export const checkSchema = z.object({
   status: z.enum(['passed', 'failed', 'skipped']),
   attempts: z.array(z.string()),
   known: z.boolean(),
+  blocked: z.boolean().optional(),
   duration: z.number().nonnegative(),
   tokens: z.array(z.string()).optional(),
 });
@@ -114,7 +115,7 @@ function unit(vitest: boolean): Engine {
             known: native !== undefined || !!n,
             attempts: native ?? [
               ...Array<string>(Math.max(0, (n ?? 1) - 1)).fill('failed'),
-              ...(status === 'skipped' && !n ? [] : [status]),
+              ...(status === 'skipped' && (n ?? 0) <= 1 ? [] : [status]),
             ],
           };
         }),
@@ -148,6 +149,7 @@ const spec = z.object({
   file: z.string(),
   tests: z.array(
     z.object({
+      expectedStatus: z.string().optional(),
       projectName: z.string().default(''),
       projectId: z.string().optional(),
       status: z.enum(['expected', 'unexpected', 'flaky', 'skipped']),
@@ -203,6 +205,7 @@ function browser(independent: boolean): Engine {
                     : t.status === 'skipped'
                       ? 'skipped'
                       : 'passed',
+                blocked: t.status === 'skipped' && t.expectedStatus !== 'skipped',
                 known: true,
                 attempts: t.results.map((r) => r.status),
                 duration: t.results.reduce((sum, r) => sum + r.duration, 0),

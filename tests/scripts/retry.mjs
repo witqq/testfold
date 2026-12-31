@@ -28,7 +28,9 @@ const run = (status, ...flags) => {
   const line = r.stderr.split('\n').find((l) => l.startsWith('TESTFOLD_RUN:'));
   if (!line || status === 2) return r;
   const { runDir } = JSON.parse(line.slice(13));
-  return JSON.parse(readFileSync(join(runDir, 'summary.json'))).suites[0];
+  const suite = JSON.parse(readFileSync(join(runDir, 'summary.json'))).suites[0];
+  if (suite.selection?.flaky.length) assert.match(r.stdout, /flaky 1/);
+  return suite;
 };
 const suite = {
   name: 'retry',
@@ -70,16 +72,42 @@ assert.equal(retried.selection.flaky.length, 1);
 assert.deepEqual(retried.selection.attempts[retried.selection.flaky[0]], ['failed', 'passed']);
 assert.equal(JSON.parse(readFileSync(retried.selection.attemptsFiles[0])).numFailedTests, 1);
 assert.equal(JSON.parse(readFileSync(retried.selection.attemptsFiles[1])).numPassedTests, 1);
+const journal = new DatabaseSync(path('out/.incremental/v1.sqlite'));
+assert.deepEqual(
+  journal
+    .prepare('select statuses from attempts where identity=? order by batch')
+    .all(retried.selection.flaky[0])
+    .map((row) => JSON.parse(row.statuses)),
+  [['failed'], ['passed']],
+);
+fresh();
+run(0, '--grep', 'other');
+assert.equal(calls(), 'b');
+assert.equal(
+  journal.prepare('select count(*) n from attempts where seq=(select max(seq) from runs)').get().n,
+  1,
+);
+journal.close();
 configure({ ...policy, groupByFile: true });
 fresh();
 run(0);
 assert.equal(calls(), 'aabb');
 configure({ retrySafe: true, retries: 2 });
 fresh();
+write('a.test.js', 'jest.retryTimes(3);' + flaky);
+assert.match(run(2).stderr, /retry budget/);
+assert.equal(calls(), '');
+configure({ retrySafe: true });
 write('a.test.js', 'jest.retryTimes(1);' + flaky);
 assert.equal(run(0).selection.flaky.length, 1);
 assert.equal(calls(), 'aab');
 configure(policy);
+fresh();
+write('b.test.js', "afterAll(()=>{throw Error('shutdown')});test('pass',()=>{})");
+write('a.test.js', flaky);
+run(2);
+assert.equal(calls(), 'ab');
+rmSync(path('b.test.js'));
 fresh();
 write(
   'a.test.js',
@@ -119,9 +147,11 @@ write('a.test.js', mark + "require('./one');test('first',()=>call('a'))");
 function interrupt(hook, pending = false) {
   configure(
     { retrySafe: true },
-    hook
-      ? "hooks:{afterAll:async()=>{if(process.env.TESTFOLD_KEEP)process.kill(process.pid,'SIGKILL')}}"
-      : '',
+    hook === 'guard'
+      ? "hooks:{afterSuite:async()=>{if(process.env.TESTFOLD_KEEP){process.kill(process.pid,'SIGKILL');return {ok:false}}}}"
+      : hook
+        ? "hooks:{afterAll:async()=>{if(process.env.TESTFOLD_KEEP)process.kill(process.pid,'SIGKILL')}}"
+        : '',
   );
   fresh();
   run(0, '--full');
@@ -131,8 +161,8 @@ function interrupt(hook, pending = false) {
  import fs from 'node:fs';import cp from 'node:child_process';import {syncBuiltinESMExports} from 'node:module';
  const original=cp.spawn;let count=0;
  const write=fs.writeFileSync;
- if(!${hook}&&!${pending})fs.writeFileSync=(...args)=>{if(String(args[0]).includes('/child-pending-')&&count===1)process.kill(process.pid,'SIGKILL');return write(...args)};
- cp.spawn=(...args)=>{if(!${hook}&&++count===2)process.kill(process.pid,'SIGKILL');return original(...args)};
+ if(!${!!hook}&&!${pending})fs.writeFileSync=(...args)=>{if(String(args[0]).includes('/child-pending-')&&count===1)process.kill(process.pid,'SIGKILL');return write(...args)};
+ cp.spawn=(...args)=>{if(!${!!hook}&&++count===2)process.kill(process.pid,'SIGKILL');return original(...args)};
  syncBuiltinESMExports();process.argv=['node','testfold'];await import(${JSON.stringify(cli)});
  `;
   const child = spawnSync(process.execPath, ['--input-type=module', '-e', program], {
@@ -152,6 +182,7 @@ function interrupt(hook, pending = false) {
 interrupt(false);
 interrupt(false, true);
 interrupt(true);
+interrupt('guard');
 
 // Simulate an external system with a durable file. Kill the owner while its
 // detached writer finishes, then change filters and rebuild the versioned index.
@@ -179,6 +210,16 @@ try {
   write('out/release', '');
   renameSync(path('out/.incremental'), path('out/archived'));
   assert.match(run(2, '--rebuild-index').stderr, /Reconcile/);
+  configure(
+    unsafe,
+    'suites:' +
+      JSON.stringify([
+        { ...suite, incremental: unsafe },
+        { ...suite, name: 'different' },
+      ]),
+  );
+  assert.match(run(2).stderr, /Reconcile/);
+  configure(unsafe);
   assert.equal(calls(), 'e');
   run(2, '--failed');
   run(2, '--', '--retry=2');
@@ -198,9 +239,46 @@ try {
   write('out/release', '');
   await ended;
 }
+// Both runners race for an initially unclaimed scope.
+rmSync(path('out/release'));
+fresh();
+const pair = [0, 1].map(() => spawn(process.execPath, [cli], { cwd, stdio: 'ignore' }));
+const exits = pair.map((p) => once(p, 'close').then(([code]) => code));
+try {
+  for (let i = 0; i < 500 && !calls(); i++) await delay(20);
+  assert.equal(await Promise.race(exits), 2);
+  assert.equal(calls(), 'e');
+} finally {
+  write('out/release', '');
+  await Promise.all(exits);
+}
+assert.equal(calls(), 'e');
 configure({ external: true });
 run(2);
-assert.equal(calls(), 'ee');
+assert.equal(calls(), 'e');
+write(
+  'playwright.config.cjs',
+  "module.exports={respectGitIgnore:false,reporter:[['json',{outputFile:process.env.TESTFOLD_RESULT_FILE}]],outputDir:process.env.TESTFOLD_ARTIFACTS_DIR+'/pw',testMatch:/serial.spec.cjs/}",
+);
+write(
+  'serial.spec.cjs',
+  mark +
+    `const {test,expect}=require('@playwright/test');
+test.describe.serial('flow',()=>{test('first',()=>{call('a');expect(fs.readFileSync('out/calls','utf8').length).toBe(2)});test('dependent',()=>call('b'));test.skip('disabled',()=>call('x'))})`,
+);
+suite.type = 'playwright';
+suite.command = 'node ../../node_modules/@playwright/test/cli.js test';
+configure({ ...policy, groupByFile: true });
+fresh();
+const serial = run(0);
+assert.equal(calls(), 'aab');
+assert.equal(serial.passed, 2);
+assert.equal(serial.skipped, 1);
+configure({ groupByFile: true, retrySafe: true });
+fresh();
+run(1);
+run(0, '--failed');
+assert.equal(calls(), 'aab');
 console.log(
   'Retries, groups, native attempts, changed inputs, interruption and external admission passed',
 );

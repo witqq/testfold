@@ -91,10 +91,16 @@ export class JestParser implements Parser {
       const fileDuration = fileResult.endTime - fileResult.startTime;
       totalDuration += fileDuration;
 
-      // Handle crashed test suite (failed to run, no assertions)
+      // A hook or collection failure can coexist with completed assertions.
+      const failedAssertion = fileResult.assertionResults.some((t) => t.status === 'failed');
+      const lifecycleFailure = /Test suite failed to run|Test suite failed to run after/i.test(
+        fileResult.message ?? '',
+      );
+
       if (
-        fileResult.status === 'failed' &&
-        fileResult.assertionResults.length === 0
+        (fileResult.status === 'failed' && !failedAssertion) ||
+        lifecycleFailure ||
+        (!failedAssertion && !!fileResult.message?.trim())
       ) {
         crashedSuites++;
         failures.push({
@@ -102,13 +108,10 @@ export class JestParser implements Parser {
           filePath: fileResult.name,
           error: this.crashMessage(fileResult.message, executionLog),
         });
-        continue;
       }
 
       for (const assertion of fileResult.assertionResults) {
-        const fullName = [...assertion.ancestorTitles, assertion.title].join(
-          ' > ',
-        );
+        const fullName = [...assertion.ancestorTitles, assertion.title].join(' > ');
 
         testResults.push({
           name: fullName,
@@ -142,7 +145,9 @@ export class JestParser implements Parser {
   }
 
   private crashMessage(message: string, log: string): string {
-    const normalized = stripAnsi(message).replace(/^\s*●\s*Test suite failed to run\s*/u, '').trim();
+    const normalized = stripAnsi(message)
+      .replace(/^\s*●\s*Test suite failed to run\s*/u, '')
+      .trim();
     if (normalized) return message;
     if (log) return this.extractErrorSnippet(stripAnsi(log), 20);
     return 'Test suite failed to run without a reported root cause';
@@ -165,10 +170,7 @@ export class JestParser implements Parser {
   private extractErrorSnippet(log: string, lines = 10): string {
     const logLines = log.split('\n');
     const errorIndex = logLines.findIndex(
-      (line) =>
-        line.includes('Error:') ||
-        line.includes('failed') ||
-        line.includes('Cannot find'),
+      (line) => line.includes('Error:') || line.includes('failed') || line.includes('Cannot find'),
     );
 
     if (errorIndex === -1) {

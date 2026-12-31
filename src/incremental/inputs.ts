@@ -320,15 +320,27 @@ export function choose(
       reasons.push(file);
     }
   }
-  const files = new Set(state.tests.filter((t) => chosen.has(t.id)).map((t) => t.file));
-  const selected = state.tests.filter(
-    (t) => chosen.has(t.id) || (policy.groupByFile && files.has(t.file) && t.status !== 'skipped'),
-  );
+  const selected = withGroups(state.tests, chosen, policy);
   return {
     selected,
     rediscover: [...rediscover],
     reason: reasons.join(', ') || 'Inputs unchanged',
     reused: state.tests.filter((t) => t.status === 'passed' && !selected.includes(t)).length,
-    skipped: state.tests.filter((t) => t.status === 'skipped').length,
+    skipped: state.tests.filter((t) => t.status === 'skipped' && !selected.includes(t)).length,
   };
+}
+
+export function withGroups(all: Check[], ids: Set<string>, policy: Policy) {
+  const groups = new Set(
+    all
+      .filter(
+        (t) =>
+          ids.has(t.id) &&
+          (policy.groupByFile || all.some((other) => other.file === t.file && other.blocked)),
+      )
+      .map((t) => t.file),
+  );
+  return all.filter(
+    (t) => ids.has(t.id) || (groups.has(t.file) && (t.status !== 'skipped' || t.blocked)),
+  );
 }

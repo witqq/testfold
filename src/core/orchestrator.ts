@@ -441,7 +441,7 @@ export class Orchestrator {
       completionErrors.push(`Framework process was interrupted by ${execResult.signal}`);
     } else if (
       execResult.exitCode !== 0 &&
-      (parseResult.failed === 0 || (suite.type !== 'custom' && execResult.exitCode !== 1))
+      (parseResult.failed === 0 || execResult.exitCode !== 1)
     ) {
       errorCategory = 'infra_error';
       completionErrors.push(`Framework process exited with code ${execResult.exitCode}`);
@@ -486,8 +486,7 @@ export class Orchestrator {
         errorCategory === 'timeout' ||
         execResult.timedOut ||
         execResult.signal ||
-        (execResult.exitCode !== 0 &&
-          (parseResult.failed === 0 || (suite.type !== 'custom' && execResult.exitCode !== 1)))
+        (execResult.exitCode !== 0 && (parseResult.failed === 0 || execResult.exitCode !== 1))
           ? undefined
           : this.getTestFiles(parseResult),
       errorCategory,

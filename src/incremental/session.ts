@@ -4,7 +4,15 @@ import { hostname } from 'node:os';
 import type { Suite, Config, SuiteResult, AggregatedResults } from '../config/types.js';
 import type { RunOptions } from '../core/runner.js';
 import { hash, engine, checkSchema, type Check, type Engine, type Policy } from './engine.js';
-import { choose, snapshot, full, type Index, type Plan, type Inputs } from './inputs.js';
+import {
+  choose,
+  snapshot,
+  full,
+  withGroups,
+  type Index,
+  type Plan,
+  type Inputs,
+} from './inputs.js';
 import { Effects } from './effects.js';
 import { History } from './history.js';
 import { collect } from '../instrumentation/collect.js';
@@ -166,6 +174,13 @@ export class Session {
       };
       job.single = adapter?.singleAttempt?.(s);
       if (
+        policy.retries !== undefined &&
+        (!job.single ||
+          o.passThrough?.length ||
+          (o.file && [o.file].flat().some((v) => v.startsWith('-'))))
+      )
+        throw Error('A retry budget requires a certified single attempt and no pass-through flags');
+      if (
         policy.external &&
         (o.failed ||
           policy.retries ||
@@ -244,7 +259,12 @@ export class Session {
     for (const s of suites) {
       const j = this.jobs.get(s.name)!;
       if (!this.active(s)) continue;
-      if (!j.adapter || selected(this.options)) continue;
+      if (!j.adapter) continue;
+      if (selected(this.options)) {
+        this.history ??= new History(this.root, false);
+        j.seq = this.history.begin(hash([j.family, 'filtered']), run, 'Explicit filters');
+        continue;
+      }
       s.env!.TESTFOLD_PLAN = JSON.stringify({
         mode: j.plan.selected ? 'partial' : 'full',
         count: j.plan.selected?.length,
@@ -259,9 +279,35 @@ export class Session {
   }
   async run(s: Suite, invoke: Invoke): Promise<SuiteResult> {
     const j = this.jobs.get(s.name)!;
-    const safeArgs = j.policy.external ? j.single! : [];
+    const safeArgs = j.policy.external || j.policy.retries !== undefined ? j.single! : [];
     if (!j.seq || !j.adapter) return invoke(s, safeArgs);
     const adapter = j.adapter;
+    if (selected(this.options)) {
+      const result = await invoke(s, safeArgs);
+      let checks: Check[];
+      try {
+        checks = checkSchema.array().parse(adapter.read(result, this.cwd));
+      } catch {
+        return result;
+      }
+      this.history!.append(
+        j.seq,
+        1,
+        checks.filter((t) => t.attempts.length),
+      );
+      result.selection = {
+        ...this.report(s),
+        executed: checks.filter((t) => t.status !== 'skipped').length,
+        attempts: Object.fromEntries(checks.map((t) => [t.id, t.attempts])),
+        attemptsFiles: [result.resultFile],
+        flaky: checks
+          .filter(
+            (t) => t.status === 'passed' && t.attempts.length > 1 && t.attempts.includes('failed'),
+          )
+          .map((t) => t.id),
+      };
+      return result;
+    }
     let batch = 0;
     let executed = 0;
     const base = dirname(s.env!.TESTFOLD_RESULT_FILE!);
@@ -318,13 +364,21 @@ export class Session {
       executed +=
         ran.length || result.testResults?.filter((t) => t.status !== 'skipped').length || 0;
       for (const t of checks) if (t.attempts.length) (attempts[t.id] ??= []).push(...t.attempts);
+      const covered = checks.filter(
+        (t) =>
+          t.status !== 'skipped' ||
+          (t.blocked && checks.some((other) => other.status === 'failed' && other.file === t.file)),
+      );
       const unique = new Set(checks.map((t) => t.id)).size === checks.length;
       this.history!.append(
         j.seq!,
         batch,
         checks.filter((t) => t.attempts.length),
       );
-      if ((j.policy.external || retry) && ran.some((t) => t.attempts.length > 1)) {
+      if (
+        (j.policy.external || j.policy.retries !== undefined || retry) &&
+        ran.some((t) => t.attempts.length > 1)
+      ) {
         result.success = false;
         result.errorCategory = 'infra_error';
         result.failures.push({
@@ -343,7 +397,8 @@ export class Session {
         (tests &&
           (prepared?.discover
             ? !ran.length || checks.some((t) => t.file !== tests[0]!.file)
-            : ran.length !== tests.length || tests.some((t) => !ran.some((r) => r.id === t.id))))
+            : covered.length !== tests.length ||
+              tests.some((t) => !covered.some((r) => r.id === t.id))))
       ) {
         if (tests) {
           result.success = false;
@@ -415,11 +470,12 @@ export class Session {
       if (!failed.length) break;
       let retried = false;
       for (const failures of batches(failed)) {
-        const group = j.policy.groupByFile
-          ? state.tests.filter((t) => t.file === failures[0]!.file && t.status !== 'skipped')
-          : failures;
+        const group = withGroups(state.tests, new Set(failures.map((t) => t.id)), j.policy);
         if (
-          group.some((t) => !t.known || !attempts[t.id]?.length || attempts[t.id]!.length > limit)
+          group.some(
+            (t) =>
+              !t.blocked && (!t.known || !attempts[t.id]?.length || attempts[t.id]!.length > limit),
+          )
         )
           continue;
         const calls = results.length;
@@ -468,7 +524,7 @@ export class Session {
       selection,
       passed: ran.length - failures.length,
       failed: failures.length,
-      skipped: j.plan.selected ? 0 : first.skipped,
+      skipped: j.plan.selected ? 0 : state.tests.filter((t) => t.status === 'skipped').length,
       duration: results.reduce((n, r) => n + r.duration, 0),
       success: !failures.length,
       errorCategory: failures.length ? 'test_failure' : 'none',
