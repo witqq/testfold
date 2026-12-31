@@ -171,6 +171,13 @@ const block = z.object({
 });
 function browser(independent: boolean): Engine {
   return {
+    discover(file) {
+      if (/[\r\n]/.test(file)) return;
+      return [
+        '(?:^|[\\\\/])' + file.split('/').map(escape).join('[\\\\/]') + '$',
+        ...(independent ? ['--no-deps'] : []),
+      ];
+    },
     singleAttempt: (s) => singleAttempt(s, ['--retries=0']),
     read(result, cwd) {
       const data = z

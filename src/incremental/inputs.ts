@@ -19,6 +19,7 @@ function walk(
   cwd: string,
   artifacts: string | undefined,
   visit: (path: string, file: string, regular: boolean) => void,
+  directory?: (file: string) => void,
 ) {
   const scan = (dir: string) => {
     let entries;
@@ -39,8 +40,10 @@ function walk(
         ['agent_temp_files_local', 'moira-ws', '.agent-status', 'claude-temp-files'].includes(file)
       )
         continue;
-      if (entry.isDirectory()) scan(path);
-      else visit(path, file, entry.isFile());
+      if (entry.isDirectory()) {
+        directory?.(file);
+        scan(path);
+      } else visit(path, file, entry.isFile());
     }
   };
   if (artifacts === cwd) throw Error('artifactsDir must be separate from the project root');
@@ -75,10 +78,17 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
   const files: Inputs['files'] = Object.create(null),
     edges: Inputs['edges'] = Object.create(null),
     unknown: string[] = [];
-  walk(cwd, artifacts, (path, file, regular) => {
-    if (regular) files[file] = createHash('sha256').update(readFileSync(path)).digest('hex');
-    else unknown.push('*');
-  });
+  walk(
+    cwd,
+    artifacts,
+    (path, file, regular) => {
+      if (regular) files[file] = createHash('sha256').update(readFileSync(path)).digest('hex');
+      else unknown.push('*');
+    },
+    (file) => {
+      files[file + '/'] = createHash('sha256').update('directory').digest('hex');
+    },
+  );
   for (const name of ['.package-lock.json', '.modules.yaml', '.yarn-state.yml']) {
     const file = 'node_modules/' + name,
       path = resolve(cwd, file);
@@ -249,6 +259,7 @@ export interface Index {
   inputs: Inputs;
   environment: string;
   tests: Check[];
+  reads: Record<string, string[]>;
   hits: Record<string, string[]>;
   incomplete: boolean;
   pending: string[];
@@ -267,6 +278,7 @@ export function choose(
   inputs: Inputs,
   environment: string,
   policy: Policy,
+  isolatedTests?: string,
 ): Plan {
   if (!state) return full('Cold index');
   if (state.environment !== environment) return full('Environment or config changed');
@@ -290,76 +302,111 @@ export function choose(
   ]);
   const reasons = chosen.size ? ['failed or unfinished'] : [];
   if (dirty.size) {
-    if ([inputs, before].some((g) => g.unknown.includes('shared-config')))
-      return full('Shared setup or custom resolution');
-
-    if (state.incomplete) return full('Incomplete coverage');
-    const reach = new Map<string, Set<string>>();
-    function closure(root: string) {
-      if (reach.has(root)) return reach.get(root)!;
-      const seen = new Set([root]);
-      for (const f of seen)
-        for (const graph of [before, inputs]) for (const dep of graph.edges[f] ?? []) seen.add(dep);
-      reach.set(root, seen);
-      return seen;
-    }
-    const tests = new Set(state.tests.map((t) => t.file));
-    const traversed = new Set(
-      state.tests
-        .flatMap((t) => [t.file, ...(state.hits[t.id] ?? [])])
-        .flatMap((f) => [...closure(f)]),
-    );
-    const globals = Object.keys(inputs.files).filter(
-      (f) =>
-        (globalInput.test(f) || !traversed.has(f)) &&
-        source.test(f) &&
-        !tests.has(f) &&
-        !/(test|spec)\.[cm]?[jt]sx?$/.test(f),
-    );
-    const unresolved = new Set([...before.unknown, ...inputs.unknown]);
-    if ([...unresolved].some((x) => x.startsWith('settings:')))
-      return full('Shared framework settings');
     if (
-      globals.some((f) => globalInput.test(f) && [...closure(f)].some((dep) => unresolved.has(dep)))
-    )
-      return full('Unresolved shared configuration');
-    if (globals.some((f) => [...dirty].some((changed) => closure(f).has(changed))))
-      return full('Global dependency changed');
-    const roots = state.tests.map((t) => [t.file, ...(state.hits[t.id] ?? [])].map(closure));
-    if (
-      roots.some((groups) =>
-        groups.some((set) => [...before.unknown, ...inputs.unknown].some((f) => set.has(f))),
+      isolatedTests &&
+      !state.incomplete &&
+      [...dirty].every(
+        (f) =>
+          matchesGlob(f, isolatedTests) &&
+          state.tests.some((t) => t.file === f) &&
+          ![before, inputs].some((g) => Object.values(g.edges).some((list) => list.includes(f))) &&
+          !state.tests.some((t) => t.file !== f && state.hits[t.id]?.includes(f)) &&
+          !policy.rules?.some((r) => matchesGlob(f, r.input)),
       )
-    )
-      return full('Unresolved dependency');
-    for (const file of dirty) {
-      if (
-        !Object.hasOwn(before.files, file) ||
-        !Object.hasOwn(inputs.files, file) ||
-        globalInput.test(file) ||
-        state.tests.some((t) => t.file === file)
-      )
-        return full('Inventory or global input: ' + file);
-      const matched = state.tests.filter(
-        (t, i) =>
-          roots[i]!.some((s) => s.has(file)) ||
-          policy.rules?.some(
-            (rule) => matchesGlob(file, rule.input) && matchesGlob(t.file, rule.tests),
-          ),
-      );
-      if (!matched.length || matched.some((t) => t.status === 'skipped'))
-        return full('Unknown impact: ' + file);
-      for (const t of matched) {
-        chosen.add(t.id);
-        if (
-          closure(t.file).has(file) ||
-          policy.rules?.some(
-            (rule) => matchesGlob(file, rule.input) && matchesGlob(t.file, rule.tests),
-          )
-        )
+    ) {
+      for (const t of state.tests)
+        if (dirty.has(t.file)) {
+          chosen.add(t.id);
           rediscover.add(t.file);
+        }
+      reasons.push(...dirty);
+    } else {
+      if ([inputs, before].some((g) => g.unknown.includes('shared-config')))
+        return full('Shared setup or custom resolution');
+
+      if (state.incomplete) return full('Incomplete coverage');
+      const reach = new Map<string, Set<string>>();
+      function closure(root: string) {
+        if (reach.has(root)) return reach.get(root)!;
+        const seen = new Set([root]);
+        for (const f of seen)
+          for (const graph of [before, inputs])
+            if (Object.hasOwn(graph.edges, f))
+              for (const dep of graph.edges[f] ?? []) seen.add(dep);
+        reach.set(root, seen);
+        return seen;
       }
-      reasons.push(file);
+      const tests = new Set(state.tests.map((t) => t.file));
+      const traversed = new Set(
+        state.tests
+          .flatMap((t) => [t.file, ...(state.hits[t.id] ?? [])])
+          .flatMap((f) => [...closure(f)]),
+      );
+      const globals = Object.keys(inputs.files).filter(
+        (f) =>
+          (globalInput.test(f) || !traversed.has(f)) &&
+          source.test(f) &&
+          !tests.has(f) &&
+          !/(test|spec)\.[cm]?[jt]sx?$/.test(f),
+      );
+      const unresolved = new Set([...before.unknown, ...inputs.unknown]);
+      if ([...unresolved].some((x) => x.startsWith('settings:')))
+        return full('Shared framework settings');
+      if (
+        globals.some(
+          (f) => globalInput.test(f) && [...closure(f)].some((dep) => unresolved.has(dep)),
+        )
+      )
+        return full('Unresolved shared configuration');
+      if (globals.some((f) => [...dirty].some((changed) => closure(f).has(changed))))
+        return full('Global dependency changed');
+      const roots = state.tests.map((t) => [t.file, ...(state.hits[t.id] ?? [])].map(closure));
+      if (
+        roots.some((groups) =>
+          groups.some((set) => [...before.unknown, ...inputs.unknown].some((f) => set.has(f))),
+        )
+      )
+        return full('Unresolved dependency');
+      for (const file of dirty) {
+        if (
+          !Object.hasOwn(before.files, file) ||
+          !Object.hasOwn(inputs.files, file) ||
+          globalInput.test(file) ||
+          state.tests.some((t) => t.file === file)
+        )
+          return full('Inventory or global input: ' + file);
+        const readers = Object.hasOwn(state.reads, file) ? state.reads[file]! : [];
+        const runtime = new Set<number>();
+        for (const owner of readers) {
+          const consumers = roots.flatMap((groups, i) =>
+            groups.some((set) => set.has(owner)) ? [i] : [],
+          );
+          if (!consumers.length) return full('Shared filesystem read: ' + file);
+          for (const i of consumers) runtime.add(i);
+        }
+        const matched = state.tests.filter(
+          (t, i) =>
+            runtime.has(i) ||
+            roots[i]!.some((s) => s.has(file)) ||
+            policy.rules?.some(
+              (rule) => matchesGlob(file, rule.input) && matchesGlob(t.file, rule.tests),
+            ),
+        );
+        if (!matched.length || matched.some((t) => t.status === 'skipped'))
+          return full('Unknown impact: ' + file);
+        for (const t of matched) {
+          chosen.add(t.id);
+          if (
+            (readers.length > 0 && runtime.has(state.tests.indexOf(t))) ||
+            closure(t.file).has(file) ||
+            policy.rules?.some(
+              (rule) => matchesGlob(file, rule.input) && matchesGlob(t.file, rule.tests),
+            )
+          )
+            rediscover.add(t.file);
+        }
+        reasons.push(file);
+      }
     }
   }
   const selected = withGroups(state.tests, chosen, policy);

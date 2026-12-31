@@ -18,6 +18,7 @@ const config: Config = {
         'node --experimental-vm-modules node_modules/jest/bin/jest.js --config jest.config.js --testPathPatterns tests/unit --json --outputFile "$TESTFOLD_RESULT_FILE"',
       resultFile: 'unit.json',
       timeout: 120000,
+      incremental: { nativeRetriesDisabled: true, retrySafe: true, retries: 1 },
     },
   ],
 };

@@ -1,0 +1,132 @@
+import { performance } from 'node:perf_hooks';
+import assert from 'node:assert/strict';
+import { mkdirSync, writeFileSync, readFileSync, rmSync, mkdtempSync, cpSync } from 'node:fs';
+import { resolve, join } from 'node:path';
+import { TestRunner } from 'testfold';
+const parent = resolve('agent_temp_files_local');
+mkdirSync(parent, { recursive: true });
+const commands = {
+  jest: 'jest/bin/jest.js --json --outputFile "$TESTFOLD_RESULT_FILE"',
+  vitest: 'vitest/vitest.mjs run --reporter=json --outputFile "$TESTFOLD_RESULT_FILE"',
+  playwright:
+    '@playwright/test/cli.js test --reporter=json --output="$TESTFOLD_ARTIFACTS_DIR/pw" > "$TESTFOLD_RESULT_FILE"',
+};
+for (const [type, command] of Object.entries(commands)) {
+  const a = mkdtempSync(join(parent, 'reads-')),
+    b = mkdtempSync(join(parent, 'reads-'));
+  const portable = { project: 'read-test', profile: type, environment: ['TESTFOLD_INPUT'] };
+  let cwd = a;
+  const write = (file, data) => writeFileSync(join(cwd, file), data);
+  const config = {
+    artifactsDir: 'out',
+    reporters: ['json'],
+    suites: [
+      {
+        name: 'checks',
+        type,
+        resultFile: 'tests.json',
+        command: 'node ../../node_modules/' + command,
+      },
+    ],
+  };
+  mkdirSync(join(cwd, 'flows'));
+  write('flows/a.json', '{"value":"secret-canary"}');
+  write('package.json', '{"private":true}');
+  if (type === 'jest') write('jest.config.cjs', 'module.exports={transform:{},maxWorkers:2}');
+  if (type === 'playwright')
+    write('playwright.config.cjs', 'module.exports={respectGitIgnore:false,workers:2}');
+  const header =
+    type === 'jest'
+      ? ''
+      : type === 'vitest'
+        ? "import {test} from 'vitest';"
+        : "import {test} from '@playwright/test';";
+  write(
+    'catalog.cjs',
+    `const fs=require('node:fs');const names=fs.readdirSync('flows');module.exports=()=>names.map(name=>fs.readFileSync(require('node:path').join('flows',name)))`,
+  );
+  for (const [name, code] of Object.entries({
+    direct: "require('./flows/a.json')",
+    catalog: "require('./catalog.cjs')()",
+    other: '',
+  })) {
+    write(
+      name + '.test.js',
+      header +
+        `const fs=require('node:fs');test('${name}',async()=>{${code};fs.appendFileSync('out/calls','${name} ')})`,
+    );
+  }
+  cpSync(a, b, { recursive: true });
+  let baseline;
+  async function run(expected, options = {}) {
+    mkdirSync(join(cwd, 'out'), { recursive: true });
+    write('out/calls', '');
+    if (baseline) write('out/baseline.json', baseline);
+    const start = performance.now();
+    const result = await new TestRunner(config, cwd).run(undefined, { portable, ...options });
+    const selection = result.suites[0].selection;
+    const actual = readFileSync(join(cwd, 'out/calls'), 'utf8')
+      .trim()
+      .split(' ')
+      .filter(Boolean)
+      .sort()
+      .join(' ');
+    console.log(
+      type,
+      Math.round(performance.now() - start),
+      'ms',
+      result.exitCode,
+      selection?.reason,
+      actual,
+    );
+    assert.equal(result.exitCode, 0, JSON.stringify(result.suites[0].failures));
+    assert.equal(actual, expected);
+    baseline = readFileSync(join(result.runDir, 'portable.json'), 'utf8');
+    assert(!baseline.includes('secret-canary') && !baseline.includes(cwd));
+    return Object.keys(selection.attempts).sort();
+  }
+  const all = 'catalog direct other';
+  const cold = await run(all);
+  const start = performance.now();
+  const raw = await new TestRunner(
+    { ...config, suites: [{ ...config.suites[0], incremental: false }] },
+    cwd,
+  ).run(undefined, { full: true });
+  assert.equal(raw.suites[0].passed, 3);
+  console.log(type, 'unindexed', Math.round(performance.now() - start), 'ms');
+  cwd = b;
+  process.env.TESTFOLD_RANDOM_JOB = 'another-machine';
+  await run('');
+  write('flows/a.json', '{"value":2}');
+  const pair = await run('catalog direct');
+  assert(pair.every((id) => cold.includes(id)));
+  assert.deepEqual(await run(all, { full: true }), cold);
+  if (type === 'jest') {
+    write('flows/new.json', '{}');
+    await run(all);
+    rmSync(join(cwd, 'flows/new.json'));
+    await run(all);
+    write(
+      'catalog.cjs',
+      `const fs=require('node:fs/promises');module.exports=async()=>{for(const n of await fs.readdir('flows'))await fs.readFile('flows/'+n)}`,
+    );
+    write(
+      'catalog.test.js',
+      readFileSync(join(cwd, 'catalog.test.js'), 'utf8').replace(
+        "require('./catalog.cjs')()",
+        "await require('./catalog.cjs')()",
+      ),
+    );
+    await run(all, { full: true });
+    write('flows/a.json', '{}');
+    await run('catalog direct');
+    await run(all, { portable: { ...portable, project: 'other' } });
+    await run(all);
+    process.env.TESTFOLD_INPUT = 'secret-canary';
+    await run(all);
+    baseline = '{}';
+    await run(all);
+    delete process.env.TESTFOLD_INPUT;
+  }
+  for (const dir of [a, b]) rmSync(dir, { recursive: true });
+}

@@ -191,6 +191,12 @@ export async function executeCommand(
       FORCE_COLOR: '1',
     };
     delete childEnv.NO_COLOR;
+    if (options.env?.TESTFOLD_READ_EVENTS) {
+      const preload = new URL('../instrumentation/preload.js', import.meta.url).href;
+      childEnv.NODE_OPTIONS = ['--import=' + preload, childEnv.NODE_OPTIONS]
+        .filter(Boolean)
+        .join(' ');
+    }
 
     // If the runner dies inside spawn, cleanup must assume a writer may exist.
     const pending = options.runDir && join(options.runDir, 'child-pending-' + randomUUID());

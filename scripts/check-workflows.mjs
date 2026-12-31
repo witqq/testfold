@@ -33,6 +33,28 @@ assertStepRun(testJob, 'npm install --global npm@11.19.1');
 assertStepRun(testJob, 'npm ci --no-audit --no-fund');
 assertStepRun(testJob, 'npm run build');
 assertStepRun(testJob, 'npm test');
+assertExactKeys(ci.on, ['pull_request', 'push', 'schedule', 'workflow_dispatch'], 'CI triggers');
+assert(
+  ci.on.schedule[0].cron && ci.on.workflow_dispatch.inputs.mode.default === 'full',
+  'Nightly and manual full',
+);
+assertExactKeys(testJob.permissions, ['contents', 'actions'], 'History permissions');
+assert(
+  Object.values(testJob.permissions).every((v) => v === 'read'),
+  'Read-only history',
+);
+assertStepRun(testJob, 'node scripts/restore-history.mjs');
+assertStepUses(testJob, 'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9');
+assert(
+  requireSteps(testJob)
+    .find((step) => step.uses?.startsWith('actions/upload-artifact@'))
+    .if.includes("github.event_name != 'pull_request'"),
+  'Never save PR history',
+);
+assert(
+  requireSteps(testJob).some((step) => step.run?.includes('npm run test:docker')),
+  'Docker coverage',
+);
 assertStepRun(testJob, 'npm run test:integration');
 assertStepRun(testJob, 'npm run test:selection');
 

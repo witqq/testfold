@@ -10,7 +10,7 @@ import { shared } from './shared.mjs';
 import fs, { readFileSync } from 'node:fs';
 const db = new DatabaseSync('/tmp/test.sqlite');
 db.exec("create table items(id text primary key); insert into items values ('a'), ('b')");
-const coverage = serverCoverage();
+const coverage = serverCoverage({ root: './data', prefix: 'data' });
 const jobs = [];
 const detached = new AsyncResource('outside');
 let pending = 0,
@@ -19,7 +19,7 @@ const server = createServer((req, res) => {
   if (req.url === '/overlap') return res.end(String(overlap));
   if (req.url === '/ready') return res.end('ready');
   if (req.url === '/foreign') return res.end(req.headers['x-testfold-id'] ? 'leaked' : 'safe');
-  coverage.request(req, res, () => {
+  coverage.request(req, res, async () => {
     const key = req.url.at(1);
     if (req.url === '/redirect') {
       res.writeHead(302, { location: process.env.FOREIGN_URL });
@@ -30,6 +30,9 @@ const server = createServer((req, res) => {
       return res.end(readFileSync('./' + key + '.js'));
     }
     if (req.url.endsWith('/api')) {
+      const file = fs.readdirSync('./data').find((name) => name === key + '.json');
+      const value = JSON.parse(await fs.promises.readFile('./data/' + file, 'utf8'));
+      if (value.id !== key) throw Error('Unexpected data');
       const item = db.prepare('select id from items where id=?').get(key);
       if (key === 'a' && ['write', 'marker'].includes(process.env.FAULT)) {
         const original = fs.writeFileSync;
