@@ -2,6 +2,13 @@
 
 Notable changes to Testfold are documented here. The project follows Semantic Versioning.
 
+## 0.6.0 — 2026-12-31
+
+- **Breaking change.** Indexed suites run affected, failed and unfinished tests by default. Execution hooks can be skipped on a cache hit. See [Migrate a project](README.md#migrate-a-project) before upgrading.
+- Inspect the selection with `--plan` or `--explain`, force a reference run with `--full` and include affected tests after a fix with `--failed`.
+- Track local history, retries and flaky outcomes for Jest, Vitest and Playwright. Configure the Vitest reporter before JSON and authorize automatic retries only for repeatable tests.
+- Link browser and Node test coverage to requests with `testfold/playwright` and `testfold/server`. Incomplete evidence broadens selection when inputs change.
+
 ## 0.5.0 — 2026-12-26
 
 - **Breaking change.** Each invocation writes to `<artifactsDir>/runs/<runId>`. Configure commands to write their parser input to `TESTFOLD_RESULT_FILE` and bundles to `TESTFOLD_ARTIFACTS_DIR`. Use filenames for suite result and log settings.
