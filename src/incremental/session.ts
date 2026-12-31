@@ -270,7 +270,7 @@ export class Session {
                   ? relative(this.cwd, resolve(this.cwd, o.configPath)).replaceAll('\\', '/')
                   : undefined,
               );
-      if (job.previous && job.previous.environment === fingerprint)
+      if (!o.rebuildIndex && job.previous && job.previous.environment === fingerprint)
         this.shared.merge(job.previous.inputs, !!job.plan.selected);
       const fallback = prepare(job);
       if (fallback) {

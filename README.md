@@ -119,6 +119,8 @@ In `afterSuite`, compare the reported files with the unique project-relative pat
 
 The CLI observes project files read through Node while loading the Testfold config, including a custom `-c` path. The runner also observes reads during hooks and URL extraction. Return the promise for asynchronous work. A shared helper can load data once for several suites, so these reads apply across the invocation. Expect a full suite when a shared input changes, even when a single test also imports it.
 
+In a programmatic hook, call the current Node API, for example `fs.readFileSync('mode.json', 'utf8')` with `import fs from 'node:fs'`. A copied function such as `const read = fs.readFileSync` obtained before observation starts can bypass tracking. If that function reads a shared input, add `incremental: { rules: [{ input: 'mode.json', tests: '**/*' }] }` to every affected suite or disable its cache. Use `--rebuild-index` to discard old shared paths after removing a conditional read.
+
 Keep inputs in the indexed project tree. The runner cannot observe a config object that your program already constructed, work continuing after a hook returns, or reads inside a separate service through these callbacks. Map those dependencies explicitly or disable incremental reuse for the affected suite. Changing the index format requires a fresh full run.
 
 ### Reuse a programmatic runner

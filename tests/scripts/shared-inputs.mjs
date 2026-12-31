@@ -3,6 +3,8 @@ import { join } from 'node:path';
 import { readFileSync } from 'node:fs';
 import { TestRunner } from 'testfold';
 
+const earlyRead = readFileSync;
+
 export async function checkShared({ cwd, config, cli, write, header }) {
   const input = 'mode.json';
   const value = (mode) => write(input, JSON.stringify({ mode }));
@@ -45,6 +47,47 @@ export async function checkShared({ cwd, config, cli, write, header }) {
     assert.deepEqual(actual.attempts, cli('--full', 2, ...args).attempts);
   }
 
+  value('ok');
+  write('switch', '1');
+  write(
+    'test-runner.config.mjs',
+    `import {readFileSync} from 'node:fs';
+    const mode=readFileSync('switch','utf8')==='1'?JSON.parse(readFileSync('mode.json','utf8')).mode:'ok';
+    export default {...${body},hooks:{beforeSuite:async s=>{s.env={...s.env,CASE_MODE:mode}}}}`,
+  );
+  cli('--full');
+  write('switch', '0');
+  assert.equal(cli('--explain', 0, '--rebuild-index').executed, 3);
+  value('bad');
+  assert.deepEqual(
+    cli('--plan').tests.map((t) => t.file),
+    ['one.test.ts'],
+  );
+  assert.equal(cli().executed, 1);
+
+  // An fs function copied before instrumentation needs an explicit input.
+  const runner = new TestRunner(
+    {
+      ...config,
+      suites: [{ ...config.suites[0], incremental: { rules: [{ input, tests: '**/*' }] } }],
+      hooks: {
+        beforeSuite: async (s) => {
+          s.env = { ...s.env, CASE_MODE: JSON.parse(earlyRead(join(cwd, input), 'utf8')).mode };
+        },
+      },
+    },
+    cwd,
+  );
+  value('ok');
+  assert.equal((await runner.run(undefined, { full: true })).exitCode, 0);
+  value('bad');
+  const failed = await runner.run();
+  assert.equal(failed.exitCode, 2);
+  assert.equal(failed.suites[0].selection.executed, 3);
+  assert.deepEqual(
+    failed.suites[0].selection.attempts,
+    (await runner.run(undefined, { full: true })).suites[0].selection.attempts,
+  );
   value('ok');
   write('two.test.ts', header + "test('other',()=>{})");
   write('global.ts', "import './init';export default function(){}");
