@@ -259,6 +259,7 @@ const evidence = await checkPackage(evidenceRoot, async (candidateRoot) => {
     { cwd: consumer },
   );
 
+  await checkIncrementalConsumer(consumer, shim);
   const sourceRevision = (
     await execFileAsync('git', ['rev-parse', 'HEAD'], { cwd: root })
   ).stdout.trim();
@@ -358,4 +359,64 @@ function assertEqual(actual, expected, label) {
 
 function assert(condition, message) {
   if (!condition) throw new Error(`Package check failed: ${message}.`);
+}
+
+async function checkIncrementalConsumer(consumer, shim) {
+  const write = (name, body) => writeFile(path.join(consumer, name), body);
+  await write(
+    'test-runner.config.ts',
+    `
+ import {defineConfig, type Config} from 'testfold';
+ export default defineConfig({artifactsDir:'./out',reporters:['json'], suites:[
+ {name:'components',type:'vitest',command:'vitest run',resultFile:'components.json'}
+ ]} satisfies Config);
+ `,
+  );
+  await write(
+    'vitest.config.ts',
+    `
+ import {defineConfig} from 'vitest/config';
+ import Attempts from 'testfold/vitest';
+ export default defineConfig({test:{reporters:[new Attempts(),['json',{outputFile:process.env.TESTFOLD_RESULT_FILE}]]}});
+ `,
+  );
+  for (const key of ['a', 'b']) {
+    await write(key + '.ts', 'export const value=1;');
+    await write(key + '-middle.ts', `export {value} from './${key}';`);
+    await write(
+      key + '.test.ts',
+      `
+ import {test,expect} from 'vitest';
+ import {appendFileSync} from 'node:fs';
+ import {value} from './${key}-middle';
+ test('value',()=>{appendFileSync('out/calls','${key}');expect(value).toBeGreaterThan(0)});
+ `,
+    );
+  }
+  await mkdir(path.join(consumer, 'out'));
+  async function run(expected, ...flags) {
+    await write('out/calls', '');
+    const { stderr } = await execFileAsync(shim, flags, { cwd: consumer, timeout: 60000 });
+    const run = stderr.split('\n').find((line) => line.startsWith('TESTFOLD_RUN:'));
+    assert(run, 'installed CLI identifies run');
+    const { runDir } = JSON.parse(run.slice(13));
+    const result = JSON.parse(await readFile(path.join(runDir, 'summary.json'), 'utf8')).suites[0];
+    const calls = await readFile(path.join(consumer, 'out/calls'), 'utf8');
+    assertEqual(
+      [...calls].sort(),
+      [...expected],
+      'installed Vitest calls (' + result.selection?.reason + ')',
+    );
+    assertEqual(result.selection.executed, expected.length, 'executed');
+    assertEqual(result.selection.reused, 2 - expected.length, 'reused');
+    const ids = Object.keys(result.selection.attempts).sort();
+    assertEqual(ids.length, expected.length, 'actual identities');
+    return ids;
+  }
+  const cold = await run('ab');
+  await run('');
+  await write('a.ts', 'export const value=2;');
+  const [changed] = await run('a');
+  assert(cold.includes(changed), 'changed test belongs to full inventory');
+  assertEqual(await run('ab', '--full'), cold, 'installed full reference');
 }

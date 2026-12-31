@@ -12,7 +12,8 @@
   "exports": {
     ".": {
       "import": "./dist/index.js",
-      "types": "./dist/index.d.ts"
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
     },
     "./playwright": {
       "types": "./dist/instrumentation/playwright.d.ts",
@@ -20,11 +21,13 @@
     },
     "./server": {
       "types": "./dist/instrumentation/server.d.ts",
-      "import": "./dist/instrumentation/server.js"
+      "import": "./dist/instrumentation/server.js",
+      "default": "./dist/instrumentation/server.js"
     },
     "./vitest": {
       "types": "./dist/incremental/vitest.d.ts",
-      "import": "./dist/incremental/vitest.js"
+      "import": "./dist/incremental/vitest.js",
+      "default": "./dist/incremental/vitest.js"
     }
   },
   "files": [
