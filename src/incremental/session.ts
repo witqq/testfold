@@ -170,7 +170,7 @@ export class Session {
         policy.adapter ||
         Object.values(s.environments ?? {}).some((env) => env.urlExtractor);
       const fingerprint = hash([
-        'config-v5-read-callers',
+        'config-v6-physical-reads',
         callbacks && !portable ? this.instance : undefined,
         extra,
         s,

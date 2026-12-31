@@ -62,6 +62,7 @@ function writeOnly(flags: unknown) {
 }
 
 export function watchReads(root: string, observe: Observe, ignore?: string) {
+  const physicalRoot = fs.realpathSync.native(root);
   const listeners = (runtime[installed] ??= patch());
   const notify = (kind: ReadKind, input: unknown) => {
     try {
@@ -87,7 +88,19 @@ export function watchReads(root: string, observe: Observe, ignore?: string) {
         local.split('/').some((s) => s === 'node_modules' || s === '.git')
       )
         return;
-      observe(kind, local || '.');
+      // Let the volume resolve aliases. Folding case here would conflate
+      // distinct files on case-sensitive filesystems.
+      let file = local;
+      try {
+        file = relative(physicalRoot, fs.realpathSync.native(path)).split(sep).join('/');
+      } catch (error) {
+        // A probe for an absent name is covered by inventory changes.
+        if (!['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? ''))
+          throw error;
+      }
+      if (isAbsolute(file) || file === '..' || file.startsWith('../'))
+        return observe('unknown', '');
+      observe(kind, file || '.');
     } catch {
       observe('unknown', '');
     }

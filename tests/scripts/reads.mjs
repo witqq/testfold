@@ -1,6 +1,14 @@
 import { performance } from 'node:perf_hooks';
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync, readFileSync, rmSync, mkdtempSync, cpSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  writeFileSync,
+  readFileSync,
+  rmSync,
+  mkdtempSync,
+  cpSync,
+} from 'node:fs';
 import { resolve, join } from 'node:path';
 import { TestRunner } from 'testfold';
 const parent = resolve('agent_temp_files_local');
@@ -102,6 +110,12 @@ for (const [type, command] of Object.entries(commands)) {
   assert(pair.every((id) => cold.includes(id)));
   assert.deepEqual(await run(all, { full: true }), cold);
   if (type === 'jest') {
+    const alias = existsSync(join(cwd, 'flows/A.json'));
+    if (!alias) write('flows/A.json', '{}');
+    write('catalog.cjs', `module.exports=()=>require('node:fs').readFileSync('flows/'+'A.json')`);
+    await run(all, { full: true });
+    write('flows/a.json', '{"value":3}');
+    await run(alias ? 'catalog direct' : 'direct');
     write('flows/new.json', '{}');
     await run(all);
     rmSync(join(cwd, 'flows/new.json'));
