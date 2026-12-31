@@ -109,6 +109,18 @@ The first unfiltered run of an indexed suite executes all its tests. Later runs 
 
 The console and JSON `suites[].selection` separate executed tests from reused results and prior skips. Counts in `totals` come from the current invocation. A fully reused suite can succeed with no new passes. Check `exitCode` and `success`. An actual command that executes no assertions still fails. A missing report yields exit code 2 and zero confirmed executions even when a diagnostic failure appears in the summary.
 
+### Retries and interrupted runs
+
+Run `testfold --failed` after a fix. Testfold adds changed and unfinished checks to the failures from the latest matching index. Use the same suite selection and environment, without file or name filters. Unknown impact or a cold index can require the full suite.
+
+For safe, independent tests, set `incremental: { retrySafe: true, retries: 1, nativeRetriesDisabled: true }` on the suite. First verify that test code, framework settings and wrappers cannot repeat tests or override retry flags. Otherwise omit the declaration. Testfold makes no extra automatic attempts without a certified single invocation. The configured limit is zero to five retries per test in a run. Native attempts count toward the budget. Configure the framework's own limit separately. Use `groupByFile: true` only for an indivisible file. The group shares the most restrictive remaining budget.
+
+Inspect `selection.attempts`, `selection.flaky` and `selection.attemptsFiles` in the suite summary. Each extra command has a separate log and JSON report. Attempt statuses persist in the SQLite attempts table. Raw reports follow artifact rotation. Use `TESTFOLD_KEEP=1` to retain them.
+
+A stopped run can resume between safe independent file commands when the runner and child processes are gone. Open hooks, incomplete writer registration and pending coverage prevent early reuse. An interruption inside a single command leaves that command unverified.
+
+**External actions** require explicit configuration. Set `incremental: { external: true, nativeRetriesDisabled: true }` only after disabling every native retry and repeat, including per-test overrides. Use a single stable working directory, suite name and artifact root. Testfold cannot coordinate independent machines or protect effects in unrelated commands. Prefer an isolated test service with idempotency keys. Do not delete `.testfold-effects.sqlite` from the artifact root. An unresolved run blocks another invocation of the same suite across filters and cache rebuilds. Check the external system and any live processes before using `testfold --acknowledge <runId>`. That command **authorizes a new execution**. Use it only when safe. External suites reject automatic retries, `--failed` and pass-through arguments.
+
 ### Reporters
 
 | Reporter            | Output                                                                                     |

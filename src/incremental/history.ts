@@ -29,7 +29,7 @@ export class History {
  CREATE TABLE IF NOT EXISTS runs(seq INTEGER PRIMARY KEY,family TEXT,run TEXT,started INTEGER,reason TEXT,state TEXT,phase TEXT,exit INTEGER);
  CREATE INDEX IF NOT EXISTS families ON runs(family,seq);
  CREATE TABLE IF NOT EXISTS attempts(seq INTEGER,batch INTEGER,identity TEXT,statuses TEXT,duration REAL);
- CREATE TABLE IF NOT EXISTS effects(scope TEXT PRIMARY KEY, run TEXT);
+
  `);
   }
   close() {
@@ -80,26 +80,6 @@ export class History {
         reason,
       ).lastInsertRowid,
     );
-  }
-  async guard(scope: string, run: string, ack?: string) {
-    const db = this.db!;
-    const prior = db.prepare('SELECT run FROM effects WHERE scope=?').get(scope)?.run;
-    if (prior) {
-      if (!ack || prior !== ack || !/^[a-f0-9-]{36}$/.test(ack))
-        throw Error('Reconcile external effects first, then use --acknowledge ' + prior);
-      const dir = join(this.root, 'runs', ack);
-      if (
-        existsSync(dir) &&
-        (processExists(JSON.parse(readFileSync(join(dir, 'run.json'), 'utf8')).pid) ||
-          !(await writersStopped(dir)))
-      )
-        throw Error('External operation still active');
-      db.prepare('DELETE FROM effects WHERE scope=? AND run=?').run(scope, ack);
-    }
-    db.prepare('INSERT INTO effects VALUES(?,?)').run(scope, run);
-  }
-  release(scope: string, run: string) {
-    this.db!.prepare('DELETE FROM effects WHERE scope=? AND run=?').run(scope, run);
   }
   append(seq: number, batch: number, tests: Check[]) {
     const db = this.db!,

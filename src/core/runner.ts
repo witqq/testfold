@@ -182,7 +182,7 @@ export class TestRunner {
         });
 
         results = await orchestrator.run();
-        session.finish(results, run.runId);
+        session.finish(results);
         await jsonReporter?.onComplete(results);
       } catch (error) {
         const failure = orchestrator?.infrastructureFailure();
@@ -192,6 +192,7 @@ export class TestRunner {
       }
       try {
         await finishRun(run, results);
+        session.published(results, run.runId);
       } catch (error) {
         await jsonReporter?.onComplete({ ...orchestrator.infrastructureFailure(), ...context });
         throw error;

@@ -5,6 +5,7 @@ import type { Suite, Config, SuiteResult, AggregatedResults } from '../config/ty
 import type { RunOptions } from '../core/runner.js';
 import { hash, engine, checkSchema, type Check, type Engine, type Policy } from './engine.js';
 import { choose, snapshot, full, type Index, type Plan, type Inputs } from './inputs.js';
+import { Effects } from './effects.js';
 import { History } from './history.js';
 import { collect } from '../instrumentation/collect.js';
 
@@ -22,7 +23,7 @@ type Job = {
   seq?: number;
   next?: Index;
   dir?: string;
-  guarded?: boolean;
+  single?: string[];
   checks?: Check[];
 };
 const selected = (o: RunOptions) =>
@@ -95,6 +96,7 @@ function combine(results: SuiteResult[], selection: SuiteResult['selection']): S
 export class Session {
   private jobs = new Map<string, Job>();
   private history?: History;
+  private effects?: Effects;
   private inputs?: Inputs;
   private root: string;
   constructor(
@@ -105,10 +107,13 @@ export class Session {
     this.root = resolve(cwd, config.artifactsDir);
   }
   close() {
+    this.effects?.close();
     this.history?.close();
   }
   async plan(suites: Suite[]) {
     const o = this.options;
+    if (o.failed && (selected(o) || o.full || o.rebuildIndex))
+      throw Error('Use --failed without explicit test filters or a forced full run');
     const environment = Object.entries(process.env)
       .filter(
         ([k]) =>
@@ -159,6 +164,19 @@ export class Session {
         adapter,
         plan: full('Unindexed command or explicit filters'),
       };
+      job.single = adapter?.singleAttempt?.(s);
+      if (
+        policy.external &&
+        (o.failed ||
+          policy.retries ||
+          policy.retrySafe ||
+          !job.single ||
+          o.passThrough?.length ||
+          (o.file && [o.file].flat().some((v) => v.startsWith('-'))))
+      )
+        throw Error(
+          'External actions require a certified single attempt, without retry or pass-through flags',
+        );
       this.jobs.set(s.name, job);
       if (!adapter || selected(o)) continue;
       this.history ??= new History(this.root, !!o.plan);
@@ -208,26 +226,24 @@ export class Session {
   get partial() {
     return [...this.jobs.values()].some((j) => j.plan.selected !== undefined);
   }
+  published(results: AggregatedResults, run: string) {
+    if (results.success) this.effects?.release(run);
+  }
   async start(suites: Suite[], run: string) {
+    const jobs = [...this.jobs.values()];
+    const external = new Set(jobs.filter((j) => j.policy.external).map((j) => j.scope));
+    if (external.size || Effects.exists(this.root) || this.options.acknowledge) {
+      this.effects = new Effects(this.root);
+      await this.effects.reserve(
+        jobs.map((j) => j.scope),
+        external,
+        run,
+        this.options.acknowledge,
+      );
+    }
     for (const s of suites) {
       const j = this.jobs.get(s.name)!;
       if (!this.active(s)) continue;
-      if (j.policy.external) {
-        if (
-          this.options.failed ||
-          j.policy.retries ||
-          j.policy.retrySafe ||
-          !j.adapter ||
-          s.type === 'jest' ||
-          j.policy.adapter ||
-          /\b(retries|retry)\b/.test(s.command) ||
-          this.options.passThrough?.length
-        )
-          throw Error('Unsafe external retry configuration');
-        this.history ??= new History(this.root, false);
-        await this.history.guard(j.scope, run, this.options.acknowledge);
-        j.guarded = true;
-      }
       if (!j.adapter || selected(this.options)) continue;
       s.env!.TESTFOLD_PLAN = JSON.stringify({
         mode: j.plan.selected ? 'partial' : 'full',
@@ -243,9 +259,7 @@ export class Session {
   }
   async run(s: Suite, invoke: Invoke): Promise<SuiteResult> {
     const j = this.jobs.get(s.name)!;
-    const safeArgs = j.policy.external
-      ? [s.type === 'playwright' ? '--retries=0' : '--retry=0']
-      : [];
+    const safeArgs = j.policy.external ? j.single! : [];
     if (!j.seq || !j.adapter) return invoke(s, safeArgs);
     const adapter = j.adapter;
     let batch = 0;
@@ -254,6 +268,9 @@ export class Session {
     const attempts: Record<string, string[]> = Object.create(null);
     const results: SuiteResult[] = [];
     const actual = new Map<string, Check>();
+    const details = new Map<string, { name: string; file: string }>();
+    const diagnoses = new Map<string, SuiteResult['failures'][number]>();
+    const attemptsFiles: string[] = [];
     const pending = new Set(j.plan.selected?.map((t) => t.id));
     const state: Index = {
       environment: j.environment,
@@ -274,7 +291,7 @@ export class Session {
           ? adapter.select(tests, state.tests, dir)
           : [];
       if (prepared?.list !== undefined) writeFileSync(join(dir, 'selection.txt'), prepared.list);
-      if (!args) throw Error('Cannot isolate retry');
+      if (!args) return false;
       const command =
         batch === 0
           ? s
@@ -283,7 +300,9 @@ export class Session {
               resultFile: join(dirname(s.resultFile), 'attempt-' + batch, basename(s.resultFile)),
               logFile: join(dir, basename(s.logFile!)),
             };
-      const result = await invoke(command, [...args, ...safeArgs]);
+      const retry = !!tests && !prepared;
+      const result = await invoke(command, [...args, ...(retry ? j.single! : safeArgs)]);
+      attemptsFiles.push(result.resultFile);
       results.push(result);
       batch++;
       let checks: Check[] = [];
@@ -298,12 +317,22 @@ export class Session {
       const ran = checks.filter((t) => t.status !== 'skipped');
       executed +=
         ran.length || result.testResults?.filter((t) => t.status !== 'skipped').length || 0;
+      for (const t of checks) if (t.attempts.length) (attempts[t.id] ??= []).push(...t.attempts);
       const unique = new Set(checks.map((t) => t.id)).size === checks.length;
       this.history!.append(
         j.seq!,
         batch,
         checks.filter((t) => t.attempts.length),
       );
+      if ((j.policy.external || retry) && ran.some((t) => t.attempts.length > 1)) {
+        result.success = false;
+        result.errorCategory = 'infra_error';
+        result.failures.push({
+          testName: 'Attempt limit',
+          filePath: '',
+          error: 'Framework violated single-attempt policy',
+        });
+      }
       if (result.errorCategory === 'infra_error' || result.errorCategory === 'timeout')
         return false;
       if (
@@ -333,6 +362,16 @@ export class Session {
       )
         return false;
       if (!tests) state.tests = checks;
+      const parsed = result.testResults?.filter((t) => t.status !== 'skipped');
+      if (parsed?.length === ran.length)
+        for (const [i, t] of ran.entries()) {
+          const detail = parsed[i]!;
+          details.set(t.id, detail);
+          const failure = result.failures.find(
+            (f) => f.filePath === detail.file && f.testName === detail.name,
+          );
+          if (failure) diagnoses.set(t.id, failure);
+        }
       if (tests && prepared?.discover) {
         state.tests = [...state.tests.filter((t) => t.file !== tests[0]!.file), ...checks];
         for (const t of tests) pending.delete(t.id);
@@ -342,17 +381,21 @@ export class Session {
         if (prior) t.tokens = [...(prior.tokens ?? []), ...(t.tokens ?? [])];
         actual.set(t.id, t);
         pending.delete(t.id);
-        (attempts[t.id] ??= []).push(...t.attempts);
       }
       state.tests = state.tests.map((t) => actual.get(t.id) ?? t);
       state.pending = [...pending];
+      state.pendingFiles = j.plan.rediscover?.filter((f) =>
+        state.tests.some((t) => t.file === f && pending.has(t.id)),
+      );
       if (
         tests &&
         !this.config.hooks &&
         !j.policy.coverage &&
         !j.policy.external &&
         j.policy.retrySafe &&
-        pending.size
+        pending.size &&
+        hash(state.inputs.files) ===
+          hash(snapshot(this.cwd, this.root, undefined, state.inputs).files)
       )
         this.history!.save(j.seq!, state);
       return true;
@@ -366,7 +409,7 @@ export class Session {
         }
     } else ok = await execute();
     const initial = results.length;
-    const limit = j.policy.retrySafe ? (j.policy.retries ?? 0) : 0;
+    const limit = j.policy.retrySafe && j.single ? (j.policy.retries ?? 0) : 0;
     for (let n = 0; ok && n < limit; n++) {
       const failed = [...actual.values()].filter((t) => t.status === 'failed');
       if (!failed.length) break;
@@ -379,11 +422,13 @@ export class Session {
           group.some((t) => !t.known || !attempts[t.id]?.length || attempts[t.id]!.length > limit)
         )
           continue;
-        retried = true;
+        const calls = results.length;
         if (!(await execute(group))) {
+          if (results.length === calls) continue;
           ok = false;
           break;
         }
+        retried = true;
       }
       if (!retried) break;
     }
@@ -396,11 +441,13 @@ export class Session {
     const selection = {
       ...this.report(s),
       attempts,
+      attemptsFiles,
       executed,
       flaky: ran
         .filter(
           (t) =>
             t.status === 'passed' &&
+            (attempts[t.id]?.length ?? 0) > 1 &&
             attempts[t.id]!.some((a) => a === 'failed' || a === 'timedOut'),
         )
         .map((t) => t.id),
@@ -427,19 +474,22 @@ export class Session {
       errorCategory: failures.length ? 'test_failure' : 'none',
       testFiles: [...new Set(ran.map((t) => resolve(this.cwd, t.file)))],
       testResults: ran.map((t) => ({
-        file: resolve(this.cwd, t.file),
-        name: t.titles.join(' > '),
+        file: details.get(t.id)?.file ?? resolve(this.cwd, t.file),
+        name: details.get(t.id)?.name ?? t.titles.join(' > '),
         status: t.status,
         duration: t.duration,
       })),
-      failures: failures.map((t) => ({
-        filePath: t.file,
-        testName: t.titles.join(' > '),
-        error: 'Failed after ' + attempts[t.id]!.length + ' attempt(s). See attempt reports.',
-      })),
+      failures: failures.map(
+        (t) =>
+          diagnoses.get(t.id) ?? {
+            filePath: t.file,
+            testName: t.titles.join(' > '),
+            error: 'Failed after ' + attempts[t.id]!.length + ' attempt(s). See attempt reports.',
+          },
+      ),
     };
   }
-  finish(results: AggregatedResults, run: string) {
+  finish(results: AggregatedResults) {
     if (!this.history) return;
     const stable =
       this.inputs &&
@@ -449,7 +499,7 @@ export class Session {
     for (const [name, j] of this.jobs) {
       const result = results.suites.find((r) => r.name === name);
       if (!result) continue;
-      if (j.guarded && result.success) this.history.release(j.scope, run);
+
       if (!j.seq) continue;
       const state = stable && results.exitCode <= 1 && j.next;
       if (state && j.policy.coverage) {

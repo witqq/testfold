@@ -210,6 +210,7 @@ export interface Index {
   hits: Record<string, string[]>;
   incomplete: boolean;
   pending: string[];
+  pendingFiles?: string[];
 }
 export interface Plan {
   reason: string;
@@ -240,7 +241,7 @@ export function choose(
       ),
     );
   for (const f of inputs.base) dirty.add(f);
-  const rediscover = new Set<string>();
+  const rediscover = new Set<string>(state.pendingFiles);
   const chosen = new Set([
     ...state.pending,
     ...state.tests.filter((t) => t.status === 'failed').map((t) => t.id),

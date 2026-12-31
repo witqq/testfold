@@ -38,7 +38,8 @@
     "verify": "npm run build && npm run lint && npm test && npm run test:integration && npm run check:workflows && node scripts/check-package.mjs",
     "prepack": "npm run build",
     "test:incremental": "npm run build && node tests/scripts/incremental.mjs",
-    "test:engines": "npm run build && node tests/scripts/engines.mjs"
+    "test:engines": "npm run build && node tests/scripts/engines.mjs",
+    "test:retry": "npm run build && node tests/scripts/retry.mjs"
   },
   "keywords": [
     "test",

@@ -121,6 +121,7 @@ export interface SuiteResult {
     skipped: number;
     flaky: string[];
     attempts: Record<string, string[]>;
+    attemptsFiles?: string[];
     selected?: string[];
   };
   name: string;
