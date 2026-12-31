@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, readFileSync, watch, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, watch, writeFileSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
 import { setupTestEnvironment } from '../helpers/test-environment.js';
 
@@ -20,7 +20,7 @@ const command = `
     }]
   }));
   console.log(marker);
-  const gate = watch('.', release);
+  const gate = watch(process.env.GATE_DIR, release);
   function release() {
     if (existsSync(label + '.go')) gate.close();
   }
@@ -29,27 +29,31 @@ const command = `
 `;
 
 function start(cwd: string, filter: string, label: string) {
+  // The other CLI may still be checking project inputs during config load.
+  const gateDir = join(cwd, 'results', 'gates');
+  mkdirSync(gateDir, { recursive: true });
+  const marker = join(gateDir, label);
   const cli = spawn(
     process.execPath,
     [resolve('dist/cli/index.js'), '-c', 'config.mjs', '-g', filter],
     {
       cwd,
-      env: { ...process.env, GATE_LABEL: label },
+      env: { ...process.env, GATE_DIR: gateDir, GATE_LABEL: marker },
       stdio: ['ignore', 'ignore', 'pipe'],
     },
   );
   let stderr = '';
   const done = once(cli, 'close').then(([code]) => ({ code, stderr }));
-  const release = () => writeFileSync(join(cwd, label + '.go'), '');
+  const release = () => writeFileSync(marker + '.go', '');
   const ready = new Promise<string>((resolveReady) => {
-    const watcher = watch(cwd, check);
+    const watcher = watch(gateDir, check);
     cli.stderr.setEncoding('utf8').on('data', (chunk) => {
       stderr += chunk;
       check();
     });
     function check() {
       const announcement = /^TESTFOLD_RUN:(.+)\n/m.exec(stderr)?.[1];
-      if (announcement && existsSync(join(cwd, label + '.ready'))) {
+      if (announcement && existsSync(marker + '.ready')) {
         watcher.close();
         resolveReady(announcement);
       }
