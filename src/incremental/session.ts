@@ -254,7 +254,16 @@ export class Session {
           ? full('Forced full run')
           : duplicate && Object.hasOwn(this.inputs.files, duplicate)
             ? full('Duplicate test identity in previous report', { file: duplicate })
-            : choose(job.previous, this.inputs, fingerprint, policy, portable?.isolatedTests);
+            : choose(
+                job.previous,
+                this.inputs,
+                fingerprint,
+                policy,
+                portable?.isolatedTests,
+                o.configPath
+                  ? relative(this.cwd, resolve(this.cwd, o.configPath)).replaceAll('\\', '/')
+                  : undefined,
+              );
       const fallback = prepare(job);
       if (fallback) {
         job.plan = fallback;
@@ -442,7 +451,7 @@ export class Session {
       incorporateReads(observed.env.TESTFOLD_READ_EVENTS, state, checks);
       if (
         graph &&
-        (explicitJson || state.vitest || checks.some((t) => t.known) || existsSync(graph))
+        (explicitJson || state.vitest || checks.some((t) => t.vitestReporter) || existsSync(graph))
       )
         incorporateGraph(graph, state, checks);
       const ran = checks.filter((t) => t.status !== 'skipped');

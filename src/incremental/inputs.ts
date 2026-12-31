@@ -394,6 +394,7 @@ export function choose(
   environment: string,
   policy: Policy,
   isolatedTests?: string,
+  runnerConfig?: string,
 ): Plan {
   if (!state) return full('Cold index');
   if (state.environment !== environment) return full('Environment or config changed');
@@ -502,12 +503,27 @@ export function choose(
       }
       const globals = Object.keys(inputs.files).filter(
         (f) =>
-          (vite ? f.startsWith('test-runner.config.') : globalInput.test(f) || !traversed.has(f)) &&
+          (vite
+            ? !runnerConfig && f.startsWith('test-runner.config.')
+            : globalInput.test(f) || !traversed.has(f)) &&
           source.test(f) &&
           !tests.has(f) &&
           !/(test|spec)\.[cm]?[jt]sx?$/.test(f),
       );
       const unresolved = new Set([...before.unknown, ...inputs.unknown]);
+      // Testfold loads its own config outside Vite. A helper can feed a hook
+      // and also be imported by a single test. The hook affects the suite.
+      if (runnerConfig) {
+        if (!Object.hasOwn(inputs.files, runnerConfig))
+          return full('Unindexed Testfold configuration');
+        const shared = closure(runnerConfig);
+        const dependency = [...shared].find((file) => unresolved.has(file));
+        if (dependency)
+          return full('Unresolved shared configuration', { file: runnerConfig, dependency });
+        const changed = [...dirty].find((file) => shared.has(file));
+        if (changed)
+          return full('Global dependency changed', { file: runnerConfig, dependency: changed });
+      }
       if (vite) {
         // A static Vite transform cannot prove what import(expression) or a
         // native require loaded. Do not discharge those with an alias match.

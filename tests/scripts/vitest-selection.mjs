@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync, cpSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  writeFileSync,
+  rmSync,
+  cpSync,
+} from 'node:fs';
 import { join, resolve } from 'node:path';
 import { TestRunner } from 'testfold';
 
@@ -32,9 +40,9 @@ import ts from './tsconfig.json' with {type:'json'}
 export default {resolve:{alias:Object.entries(ts.compilerOptions.paths).map(([name,[path]])=>({
   find:new RegExp('^'+name+'$'),replacement:fileURLToPath(new URL(path,import.meta.url))
 }))},test:{setupFiles:['./prepare.ts']}}`;
-function cli(flag = '--explain', expected = 0) {
+function cli(flag = '--explain', expected = 0, ...extra) {
   write('out/calls', '');
-  const r = spawnSync(process.execPath, [resolve('dist/cli/index.js'), 'math', flag], {
+  const r = spawnSync(process.execPath, [resolve('dist/cli/index.js'), 'math', flag, ...extra], {
     cwd,
     encoding: 'utf8',
     env: { ...process.env, TESTFOLD_KEEP: '1' },
@@ -220,6 +228,56 @@ beforeEach(({task})=>{appendFileSync('out/calls',task.name+'\\n')})`,
   assert.equal(cli('--full').executed, 3);
   write('one.ts', 'export const value=1 // no project evidence');
   assert.match(cli('--plan').reason, /Incomplete Vitest dependency graph/);
+  // Configured reporter with lifecycle evidence only, as in Vitest 5.0.
+  const implicit = {
+    ...config.suites[0],
+    type: 'vitest',
+    command: 'node ../../node_modules/vitest/vitest.mjs run',
+  };
+  write(
+    'vitest.config.ts',
+    `import Attempts from '../../dist/incremental/vitest.js';
+    class Legacy extends Attempts {
+      onTestRunEnd(modules,errors){
+        super.onTestRunEnd(modules,errors)
+        for(const m of modules)for(const t of m.children.allTests())delete t.meta().testfoldAttempts
+      }
+    }
+    ` +
+      read('vitest.config.ts').replace(
+        'projects:',
+        "reporters:[new Legacy(),['json',{outputFile:process.env.TESTFOLD_RESULT_FILE}]],projects:",
+      ),
+  );
+  write(
+    'test-runner.config.mjs',
+    'export default ' + JSON.stringify({ ...config, suites: [implicit] }),
+  );
+  assert.equal(cli('--full').executed, 3);
+  write('one.ts', 'export const value=1 // changed again');
+  assert.match(cli('--plan').reason, /Incomplete Vitest dependency graph/);
+  const incomplete = await new TestRunner({ ...config, suites: [implicit] }, cwd).run(undefined, {
+    portable,
+  });
+  assert.equal(incomplete.exitCode, 0);
+  assert(!existsSync(join(incomplete.runDir, 'portable.json')));
+
+  // Changing the input of a Testfold hook affects even tests with no direct import.
+  write('vitest.config.ts', 'export default {}');
+  write('settings.mjs', "export const mode='ok'");
+  write(
+    'custom.mjs',
+    `import {mode} from './settings.mjs';
+    export default {...${JSON.stringify(config)},hooks:{beforeSuite:async s=>{s.env={...s.env,CASE_MODE:mode}}}}`,
+  );
+  write('one.test.ts', header + "import './settings.mjs';test('direct',()=>{})");
+  write('two.test.ts', header + "test('hook',()=>expect(process.env.CASE_MODE).toBe('ok'))");
+  const custom = ['-c', 'custom.mjs'];
+  assert.equal(cli('--full', 0, ...custom).executed, 3);
+  write('settings.mjs', "export const mode='changed'");
+  const affected = cli('--explain', 2, ...custom);
+  assert.deepEqual(affected.cause, { file: 'custom.mjs', dependency: 'settings.mjs' });
+  assert.deepEqual(affected.attempts, cli('--full', 2, ...custom).attempts);
   console.log('Vitest resolution, setup, selection and portable history passed');
 } finally {
   for (const dir of [cwd, copy]) rmSync(dir, { recursive: true, force: true });

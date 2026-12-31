@@ -501,7 +501,9 @@ async function checkIncrementalConsumer(consumer, shim) {
 
   await write(
     'vitest.config.ts',
-    original.replace('defineConfig({test:', "defineConfig({root:'tests',test:"),
+    original
+      .replace('defineConfig({', "defineConfig({root:'tests',")
+      .replace("setupFiles:['./bootstrap.ts']", "setupFiles:['../bootstrap.ts']"),
   );
   await filtered(['--file', 'a.test.ts', '--file', '../'], 2);
   await write(
