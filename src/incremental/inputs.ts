@@ -49,7 +49,7 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
     if (!/\.(?:jsonc?|[cm]?[jt]s|ya?ml)$/i.test(f)) continue;
     const content = readFileSync(resolve(cwd, f), 'utf8');
     if (
-      /\b(?:setupFiles(?:AfterEnv)?|globalSetup|globalTeardown|moduleNameMapper|testEnvironment|testRunner|resolver|alias|baseUrl|paths)\b["']?\s*:/.test(
+      /\b(?:setupFiles(?:AfterEnv)?|globalSetup|globalTeardown|moduleNameMapper|testEnvironment|testRunner|resolver|alias|baseUrl|paths)\b/.test(
         content,
       )
     )
@@ -258,6 +258,11 @@ export function choose(
         !tests.has(f) &&
         !/(test|spec)\.[cm]?[jt]sx?$/.test(f),
     );
+    const unresolved = new Set([...before.unknown, ...inputs.unknown]);
+    if (
+      globals.some((f) => globalInput.test(f) && [...closure(f)].some((dep) => unresolved.has(dep)))
+    )
+      return full('Unresolved shared configuration');
     if (globals.some((f) => [...dirty].some((changed) => closure(f).has(changed))))
       return full('Global dependency changed');
     const roots = state.tests.map((t) => [t.file, ...(state.hits[t.id] ?? [])].map(closure));

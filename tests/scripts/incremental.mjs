@@ -257,6 +257,22 @@ const missing = new TestRunner(
 const diagnostic = await missing.run();
 assert.equal(diagnostic.exitCode, 2);
 assert.equal(diagnostic.suites[0].selection.executed, 0);
+write('bootstrap.js', "global.shared=require('./a-leaf.cjs')");
+write('package.json', '{"private":true}');
+write(
+  'jest.config.cjs',
+  "const setupFilesAfterEnv=[require.resolve('./bootstrap')];module.exports={setupFilesAfterEnv,transform:{}}",
+);
+write('a.test.cjs', "require('./bootstrap');test('a',()=>{})");
+write('a-leaf.cjs', 'module.exports=1');
+assert.equal((await plain.run()).totals.passed, 2);
+write('a-leaf.cjs', 'module.exports=2');
+const short = await plain.run();
+assert.equal(short.exitCode, 1);
+assert.equal(short.totals.passed, 1);
+assert.equal((await plain.run(undefined, { full: true })).exitCode, 1);
+rmSync(path('bootstrap.js'));
+write('package.json', '{"private":true,"type":"module"}');
 rmSync(path('bootstrap.cjs'));
 write('a.test.cjs', "test('a',()=>{})");
 write('jest.config.cjs', 'module.exports={transform:{}}');
@@ -368,6 +384,19 @@ for (const order of [
   assert.equal((await launch(1, false)).suites[0].selection.reused, 2);
   data.close();
 }
+write(
+  'custom.mjs',
+  `import {writeFileSync} from 'node:fs';const ids=process.argv.slice(2);
+writeFileSync(process.env.TESTFOLD_RESULT_FILE,JSON.stringify(ids.length?ids:['a','b']));
+if(ids[0]==='b')process.exitCode=9;`,
+);
+const badExit = new TestRunner({ ...config, suites: [custom] }, cwd);
+assert.equal((await badExit.run()).totals.passed, 2);
+for (const key of ['a', 'b']) appendFileSync(path(key + '-leaf.cjs'), '\n// bad exit');
+const partial = await badExit.run();
+assert.equal(partial.exitCode, 2);
+assert.equal(partial.totals.passed, 2);
+assert.equal(partial.suites[0].selection.executed, 2);
 for (const code of [2, 3]) {
   const mix = {
     ...custom,
