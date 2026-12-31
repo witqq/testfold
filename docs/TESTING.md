@@ -35,6 +35,14 @@ npm run verify
 
 `npm run test:integration` runs the separate repository integration suite with Node's ESM VM support. `npm run verify` combines type checking, lint, the forced full self-test, integration tests, real engine selection and retries, workflow validation, and the isolated npm candidate check.
 
+### CI history
+
+The [CI workflow](../.github/workflows/ci.yml) uses separate Node 22 and 24 artifacts for Unit. PRs read trusted base history, and master pushes can restore an ancestor. The nightly run at 02:17 UTC and manual `full` dispatch rebuild it. Choose `affected` for a manual incremental run on the selected branch. Check the restore step, Unit history, executed IDs and inventory hash in each job. A changed existing isolated Unit file can run on its own. Shared settings and uncertain source changes can require the full suite. Integration, selection and release-quality checks remain mandatory. The Node 24 Docker check runs on full checks or when a previous successful run cannot establish unchanged inputs outside isolated unit tests.
+
+Run `node tests/scripts/reads.mjs` after building to compare cold, unindexed, reused, changed and forced runs across two directories. The unindexed comparison disables all indexing. Compare repeated runs on the same host before drawing performance conclusions.
+
+The same script exercises the source CLI through `tsx`. A direct import and a copy read the same JSON. Changing its contents must expose the failing copy reader. In the Docker check the server lists a directory and then copies it during one request. Changing a file in that tree must select the request that copied it.
+
 ### Configuration
 
 The self-test uses this configuration in `test-runner.config.ts`. The shell expands `TESTFOLD_RESULT_FILE` to the report path for this invocation.
@@ -55,6 +63,7 @@ const config: Config = {
         'node --experimental-vm-modules node_modules/jest/bin/jest.js --config jest.config.js --testPathPatterns tests/unit --json --outputFile "$TESTFOLD_RESULT_FILE"',
       resultFile: 'unit.json',
       timeout: 120000,
+      incremental: { nativeRetriesDisabled: true, retrySafe: true, retries: 1 },
     },
   ],
 };
@@ -282,7 +291,7 @@ cp -n tests/fixtures/browser.env.example agent_temp_files_local/browser.env
 npm run test:docker
 ```
 
-Choose a free loopback port in that local file for each checkout. The example uses 3017. [The harness](../tests/scripts/docker-e2e.mjs) creates private build and event directories, starts Node with SQLite inside a disposable container, and runs [two parallel tests](../tests/fixtures/browser/parallel.spec.mjs). A second container must fail to bind the same address. The test checks IDs against a forced run, native retry, missing events and maps, context loss, late callbacks, interruption and redirects. A warm cache skips the hooks. Single-test runs still pay the cost of starting Chromium and Docker.
+Choose a free loopback port in that local file for each checkout. The example uses 3017. [The harness](../tests/scripts/docker-e2e.mjs) creates private build and event directories, starts Node with SQLite inside a disposable container, and runs [two parallel tests](../tests/fixtures/browser/parallel.spec.mjs). A second container must fail to bind the same address. The test checks IDs against a forced run, native retry, missing events and maps, context loss, late callbacks, interruption and redirects. The harness transfers a portable baseline to a fresh runner and changes the JSON read by one request. A warm cache skips the hooks. Single-test runs still pay the cost of starting Chromium and Docker.
 
 ### Browser setup
 

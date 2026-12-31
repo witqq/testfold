@@ -22,7 +22,7 @@ npm run build
 npm run dev
 ```
 
-Runs `tsx watch src/cli/index.ts` for hot reload during development.
+Runs `tsx watch src/cli/index.ts` for hot reload during development. Use `npm run dev -- --full` to force a full run. Build first because some repository tests invoke the compiled CLI. The source CLI loads its file observer directly from source through `tsx`. The installed CLI loads the compiled observer.
 
 ### Build
 

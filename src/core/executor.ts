@@ -6,6 +6,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { writeFile, mkdir } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import type { Suite } from '../config/types.js';
 import { processExists } from '../utils/files.js';
@@ -191,6 +192,13 @@ export async function executeCommand(
       FORCE_COLOR: '1',
     };
     delete childEnv.NO_COLOR;
+    if (options.env?.TESTFOLD_READ_EVENTS) {
+      const bootstrap = import.meta.url.endsWith('.ts') ? 'dev.cjs' : 'bootstrap.cjs';
+      const preload = fileURLToPath(new URL('../instrumentation/' + bootstrap, import.meta.url));
+      childEnv.NODE_OPTIONS = ['--require=' + JSON.stringify(preload), childEnv.NODE_OPTIONS]
+        .filter(Boolean)
+        .join(' ');
+    }
 
     // If the runner dies inside spawn, cleanup must assume a writer may exist.
     const pending = options.runDir && join(options.runDir, 'child-pending-' + randomUUID());

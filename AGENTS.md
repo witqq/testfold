@@ -9,3 +9,5 @@ Give Playwright a private output directory for every invocation. Playwright clea
 For browser coverage and Docker tests follow [Browser and Node coverage](docs/TESTING.md#browser-and-node-coverage). Use the private build and event mount, drain jobs before collection and verify the missing-event case.
 
 When integrating a project, start with [Migrate a project](README.md#migrate-a-project). After building, `npm run test:selection` checks adapters, working-tree changes, retries, effects and interrupted runs. The full verify gate includes it. Docker coverage has its own command.
+
+For CI history and Node file reads, start with [Share history between CI runners](README.md#share-history-between-ci-runners) and [CI history](docs/TESTING.md#ci-history). Check the installed CLI as well as engine reports. A framework can read modules for transformation before the test ever loads them. Verify that the same path read by application code still selects all readers.

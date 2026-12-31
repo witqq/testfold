@@ -5,7 +5,14 @@ on:
   push:
     branches:
       - master
+  schedule:
+    - cron: '17 2 * * *'
   workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        default: full
+        options: [full, affected]
 
 permissions:
   contents: read
@@ -16,6 +23,9 @@ concurrency:
 
 jobs:
   test:
+    permissions:
+      contents: read
+      actions: read
     name: Node.js ${{ matrix.node }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -28,6 +38,9 @@ jobs:
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - name: Use Node.js ${{ matrix.node }}
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
@@ -35,16 +48,44 @@ jobs:
           package-manager-cache: false
       - name: Use the locked npm CLI
         run: npm install --global npm@11.19.1
+      - name: Restore trusted history
+        id: history
+        if: github.event_name != 'schedule' && inputs.mode != 'full'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NODE_LINE: ${{ matrix.node }}
+        run: node scripts/restore-history.mjs
       - name: Install locked dependencies
         run: npm ci --no-audit --no-fund
       - name: Build
         run: npm run build
       - name: Test
+        id: unit
+        env:
+          TESTFOLD_CI_RESTORED: ${{ steps.history.outputs.restored == 'true' }}
+          TESTFOLD_CI_PROFILE: ubuntu-24.04-npm11-${{ matrix.node }}
+          TESTFOLD_CI_FULL: ${{ github.event_name == 'schedule' || inputs.mode == 'full' }}
         run: npm test
+      - name: Save trusted history
+        if: ${{ !cancelled() && github.event_name != 'pull_request' && github.ref_type == 'branch' && steps.unit.outputs.history }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unit-${{ matrix.node }}-${{ github.run_attempt }}
+          path: ${{ steps.unit.outputs.history }}
+          if-no-files-found: error
+          retention-days: 7
       - name: Run integration tests
         run: npm run test:integration
       - name: Verify incremental selection and retries
         run: npm run test:selection
+
+      - name: Browser and Docker coverage
+        if: matrix.node == '24.x' && (steps.history.outputs.docker != 'unchanged' || steps.unit.outputs.full == 'true')
+        run: |
+          mkdir -p agent_temp_files_local
+          cp tests/fixtures/browser.env.example agent_temp_files_local/browser.env
+          npx playwright install --with-deps chromium
+          npm run test:docker
 
   quality:
     name: Release-quality checks

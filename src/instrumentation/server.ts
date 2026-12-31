@@ -1,3 +1,5 @@
+import { watchReads } from './reads.js';
+import { resolve, posix } from 'node:path';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -14,7 +16,7 @@ function testOnly() {
 }
 const key = Symbol.for('testfold.hit');
 type Runtime = typeof globalThis & { [key]?: (file: string) => void };
-export function serverCoverage() {
+export function serverCoverage(data?: { root: string; prefix: string }) {
   const dir = testOnly();
   const runtime = globalThis as Runtime;
   if (runtime[key]) throw Error('Coverage already active');
@@ -42,6 +44,18 @@ export function serverCoverage() {
       scope.seen.add(file);
     }
   };
+  const stop =
+    data &&
+    watchReads(
+      resolve(data.root),
+      (kind, file) => {
+        if (kind === 'unknown') return incomplete();
+        // posix.join preserves a copied tree's trailing slash even if this
+        // request already listed the same directory.
+        runtime[key]!(posix.join(data.prefix, file));
+      },
+      dir,
+    );
   return {
     request<T>(req: IncomingMessage, res: ServerResponse, handle: () => T) {
       const id = req.headers['x-testfold-id'];
@@ -67,6 +81,7 @@ export function serverCoverage() {
       await drain();
       if (active || closed) incomplete();
       closed = true;
+      stop?.();
       if (lost) return;
       emit(dir, 'close', instance, [], [], manifest);
     },

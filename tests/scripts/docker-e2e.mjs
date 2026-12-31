@@ -53,8 +53,13 @@ try {
   cpSync('dist/instrumentation', join(pkg, 'dist/instrumentation'), { recursive: true });
   for (const f of readdirSync('tests/fixtures/browser'))
     copyFileSync('tests/fixtures/browser/' + f, path(f));
-  for (const f of ['events.js', 'server.js']) copyFileSync('dist/instrumentation/' + f, path(f));
+  for (const f of ['events.js', 'server.js', 'reads.js'])
+    copyFileSync('dist/instrumentation/' + f, path(f));
+  mkdirSync(path('data'));
+  mkdirSync(path('data/copied'));
+  writeFileSync(path('data/copied/b.json'), '{"id":"b"}');
   for (const k of ['a', 'b']) {
+    writeFileSync(path('data/' + k + '.json'), JSON.stringify({ id: k }));
     const code =
       'fetch("/' +
       k +
@@ -90,6 +95,7 @@ try {
             mount = s.env.TESTFOLD_COVERAGE_DIR;
             const build = join(s.env.TESTFOLD_ARTIFACTS_DIR, 'build');
             mkdirSync(build);
+            cpSync(path('data'), join(build, 'data'), { recursive: true });
             s.env.MAPS = build;
             s.env.RETRY = fault === 'retry' ? '1' : '';
             s.env.FLAKE = fault === 'flake' ? '1' : '';
@@ -120,13 +126,15 @@ try {
               instrument(readFileSync(path('shared.ts'), 'utf8'), 'shared.ts'),
             );
             delete process.env.TESTFOLD_COVERAGE_DIR;
-            for (const f of ['server.mjs', 'server.js', 'events.js'])
+            for (const f of ['server.mjs', 'server.js', 'events.js', 'reads.js'])
               copyFileSync(path(f), join(build, f));
             const port = binding;
             container = docker(
               'run',
               '--rm',
               '-d',
+              // The host reads private (0600) event files from the bind mount.
+              ...(process.getuid ? ['--user', `${process.getuid()}:${process.getgid()}`] : []),
               '-p',
               port,
               '-v',
@@ -223,6 +231,17 @@ try {
   const beta = ids(await run(['beta']));
   assert.deepEqual([...alpha, ...beta].sort(), cold);
   assert.deepEqual(ids(await run(both, true)), cold);
+  const portable = { project: 'docker', profile: 'browser', environment: [] };
+  const seed = await runner.run(undefined, { portable, full: true });
+  copyFileSync(join(seed.runDir, 'portable.json'), join(dir, 'baseline.json'));
+  runner = createRunner();
+  const original = readFileSync(path('data/a.json'));
+  appendFileSync(path('data/a.json'), ' ');
+  assert.deepEqual(ids(await run(['alpha'], false, { portable })), alpha);
+  writeFileSync(path('data/a.json'), original);
+  appendFileSync(path('data/copied/b.json'), ' ');
+  assert.deepEqual(ids(await run(['beta'], false, { portable })), beta);
+  await run(both, true);
   fault = 'flake';
   const flaky = await run(both, true);
   assert.deepEqual(flaky.selection.flaky, alpha);

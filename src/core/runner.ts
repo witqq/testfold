@@ -23,6 +23,7 @@ import { randomUUID } from 'node:crypto';
 import { cliLoads } from '../incremental/inputs.js';
 import { Session } from '../incremental/session.js';
 export interface RunOptions {
+  portable?: import('../incremental/portable.js').PortableHistory;
   full?: boolean;
   failed?: boolean;
   affected?: boolean;

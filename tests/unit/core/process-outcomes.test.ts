@@ -100,7 +100,7 @@ describe('framework completion and report outcomes', () => {
   });
 
   it.each([jestReport(0), jestReport(0, 0, 4)])(
-    'rejects a report with no executed assertions',
+    'rejects a report with no executed assertions %#',
     async (report) => {
       const result = await run(report);
       expect(result.success).toBe(false);

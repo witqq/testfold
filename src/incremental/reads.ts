@@ -1,0 +1,97 @@
+import { createHash } from 'node:crypto';
+import { mkdirSync, readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import type { Index } from './inputs.js';
+import type { Suite } from '../config/types.js';
+import { z } from 'zod';
+
+const records = z.array(
+  z.tuple([z.enum(['file', 'directory', 'copy', 'unknown']), z.string()]).rest(z.string()),
+);
+
+// Resolve a copied tree against the same inventory used for change detection.
+// Never traverse a live tree after the test or the server has shut down.
+export function readInputs(file: string, files: Index['inputs']['files']) {
+  if (!file.endsWith('/')) return [file];
+  const prefix = file === './' ? '' : file;
+  return Object.keys(files).filter((f) => f.startsWith(prefix) && !f.endsWith('/'));
+}
+
+export function observeCommand(command: Suite, dir: string, root: string, ignore: string) {
+  const events = join(dir, 'read-events');
+  mkdirSync(events, { mode: 0o700 });
+  return {
+    ...command,
+    env: {
+      ...command.env,
+      TESTFOLD_READ_EVENTS: events,
+      TESTFOLD_READ_IGNORE: ignore,
+      TESTFOLD_READ_ROOT: root,
+    },
+  };
+}
+
+export function incorporateReads(dir: string, state: Index, checks: { file: string }[]) {
+  try {
+    const tests = new Set(checks.map((t) => t.file));
+    const files = readdirSync(dir);
+    const markers = files.filter((file) => file.endsWith('.jsonl'));
+    const ledger = new Map<string, string[]>();
+    for (const entry of readFileSync(join(dir, 'workers'), 'utf8').trim().split('\n')) {
+      const [id, digest, ...extra] = entry.split(' ');
+      if (!id || extra.length) throw Error('Invalid worker entry');
+      if (digest === undefined && !ledger.has(id)) ledger.set(id, []);
+      else if (digest && ledger.has(id)) ledger.get(id)!.push(digest);
+      else throw Error('Unregistered or duplicate worker');
+    }
+    const workers = [...ledger.keys()];
+    if (
+      !markers.length ||
+      markers.length + 1 !== files.length ||
+      markers.length !== workers.length ||
+      workers.some((id) => !markers.includes(id + '.jsonl'))
+    )
+      throw Error('Missing filesystem observations');
+    const observed = new Map<string, Set<string>>();
+    for (const marker of markers) {
+      const input = readFileSync(join(dir, marker), 'utf8');
+      const lines = input.split('\n');
+      const expected = ledger.get(marker.slice(0, -6))!;
+      if (
+        lines.pop() !== '' ||
+        lines.length !== expected.length ||
+        lines.some((line, i) => createHash('sha256').update(line).digest('hex') !== expected[i])
+      )
+        throw Error('Incomplete read journal');
+      for (const [kind, file, ...frames] of records.parse(lines.map((line) => JSON.parse(line)))) {
+        if (kind === 'unknown') {
+          state.incomplete = true;
+          continue;
+        }
+        if (!file) continue;
+        const keys = kind === 'directory' ? [file + '/'] : readInputs(file, state.inputs.files);
+        // A helper can be imported by one test and invoked by another
+        // through a worker. Static importers alone cannot prove attribution.
+        const callers = frames.filter((frame) => tests.has(frame));
+        for (const key of keys) {
+          // New or removed paths already force a complete inventory scan.
+          if (!Object.hasOwn(state.inputs.files, key) && key !== './') continue;
+          const readers = observed.get(key) ?? new Set<string>();
+          if (!callers.length) readers.add('');
+          else {
+            readers.add(frames[0]!);
+            for (const test of callers) readers.add(test);
+          }
+          observed.set(key, readers);
+        }
+      }
+    }
+    // Store separate edges. Static graph entries may be reused on later scans.
+    for (const [file, owners] of observed) {
+      const prior = Object.hasOwn(state.reads, file) ? state.reads[file]! : [];
+      state.reads[file] = [...new Set([...prior, ...owners])];
+    }
+  } catch {
+    state.incomplete = true;
+  }
+}

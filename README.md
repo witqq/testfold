@@ -99,13 +99,54 @@ A failed `afterSuite` check is an infrastructure failure (exit 2), even alongsid
 
 ### Reuse a programmatic runner
 
-Keep one `TestRunner` instance while the values captured by hooks, custom adapters and URL extractors stay fixed. A new instance with such functions starts cold. This also applies to `TestRunner.fromConfigFile()`. Passing `configPath` to `run()` cannot establish callback identity. Recreate the runner with fresh configuration when a captured value changes. Use a new process to reload imported modules. For reuse between invocations, run the CLI with stable project-local config files.
+In local mode keep one `TestRunner` instance while the values captured by hooks, custom adapters and URL extractors stay fixed. A new instance with such functions starts cold. This also applies to `TestRunner.fromConfigFile()`. Passing `configPath` to `run()` cannot establish callback identity. Recreate the runner with fresh configuration when a captured value changes. Use a new process to reload imported modules. For reuse between invocations, run the CLI with stable project-local config files.
 
 If a local input changes while the CLI loads configuration, rerun on a stable tree. Keep config helpers inside the indexed root and outside generated directories. Declare dependencies on external services or mutable state through tracked inputs or disable caching for that suite. File checks cannot observe changes to a remote service or a closed-over variable.
+
+### Track data read by tests
+
+For indexed Node commands Testfold preloads a reader via `NODE_OPTIONS`. Testfold registers before user `--require` and `--import` modules. Keep this variable and the Testfold environment in child processes. Disabling synchronous ESM loading in a worker leaves observation incomplete, prevents export and forces a full run after input changes. Public `fs` and `fs/promises` operations such as `readdirSync`, `readFile`, open and streams supply project-relative paths. A test that constructs a JSON path can now run alongside a test importing the same file. Reads made by shared helpers can select every importing test file. File selection lets the engine discover new cases generated from data. Adding or deleting files or empty directories can force a full run. Unknown readers of changed data widen selection. For example, a separately launched project script can read the same file as an imported helper. Testfold treats the script's reads as shared. Missing records or mismatched journal checksums prevent export and force a full run after input changes.
+
+When a test copies data with Node's `cp`, `cpSync` or `fs.promises.cp`, Testfold tracks the source. Copying a directory can select the reader after any indexed file under that directory changes, even when a copy filter excluded that file. An asynchronous copy can also widen selection if Node loses the caller's stack. Put test copies under the suite's artifact directory so they don't become new project inputs.
+
+Keep data under the project root. Native I/O, some module loaders, subprocesses that drop the preload, and services outside this process tree need explicit rules or full runs. Keep secrets out of paths, titles and IDs. Read journals contain paths and caller information. Restrict access to the artifact directory.
+
+### Share history between CI runners
+
+Use the Node API in a fresh checkout with a dedicated `artifactsDir`. Start with an empty directory. If your CI authenticates a compatible producer, download its `portable.json` as `<artifactsDir>/baseline.json` before starting. In this example the CI restore step sets `TRUSTED_BASELINE=true` only after verification.
+
+```js
+import { TestRunner } from 'testfold';
+
+const runner = await TestRunner.fromConfigFile();
+const result = await runner.run(undefined, {
+  full: process.env.FULL_TESTS === 'true',
+  portable: {
+    project: 'acme/shop',
+    profile: 'ubuntu-24.04-chromium-orders-v1',
+    environment: ['FEATURE_ORDERS', 'DATABASE_SCHEMA_VERSION'],
+    restore: process.env.TRUSTED_BASELINE === 'true',
+  },
+});
+console.log(
+  result.runDir,
+  result.suites.map((suite) => suite.selection?.reason),
+);
+process.exitCode = result.exitCode;
+```
+
+- Use a unique project identifier. Change the profile for different images, browsers, services, callback inputs or other runtime differences. Portable mode accepts your guarantee that hooks and adapters behave consistently across instances. List every additional environment variable that affects results. Testfold includes Node version, platform, architecture, configuration, file hashes, `CI`, `NODE_ENV`, `NODE_OPTIONS`, `TZ`, `LANG`, `LC_ALL` and `TEST_BASE_URL`. A new hostname, checkout path or job ID alone can reuse history. Absolute paths embedded in configuration can still invalidate it.
+- After the run, upload only `<result.runDir>/portable.json` if present. Include confirmed assertion failures so the next job retries them. Never transfer SQLite, logs, or permissions for external actions. The JSON contains test identities, paths, dependency and coverage data, hashes and outcomes. Use it only if these are safe for all readers. Avoid inputs whose hashes could reveal sensitive data.
+- On a PR accept only the target branch's trusted CI run at the base commit. Check the repository, workflow, event, branch, commit, run attempt, Node lane and artifact digest. A checksum alone cannot authenticate the producer. Never accept PR uploads as a branch baseline. Give tests no publishing credentials. On a missing, cancelled or unverified latest attempt start cold. Do not fall back to an older success.
+- Schedule unfiltered full runs with `FULL_TESTS=true` to renew the baseline. Use the same switch for a manual comparison. Check actual IDs in `selection.attempts` against the full reference and include transfer time. If the exported file is missing, inspect infrastructure failures, filters, external suites and incomplete coverage. Look for `Cold index` or `Environment or config changed` in the next plan. With no confirmed state, the next clean runner checks the whole suite.
+
+See the [workflow](https://github.com/witqq/testfold/blob/master/.github/workflows/ci.yml), [producer checks](https://github.com/witqq/testfold/blob/master/scripts/restore-history.mjs) and [runner](https://github.com/witqq/testfold/blob/master/tests/scripts/run-all-tests.js) for a GitHub Actions integration. The optional `isolatedTests` glob certifies that existing matching test modules have no other consumers, shared effects or dynamic readers. Omit it unless you can guarantee this even with custom resolution.
 
 ### Trace browser and server code
 
 Use `incremental: { coverage: true }` on the Playwright suite, `NODE_ENV=test`, Chromium and `use: { serviceWorkers: 'block' }`. Mount the suite's `TESTFOLD_COVERAGE_DIR` writable in the isolated Node test container. Use this same private directory for all attempts in the suite. Set the variable to the mounted path inside the container.
+
+Coverage files are private (mode `0600`). On Linux with a standard Docker daemon, run the test server with `--user "$(id -u):$(id -g)"` so the host runner can read the files. With user namespace mapping, use the container identity that maps to the runner. Check ownership on the mount if collection fails with `EACCES`.
 
 ```ts
 import { coverageFixture, coverageTest } from 'testfold/playwright';
@@ -119,7 +160,7 @@ export const test = coverageTest(options);
 export const extended = existing.extend<{ testfoldCoverage: void }>(coverageFixture(options));
 ```
 
-Allow only exact trusted HTTP(S) origins. Use adjacent local JS and v3 maps with embedded sourcesContent matching project files. All sources in an executed chunk count. In a separate test build with both test variables set, transform server modules with `instrument(code, relativeFile)` from `testfold/server`. Create one `serverCoverage()` per server process, wrap application requests with `coverage.request(req, res, handle)`, stop accepting requests, then await `coverage.close(drainJobs)` and process exit before the hook returns. Mark missing context or uncertain work with `coverage.incomplete()`. Cover shared initialization and non-function reads with rules. Keep instrumentation, maps and private reports out of production. For unsupported traffic, extra pages, workers or unbounded jobs disable reuse. See [the complete Docker example](https://github.com/witqq/testfold/blob/master/docs/TESTING.md#browser-and-node-coverage).
+Allow only exact trusted HTTP(S) origins. Use adjacent local JS and v3 maps with embedded sourcesContent matching project files. All sources in an executed chunk count. In a separate test build with both test variables set, transform server modules with `instrument(code, relativeFile)` from `testfold/server`. For a read-only copy of a project data folder at `/app/data`, create `serverCoverage({ root: '/app/data', prefix: 'data' })` from `testfold/server`. Use the project-relative path as the prefix. Reads under the root join request coverage. For shared initialization or data outside the root, add rules. Create one coverage instance per server process, wrap application requests with `coverage.request(req, res, handle)`, stop accepting requests, then await `coverage.close(drainJobs)` and process exit before the hook returns. Mark missing context or uncertain work with `coverage.incomplete()`. Cover shared initialization and non-function reads with rules. Keep instrumentation, maps and private reports out of production. For unsupported traffic, extra pages, workers or unbounded jobs disable reuse. See [the complete Docker example](https://github.com/witqq/testfold/blob/master/docs/TESTING.md#browser-and-node-coverage).
 
 ### Diagnose selection
 

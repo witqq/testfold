@@ -1,5 +1,6 @@
+import { portableEnvironment, restore, publish } from './portable.js';
 import { mkdirSync, readFileSync, existsSync, writeFileSync } from 'node:fs';
-import { resolve, join, dirname, basename } from 'node:path';
+import { relative, resolve, join, dirname, basename } from 'node:path';
 import { hostname } from 'node:os';
 import type { Suite, Config, SuiteResult, AggregatedResults } from '../config/types.js';
 import type { RunOptions } from '../core/runner.js';
@@ -13,6 +14,7 @@ import {
   type Plan,
   type Inputs,
 } from './inputs.js';
+import { observeCommand, incorporateReads, readInputs } from './reads.js';
 import { Effects } from './effects.js';
 import { History } from './history.js';
 import { collect } from '../instrumentation/collect.js';
@@ -131,20 +133,25 @@ export class Session {
     const o = this.options;
     if (o.failed && (selected(o) || o.full || o.rebuildIndex))
       throw Error('Use --failed without explicit test filters or a forced full run');
-    const environment = Object.entries(process.env)
-      .filter(
-        ([k]) =>
-          !/^(_|SHLVL|OLDPWD|npm_config_argv|npm_lifecycle_script|TESTFOLD_KEEP|CODEX_.*|TERM_SESSION_ID)$/.test(
-            k,
-          ),
-      )
-      .sort();
+    const portable = o.portable;
+    const baseline = portable ? (portable.restore === false ? {} : restore(this.root)) : undefined;
+    const environment = portable
+      ? portableEnvironment(portable)
+      : Object.entries(process.env)
+          .filter(
+            ([k]) =>
+              !/^(_|SHLVL|OLDPWD|npm_config_argv|npm_lifecycle_script|TESTFOLD_KEEP|CODEX_.*|TERM_SESSION_ID)$/.test(
+                k,
+              ),
+          )
+          .sort();
     for (const s of suites) {
       const policy = s.incremental || {};
       const family = hash([
-        hostname(),
-        this.cwd,
-        o.configPath,
+        portable ? { ...portable, restore: undefined } : [hostname(), this.cwd],
+        portable && o.configPath
+          ? relative(this.cwd, resolve(this.cwd, o.configPath))
+          : o.configPath,
         o.env,
         suites.map((x) => [x.name, x.type]).sort(),
         s.name,
@@ -163,8 +170,8 @@ export class Session {
         policy.adapter ||
         Object.values(s.environments ?? {}).some((env) => env.urlExtractor);
       const fingerprint = hash([
-        'config-v2',
-        callbacks ? this.instance : undefined,
+        'config-v9-copied-inputs',
+        callbacks && !portable ? this.instance : undefined,
         extra,
         s,
         this.config.hooks,
@@ -211,7 +218,7 @@ export class Session {
       this.jobs.set(s.name, job);
       if (!adapter || selected(o)) continue;
       this.history ??= new History(this.root, !!o.plan);
-      job.previous = await this.history.previous(family);
+      job.previous = baseline ? baseline[family] : await this.history.previous(family);
       this.inputs ??= snapshot(
         this.cwd,
         this.root,
@@ -221,7 +228,7 @@ export class Session {
       job.plan =
         o.full || o.rebuildIndex || policy.external
           ? full('Forced full run')
-          : choose(job.previous, this.inputs, fingerprint, policy);
+          : choose(job.previous, this.inputs, fingerprint, policy, portable?.isolatedTests);
       const fallback = prepare(job);
       if (fallback) {
         job.plan = fallback;
@@ -259,6 +266,15 @@ export class Session {
   }
   published(results: AggregatedResults, run: string) {
     if (results.success) this.effects?.release(run);
+    if (this.options.portable && results.exitCode <= 1 && !selected(this.options)) {
+      const states: Record<string, Index> = {};
+      for (const j of this.jobs.values()) {
+        const state = j.plan.selected?.length === 0 ? j.previous : j.next;
+        if (!state || j.policy.external || state.incomplete) return;
+        states[j.family] = state;
+      }
+      publish(join(this.root, 'runs', run), states);
+    }
   }
   async start(suites: Suite[], run: string) {
     const jobs = [...this.jobs.values()];
@@ -335,6 +351,7 @@ export class Session {
       inputs: this.inputs!,
       tests: j.plan.selected ? [...j.previous!.tests] : [],
       hits: j.plan.selected ? { ...j.previous!.hits } : {},
+      reads: Object.assign(Object.create(null), j.plan.selected ? j.previous!.reads : {}),
       pending: [],
       incomplete: j.plan.selected ? j.previous!.incomplete : false,
     };
@@ -359,7 +376,8 @@ export class Session {
               logFile: join(dir, basename(s.logFile!)),
             };
       const retry = !!tests && !prepared;
-      const result = await invoke(command, [...args, ...(retry ? j.single! : safeArgs)]);
+      const observed = observeCommand(command, dir, this.cwd, this.root);
+      const result = await invoke(observed, [...args, ...(retry ? j.single! : safeArgs)]);
       attemptsFiles.push(result.resultFile);
       results.push(result);
       batch++;
@@ -372,6 +390,7 @@ export class Session {
           return false;
         }
       }
+      incorporateReads(observed.env.TESTFOLD_READ_EVENTS, state, checks);
       const ran = checks.filter((t) => t.status !== 'skipped');
       executed +=
         ran.length || result.testResults?.filter((t) => t.status !== 'skipped').length || 0;
@@ -572,8 +591,12 @@ export class Session {
       if (state && j.policy.coverage) {
         const hits = collect(j.dir!, this.cwd, j.checks!);
         if (!hits) state.incomplete = true;
-        else Object.assign(state.hits, hits);
+        else
+          for (const [id, files] of Object.entries(hits)) {
+            state.hits[id] = [...new Set(files.flatMap((f) => readInputs(f, state.inputs.files)))];
+          }
       }
+      if (!state) j.next = undefined;
       this.history.save(j.seq, state || undefined, results.exitCode);
     }
   }
