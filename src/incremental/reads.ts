@@ -6,7 +6,7 @@ import type { Suite } from '../config/types.js';
 import { z } from 'zod';
 
 const records = z.array(
-  z.tuple([z.enum(['file', 'directory', 'unknown']), z.string(), z.string()]),
+  z.tuple([z.enum(['file', 'directory', 'unknown']), z.string()]).rest(z.string()),
 );
 
 export function observeCommand(command: Suite, dir: string, root: string, ignore: string) {
@@ -23,8 +23,9 @@ export function observeCommand(command: Suite, dir: string, root: string, ignore
   };
 }
 
-export function incorporateReads(dir: string, state: Index) {
+export function incorporateReads(dir: string, state: Index, checks: { file: string }[]) {
   try {
+    const tests = new Set(checks.map((t) => t.file));
     const files = readdirSync(dir);
     const markers = files.filter((file) => file.endsWith('.jsonl'));
     const ledger = new Map<string, string[]>();
@@ -54,17 +55,24 @@ export function incorporateReads(dir: string, state: Index) {
         lines.some((line, i) => createHash('sha256').update(line).digest('hex') !== expected[i])
       )
         throw Error('Incomplete read journal');
-      for (const [kind, file, owner] of records.parse(lines.map((line) => JSON.parse(line)))) {
+      for (const [kind, file, ...frames] of records.parse(lines.map((line) => JSON.parse(line)))) {
         if (kind === 'unknown') {
           state.incomplete = true;
           continue;
         }
-        if (!file || file === owner) continue;
+        if (!file) continue;
         const key = kind === 'directory' ? file + '/' : file;
         // New or removed paths already force a complete inventory scan.
         if (!Object.hasOwn(state.inputs.files, key) && key !== './') continue;
         const readers = observed.get(key) ?? new Set<string>();
-        readers.add(owner);
+        // A helper can be imported by one test and invoked by another
+        // through a worker. Static importers alone cannot prove attribution.
+        const callers = frames.filter((frame) => tests.has(frame));
+        if (!callers.length) readers.add('');
+        else {
+          readers.add(frames[0]!);
+          for (const test of callers) readers.add(test);
+        }
         observed.set(key, readers);
       }
     }

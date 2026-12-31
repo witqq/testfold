@@ -9,8 +9,8 @@ const root = process.env.TESTFOLD_READ_ROOT;
 const ignored = process.env.TESTFOLD_READ_IGNORE;
 const here = fileURLToPath(new URL('.', import.meta.url));
 
-// Keep only the nearest application frame. Shared helpers belong to all their
-// possible importers, never just the first test that evaluated a cached module.
+// Collect project frames only. The parent verifies the caller against this
+// invocation's test report before assigning a read to any file.
 function caller(cwd: string) {
   const limit = Error.stackTraceLimit;
   let stack: string[];
@@ -20,6 +20,7 @@ function caller(cwd: string) {
   } finally {
     Error.stackTraceLimit = limit;
   }
+  const frames = new Set<string>();
   for (const frame of stack) {
     const match = frame.match(
       /(?:\(|at (?:async )?)((?:file:\/\/|[A-Za-z]:[\\/]|\/).+?):\d+:\d+\)?$/,
@@ -40,22 +41,18 @@ function caller(cwd: string) {
       ) ||
       path === join(here, 'playwright.js')
     )
-      return undefined;
+      return frames.size ? [...frames] : undefined;
     if (path.startsWith(here) || /[/\\]src[/\\]instrumentation[/\\](preload|reads)\.ts$/.test(path))
       continue;
     const file = relative(cwd, path).replaceAll('\\', '/');
-    if (!file.startsWith('../') && !file.split('/').includes('node_modules')) return file;
+    if (!file.startsWith('../') && !file.split('/').includes('node_modules')) frames.add(file);
   }
-  return '';
+  return [...frames];
 }
 
 if (directory && root && ignored) {
   const id = randomUUID();
   const reads = new Set<string>();
-  // A program started by a test can also be imported by a different test.
-  // Its static importers do not identify the spawning test.
-  const entry = process.argv[1]?.replaceAll('\\', '/');
-  const shared = !entry || !entry.includes('/node_modules/');
   const ledger = join(directory, 'workers');
   const output = join(directory, id + '.jsonl');
   const failed = join(directory, id + '.failed');
@@ -67,9 +64,9 @@ if (directory && root && ignored) {
     watchReads(
       resolve(root),
       (kind, file) => {
-        const owner = shared ? '' : caller(root);
+        const owner = caller(root);
         if (owner === undefined) return;
-        const line = JSON.stringify([kind, file, owner]);
+        const line = JSON.stringify([kind, file, ...owner]);
         if (reads.has(line)) return;
         try {
           appendFileSync(output, line + '\n', { flag: 'a' });

@@ -132,7 +132,7 @@ for (const [type, command] of Object.entries(commands)) {
 }
 
 // A direct reader must never hide a failing process or a lost journal.
-for (const mode of ['child', 'loss']) {
+for (const mode of ['child', 'worker', 'loss']) {
   const cwd = mkdtempSync(join(parent, 'read-loss-'));
   const write = (f, data) => writeFileSync(join(cwd, f), data);
   write('package.json', '{"private":true}');
@@ -144,10 +144,23 @@ for (const mode of ['child', 'loss']) {
  if(require.main===module)process.stdout.write(String(module.exports));`,
   );
   write('direct.test.js', `test('direct',()=>expect(require('./helper.cjs')).toBeGreaterThan(0))`);
+  if (mode === 'worker') {
+    write('helper.cjs', "exports.read=()=>Number(require('node:fs').readFileSync('a.json'));");
+    write(
+      'direct.test.js',
+      "test('direct',()=>expect(require('./helper.cjs').read()).toBeGreaterThan(0))",
+    );
+  }
   const op =
-    mode === 'child'
-      ? `const data=require('node:child_process').execFileSync(process.execPath,['helper'+'.cjs']);`
-      : `
+    mode === 'worker'
+      ? `
+ const {Worker}=require('jest-worker');
+ const worker=new Worker(require('node:path').resolve('helper'+'.cjs'),{numWorkers:1,exposedMethods:['read']});
+ let data;
+ try{data=await worker.read()}finally{await worker.end()}`
+      : mode === 'child'
+        ? `const data=require('node:child_process').execFileSync(process.execPath,['helper'+'.cjs']);`
+        : `
  const data=fs.readFileSync('a'+'.json');
  const dir=process.env.TESTFOLD_READ_EVENTS;
  for(const name of fs.readdirSync(dir)){
@@ -158,7 +171,7 @@ for (const mode of ['child', 'loss']) {
  `;
   write(
     'dynamic.test.js',
-    `const fs=require('node:fs'); test('dynamic',()=>{${op}expect(Number(data)).toBe(1)})`,
+    `const fs=require('node:fs'); test('dynamic',async()=>{${op}expect(Number(data)).toBe(1)})`,
   );
   const runner = new TestRunner(
     {
@@ -179,7 +192,7 @@ for (const mode of ['child', 'loss']) {
   const cold = await runner.run(undefined, { portable });
   assert.equal(cold.exitCode, 0);
   const file = join(cold.runDir, 'portable.json');
-  if (mode === 'child') write('out/baseline.json', readFileSync(file));
+  if (mode !== 'loss') write('out/baseline.json', readFileSync(file));
   else {
     assert.equal(readFileSync(join(cwd, 'out/fault'), 'utf8'), 'yes');
     assert.throws(() => readFileSync(file), { code: 'ENOENT' });

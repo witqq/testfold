@@ -170,7 +170,7 @@ export class Session {
         policy.adapter ||
         Object.values(s.environments ?? {}).some((env) => env.urlExtractor);
       const fingerprint = hash([
-        'config-v4-verified-reads',
+        'config-v5-read-callers',
         callbacks && !portable ? this.instance : undefined,
         extra,
         s,
@@ -378,7 +378,6 @@ export class Session {
       const retry = !!tests && !prepared;
       const observed = observeCommand(command, dir, this.cwd, this.root);
       const result = await invoke(observed, [...args, ...(retry ? j.single! : safeArgs)]);
-      incorporateReads(observed.env.TESTFOLD_READ_EVENTS, state);
       attemptsFiles.push(result.resultFile);
       results.push(result);
       batch++;
@@ -391,6 +390,7 @@ export class Session {
           return false;
         }
       }
+      incorporateReads(observed.env.TESTFOLD_READ_EVENTS, state, checks);
       const ran = checks.filter((t) => t.status !== 'skipped');
       executed +=
         ran.length || result.testResults?.filter((t) => t.status !== 'skipped').length || 0;
