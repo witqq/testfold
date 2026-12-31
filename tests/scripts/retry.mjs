@@ -109,6 +109,14 @@ run(2);
 assert.equal(calls(), 'ab');
 rmSync(path('b.test.js'));
 fresh();
+write('a.test.js', flaky.replace("'flaky'", "'Test suite failed to run'"));
+run(0);
+assert.equal(calls(), 'aab');
+fresh();
+write('a.test.js', flaky + "afterAll(()=>{throw Error('shutdown')});");
+run(2);
+assert.equal(calls(), 'ab');
+fresh();
 write(
   'a.test.js',
   mark + "test('bad',()=>{call('a');throw Error('bad')});test('ok',()=>call('b'));",
@@ -279,6 +287,14 @@ fresh();
 run(1);
 run(0, '--failed');
 assert.equal(calls(), 'aab');
+configure({ retrySafe: true });
+write(
+  'serial.spec.cjs',
+  `const {test}=require('@playwright/test'); test.describe.configure({retries:1}); test('slow',async({},info)=>{if(!info.retry){test.setTimeout(100);await new Promise(resolve=>setTimeout(resolve,2000))}})`,
+);
+const timed = run(0, '--grep', 'slow');
+assert.equal(timed.selection.flaky.length, 1);
+assert.deepEqual(Object.values(timed.selection.attempts), [['timedOut', 'passed']]);
 console.log(
   'Retries, groups, native attempts, changed inputs, interruption and external admission passed',
 );

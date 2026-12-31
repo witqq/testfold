@@ -101,6 +101,14 @@ function combine(results: SuiteResult[], selection: SuiteResult['selection']): S
   };
 }
 
+function flaky(test: Check, attempts = test.attempts) {
+  return (
+    test.status === 'passed' &&
+    attempts.length > 1 &&
+    attempts.some((a) => a === 'failed' || a === 'timedOut')
+  );
+}
+
 export class Session {
   private jobs = new Map<string, Job>();
   private history?: History;
@@ -300,11 +308,7 @@ export class Session {
         executed: checks.filter((t) => t.status !== 'skipped').length,
         attempts: Object.fromEntries(checks.map((t) => [t.id, t.attempts])),
         attemptsFiles: [result.resultFile],
-        flaky: checks
-          .filter(
-            (t) => t.status === 'passed' && t.attempts.length > 1 && t.attempts.includes('failed'),
-          )
-          .map((t) => t.id),
+        flaky: checks.filter((t) => flaky(t)).map((t) => t.id),
       };
       return result;
     }
@@ -499,14 +503,7 @@ export class Session {
       attempts,
       attemptsFiles,
       executed,
-      flaky: ran
-        .filter(
-          (t) =>
-            t.status === 'passed' &&
-            (attempts[t.id]?.length ?? 0) > 1 &&
-            attempts[t.id]!.some((a) => a === 'failed' || a === 'timedOut'),
-        )
-        .map((t) => t.id),
+      flaky: ran.filter((t) => flaky(t, attempts[t.id])).map((t) => t.id),
     };
     if (!ok || initial === results.length) {
       const combined = combine(results, selection);

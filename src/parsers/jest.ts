@@ -92,10 +92,12 @@ export class JestParser implements Parser {
       totalDuration += fileDuration;
 
       // A hook or collection failure can coexist with completed assertions.
-      const failedAssertion = fileResult.assertionResults.some((t) => t.status === 'failed');
-      const lifecycleFailure = /Test suite failed to run|Test suite failed to run after/i.test(
-        fileResult.message ?? '',
-      );
+      const failedAssertion = fileResult.assertionResults.filter(
+        (t) => t.status === 'failed',
+      ).length;
+      const headings: string[] = stripAnsi(fileResult.message ?? '').match(/^ {2}● .*$/gmu) ?? [];
+      const lifecycleFailure =
+        headings.length > failedAssertion && headings.includes('  ● Test suite failed to run');
 
       if (
         (fileResult.status === 'failed' && !failedAssertion) ||
