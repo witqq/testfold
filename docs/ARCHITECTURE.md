@@ -2,7 +2,7 @@
 
 ## Overview
 
-testfold is a unified test runner that orchestrates multiple test frameworks (Jest, Playwright) with parallel execution and detailed failure reporting.
+testfold is a unified test runner that orchestrates multiple test frameworks (Jest, Vitest, Playwright) with parallel execution and detailed failure reporting.
 
 ## Layer Structure
 
@@ -112,7 +112,7 @@ interface Config {
 
 interface Suite {
   name: string;
-  type: 'jest' | 'playwright' | 'custom';
+  type: 'jest' | 'vitest' | 'playwright' | 'custom';
   command: string;
   resultFile: string;
   logFile?: string;
@@ -155,6 +155,16 @@ interface Reporter {
 ```
 
 ## Extension Points
+
+### Engine adapters
+
+Use `resolveEngine(suite)` from `testfold` to get the adapter for a recognized framework command. A custom suite can provide `incremental.adapter` alongside its parser. The parser determines the process outcome. The adapter maps the report to selectable tests.
+
+- `read(result, cwd)` returns one `Check` per test. Supply a stable unique ID within the suite, project-relative file, title hierarchy, duration in milliseconds, final status and ordered attempt statuses. Keep secrets out of names and IDs. Mark `known` false if native retries cannot be counted.
+- `select(tests, all, dir)` receives a nonempty subset of the same inventory objects for one file. Return argument strings for exactly those tests, or `undefined` when the framework cannot distinguish them. Write selection files only under the supplied directory. Jest and Vitest match different title separators. Playwright uses a project-qualified test list.
+- `singleAttempt(suite)` may supply flags for one invocation without native retries. Return `undefined` when this cannot be guaranteed. The built-in adapters require the project to certify `nativeRetriesDisabled`. Check test-level overrides before doing so.
+
+See [the real engine checks](../tests/scripts/engines.mjs) for a round trip from report to selected command.
 
 ### Custom Parsers
 

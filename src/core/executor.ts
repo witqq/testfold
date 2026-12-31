@@ -89,7 +89,7 @@ export function buildFilterArgs(
   const args: string[] = [];
 
   if (options.grep) {
-    if (suiteType === 'jest') {
+    if (suiteType === 'jest' || suiteType === 'vitest') {
       args.push(`--testNamePattern=${options.grep}`);
     } else if (suiteType === 'playwright') {
       args.push(`--grep=${options.grep}`);
@@ -120,7 +120,7 @@ export function buildFilterArgs(
  * Build workers flag for the framework
  */
 export function buildWorkersArg(suiteType: Suite['type'], workers: number): string | null {
-  if (suiteType === 'jest') {
+  if (suiteType === 'jest' || suiteType === 'vitest') {
     return `--maxWorkers=${workers}`;
   } else if (suiteType === 'playwright') {
     return `--workers=${workers}`;

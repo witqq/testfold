@@ -475,6 +475,7 @@ export class Orchestrator {
 
   private getParser(suite: Suite) {
     switch (suite.type) {
+      case 'vitest':
       case 'jest':
         return new JestParser();
       case 'playwright':

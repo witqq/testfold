@@ -4,7 +4,7 @@
 [![npm](https://img.shields.io/npm/v/testfold)](https://www.npmjs.com/package/testfold)
 [![license](https://img.shields.io/npm/l/testfold)](LICENSE)
 
-Test runner designed for AI agent workflows. Runs Jest/Playwright suites and generates structured reports optimized for LLM consumption.
+Test runner designed for AI agent workflows. Runs Jest, Vitest and Playwright suites and generates structured reports optimized for LLM consumption.
 
 ## Why
 
@@ -20,7 +20,7 @@ When AI agents (Claude Code, Cursor, etc.) run tests, they face issues:
 - Runs all test suites with single `npm test` command
 - Generates `summary.json` - structured pass/fail data agents can parse instantly
 - Creates per-test markdown failure reports - clean error + stack trace, no ANSI codes
-- Supports Jest, Playwright, and custom parser modules
+- Supports Jest, [Vitest](docs/DEVELOPMENT.md#vitest), Playwright, and custom parser modules
 - Graceful error recovery - partial results extracted from failed runs
 
 ## Output
@@ -89,7 +89,7 @@ testfold -r console,json,timing-text  # Multiple reporters (comma-separated)
 testfold -r console -r json           # Multiple reporters (repeated flag)
 testfold -r ./my-reporter.ts          # Custom reporter from file
 testfold -g "auth"                    # Filter tests by name pattern
-testfold --grep "login" unit          # grep maps to --testNamePattern (Jest) or --grep (Playwright)
+testfold --grep "login" unit          # grep maps to --testNamePattern (Jest and Vitest) or --grep (Playwright)
 testfold --grep-invert "slow"         # Exclude tests matching pattern
 testfold -f auth.test.ts              # Run specific test file
 testfold -f auth.test.ts -f api.test.ts # Run multiple test files
@@ -145,7 +145,7 @@ Run with: `testfold -e staging`
 
 ### Custom Parsers
 
-For test frameworks beyond Jest/Playwright:
+For other test frameworks, supply a custom parser. For exact selection also supply an [engine adapter](docs/ARCHITECTURE.md#engine-adapters).
 
 ```typescript
 // test-runner.config.ts

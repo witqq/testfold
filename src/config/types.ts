@@ -24,7 +24,8 @@ export interface Suite {
   name: string;
 
   /** Parser type: jest, playwright, or custom */
-  type: 'jest' | 'playwright' | 'custom';
+  type: 'jest' | 'vitest' | 'playwright' | 'custom';
+  incremental?: false | import('../incremental/engine.js').Policy;
 
   /** Command to run the tests */
   command: string;
@@ -113,6 +114,15 @@ export interface TestResult {
 }
 
 export interface SuiteResult {
+  selection?: {
+    reason: string;
+    executed: number;
+    reused: number;
+    skipped: number;
+    flaky: string[];
+    attempts: Record<string, string[]>;
+    selected?: string[];
+  };
   name: string;
   passed: number;
   failed: number;

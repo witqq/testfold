@@ -22,7 +22,34 @@ const filename = z
 
 export const SuiteSchema = z.object({
   name: filename,
-  type: z.enum(['jest', 'playwright', 'custom']),
+  type: z.enum(['jest', 'vitest', 'playwright', 'custom']),
+  incremental: z
+    .union([
+      z.literal(false),
+      z
+        .object({
+          nativeRetriesDisabled: z.boolean().optional(),
+          retries: z.number().int().min(0).max(5).optional(),
+          retrySafe: z.boolean().optional(),
+          external: z.boolean().optional(),
+          coverage: z.boolean().optional(),
+          groupByFile: z.boolean().optional(),
+          rules: z.array(z.object({ input: z.string(), tests: z.string() })).optional(),
+          adapter: z
+            .custom<import('../incremental/engine.js').Engine>(
+              (x) =>
+                !!x &&
+                typeof x === 'object' &&
+                'read' in x &&
+                typeof x.read === 'function' &&
+                'select' in x &&
+                typeof x.select === 'function',
+            )
+            .optional(),
+        })
+        .strict(),
+    ])
+    .optional(),
   command: z.string().min(1),
   resultFile: filename,
   logFile: filename.optional(),
