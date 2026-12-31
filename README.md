@@ -304,6 +304,8 @@ Returning `void` or `undefined` is treated as success (backward compatible).
 
 Vitest matches literal path substrings without regard to case, relative to each project's discovery directory (`dir` or `root`). For example, `--file ADMIN.TEST.TS` can match `admin.test.ts`, while `--file admin.test.ts$` searches for a literal dollar sign. Set `type: 'vitest'` for wrapped commands. A Vitest file error such as a failed `afterAll` blocks retries even if an assertion also failed.
 
+For Vitest 5, enable `test.includeTaskLocation` in the Vitest config to select a declaration by line. Pass a full relative or absolute filename, for example `testfold components --file tests/lines.test.ts:2 --file tests/lines.test.ts:4`. The API accepts the same strings in `file`. Vitest selects the lines. Testfold checks the reported filename without the final numeric suffix. In a custom guard compare filenames to `result.testFiles` and leave line selection to Vitest. Ranges such as `:2-4` are unsupported.
+
 `--file` (`-f`) values are passed to Jest and Playwright as positional test-path filters, which the frameworks treat as regular expressions searched in each test file's path; Playwright also accepts a `:line` suffix. The frameworks combine several filters as a union, so testfold checks each requested filter after the run:
 
 - A filter must select at least one test file that one of the selected suites ran. A filter that matches a file in any selected suite is satisfied; it does not have to match every suite.

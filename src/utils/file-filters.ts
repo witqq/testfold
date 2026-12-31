@@ -87,10 +87,13 @@ export function findUnmatchedFileFilters(
 
 // Vitest 5 filterTestFiles uses literal, case-insensitive substrings.
 export function matchesVitestFile(filter: string, testFile: string, cwd: string, dir: string) {
+  // Vitest parses the last numeric location before matching filenames.
+  // The original argument still goes to Vitest for test selection.
+  const filename = filter.replace(/:\d+$/, '');
   const absolute = resolve(cwd, testFile);
-  if (isAbsolute(filter) && absolute.startsWith(filter)) return true;
+  if (isAbsolute(filename) && absolute.startsWith(filename)) return true;
   const file = toPosix(relative(dir, absolute)).toLocaleLowerCase();
-  const value = process.platform === 'win32' ? toPosix(filter) : filter;
+  const value = process.platform === 'win32' ? toPosix(filename) : filename;
   const path = relative(dir, resolve(cwd, value));
   const normalized = toPosix(value.endsWith('/') ? join(path, '/') : path);
   return file.includes(value.toLocaleLowerCase()) || file.includes(normalized.toLocaleLowerCase());

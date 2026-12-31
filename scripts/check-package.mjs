@@ -414,7 +414,7 @@ async function checkIncrementalConsumer(consumer, shim) {
     assertEqual(ids.length, expected.length, 'actual identities');
     return ids;
   }
-  async function filtered(flags, code) {
+  async function filtered(flags, code, expected = 'a') {
     await write('out/calls', '');
     const result = await execFileAsync(shim, flags, { cwd: consumer, timeout: 60000 }).catch(
       (error) => error,
@@ -422,7 +422,7 @@ async function checkIncrementalConsumer(consumer, shim) {
     assertEqual(result.code ?? 0, code, 'Vitest filter exit ' + result.stderr);
     assertEqual(
       await readFile(path.join(consumer, 'out/calls'), 'utf8'),
-      'a',
+      expected,
       'Vitest literal match',
     );
     if (code === 2) assert(result.stderr.includes('TESTFOLD_RUN:'), 'filtered run started');
@@ -437,6 +437,45 @@ async function checkIncrementalConsumer(consumer, shim) {
   assert(cold.includes(changed), 'changed test belongs to full inventory');
   assertEqual(await run('ab', '--full'), cold, 'installed full reference');
   const original = await readFile(path.join(consumer, 'vitest.config.ts'), 'utf8');
+  await write(
+    'vitest.config.ts',
+    original.replace("dir:'tests'", "dir:'tests',includeTaskLocation:true"),
+  );
+  const file = 'tests/lines.test.ts';
+  await write(
+    file,
+    [
+      "import {test} from 'vitest'; import {appendFileSync} from 'node:fs';",
+      "test('chosen',()=>appendFileSync('out/calls','x'));",
+      "test('neighbor',()=>{appendFileSync('out/calls','y'); throw Error('assertion')});",
+      "test('also chosen',()=>appendFileSync('out/calls','z'));",
+    ].join('\n'),
+  );
+  await filtered(['--file', file + ':2'], 0, 'x');
+  await filtered(['--file', path.resolve(consumer, file) + ':2'], 0, 'x');
+  await filtered(['--file', file + ':2', '--file', file + ':4'], 0, 'xz');
+  await filtered(['--file', file + ':3'], 1, 'y');
+  await filtered(['--file', file + ':2', '--file', 'missing.test.ts'], 2, 'x');
+  await filtered(['--file', file + ':2-3'], 2, '');
+  await write('out/calls', '');
+  await execFileAsync(
+    process.execPath,
+    [
+      '--input-type=module',
+      '-e',
+      `
+    import { TestRunner } from 'testfold';
+    import assert from 'node:assert/strict';
+    const runner=await TestRunner.fromConfigFile();
+    const result=await runner.run(undefined,{file:'tests/lines.test.ts:2'});
+    assert.equal(result.exitCode,0);
+    assert.equal(result.totals.passed,1);
+  `,
+    ],
+    { cwd: consumer, timeout: 60000 },
+  );
+  assertEqual(await readFile(path.join(consumer, 'out/calls'), 'utf8'), 'x', 'API line selection');
+
   await write(
     'vitest.config.ts',
     original.replace('defineConfig({test:', "defineConfig({root:'tests',test:"),
