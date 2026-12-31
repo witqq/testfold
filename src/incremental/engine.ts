@@ -68,6 +68,7 @@ function singleAttempt(suite: Suite, flags: string[]) {
   if (
     !suite.incremental ||
     !suite.incremental.nativeRetriesDisabled ||
+    !framework(suite.command) ||
     /--retr(?:ies|y)\b/.test(suite.command)
   )
     return;
@@ -231,16 +232,70 @@ function browser(independent: boolean): Engine {
   };
 }
 
+// This is a deliberately small language, not a shell parser. A wrapper or
+// positional filter can silently union its own tests with appended selectors.
 function framework(command: string) {
-  if (/[;&|\n\r`]|\$\(/.test(command)) return;
-  const cmd = command
-    .trim()
-    .replace(/^(?:npx |(?:corepack )?pnpm exec |\.\/node_modules\/\.bin\/)/, '');
-  const direct = /^(jest|vitest|playwright)(?:\s|$)/.exec(cmd)?.[1];
-  if (direct) return direct;
-  return /^node (?:--experimental-vm-modules )?(?:[./]+)?node_modules\/(jest|vitest|@playwright\/test)\/(?:bin\/jest\.js|vitest\.mjs|cli\.js)(?:\s|$)/
-    .exec(cmd)?.[1]
-    ?.replace('@playwright/test', 'playwright');
+  const tokens = command.trim().split(/[ \t]+/);
+  if (/[\n\r]/.test(command)) return;
+  let name = tokens.shift();
+  if (name === 'node') {
+    if (tokens[0] === '--experimental-vm-modules') tokens.shift();
+    const bin = tokens.shift()?.replace(/^(?:\.\.?\/)*node_modules\//, '');
+    name =
+      bin === 'jest/bin/jest.js'
+        ? 'jest'
+        : bin === 'vitest/vitest.mjs'
+          ? 'vitest'
+          : bin === '@playwright/test/cli.js'
+            ? 'playwright'
+            : undefined;
+  } else {
+    if (name === 'corepack' && tokens[0] === 'pnpm') name = tokens.shift();
+    if ((name === 'pnpm' && tokens.shift() === 'exec') || name === 'npx') name = tokens.shift();
+    name = name?.replace(/^\.\/node_modules\/\.bin\//, '');
+  }
+  if (name !== 'jest' && name !== 'vitest' && name !== 'playwright') return;
+  if ((name === 'vitest' && tokens[0] === 'run') || (name === 'playwright' && tokens[0] === 'test'))
+    tokens.shift();
+  while (tokens.length) {
+    const token = tokens.shift()!;
+    if (name === 'jest' && ['--runInBand', '--json', '--verbose', '--silent'].includes(token))
+      continue;
+    if (name !== 'jest' && token === '--reporter=json') continue;
+    if (
+      (name === 'playwright' && /^--retries=\d+$/.test(token)) ||
+      (name === 'vitest' && /^--retry=\d+$/.test(token))
+    )
+      continue;
+    if (name === 'playwright' && token === '>"$TESTFOLD_RESULT_FILE"' && !tokens.length) continue;
+    if (
+      name === 'playwright' &&
+      token === '>' &&
+      tokens.length === 1 &&
+      tokens.shift() === '"$TESTFOLD_RESULT_FILE"'
+    )
+      continue;
+    if (name === 'playwright' && /^--output="\$TESTFOLD_ARTIFACTS_DIR\/[\w.-]+"$/.test(token))
+      continue;
+    const [key, ...values] = token.split('=');
+    if (
+      ![
+        '--config',
+        ...(name === 'jest' ? ['--testPathPatterns'] : []),
+        ...(name !== 'playwright' ? ['--outputFile'] : []),
+      ].includes(key!)
+    )
+      return;
+    const value = values.length ? values.join('=') : tokens.shift();
+    if (
+      !value ||
+      !(key === '--outputFile'
+        ? value === '"$TESTFOLD_RESULT_FILE"'
+        : /^[\w./][\w./-]*$/.test(value))
+    )
+      return;
+  }
+  return name;
 }
 
 export function engine(s: Suite): Engine | undefined {

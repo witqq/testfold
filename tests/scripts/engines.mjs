@@ -5,6 +5,13 @@ import { resolve, join } from 'node:path';
 import { resolveEngine as engine, defineConfig } from 'testfold';
 const root = resolve('agent_temp_files_local/engine-checks');
 mkdirSync(root, { recursive: true });
+assert(
+  engine({
+    type: 'jest',
+    command:
+      'node --experimental-vm-modules node_modules/jest/bin/jest.js --config jest.config.js --testPathPatterns tests/unit --json --outputFile "$TESTFOLD_RESULT_FILE"',
+  }),
+);
 const commands = {
   jest: ['jest/bin/jest.js', '--config', '{"transform":{}}', '--runInBand', '--json'],
   vitest: [
@@ -27,6 +34,15 @@ for (const [type, [bin, ...flags]] of Object.entries(commands)) {
   writeFileSync(join(cwd, 'package.json'), '{"private":true,"type":"module"}');
   const resultFile = join(cwd, 'result.json');
   const pw = type === 'playwright';
+  const forbidden =
+    type === 'jest'
+      ? 'jest a.test.js b.test.js'
+      : pw
+        ? 'playwright test --repeat-each=2'
+        : 'vitest run --repeats=1';
+  const unsafe = { type, command: forbidden, incremental: { nativeRetriesDisabled: true } };
+  assert.equal(engine(unsafe), undefined);
+  assert.equal(adapter.singleAttempt(unsafe), undefined);
   const header = pw
     ? "import {test,expect} from '@playwright/test';"
     : type === 'vitest'
@@ -170,6 +186,10 @@ for (const [type, [bin, ...flags]] of Object.entries(commands)) {
 }
 
 for (const command of [
+  'jest one.test.js two.test.js',
+  'jest --config foo one.test.js',
+  'jest --runTestsByPath one.test.js',
+  'jest $TEST_ARGS',
   'node wrapper.mjs',
   'echo jest',
   'node wrapper.mjs jest',
