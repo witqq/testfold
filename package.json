@@ -14,6 +14,14 @@
       "import": "./dist/index.js",
       "types": "./dist/index.d.ts"
     },
+    "./playwright": {
+      "types": "./dist/instrumentation/playwright.d.ts",
+      "default": "./dist/instrumentation/playwright.js"
+    },
+    "./server": {
+      "types": "./dist/instrumentation/server.d.ts",
+      "import": "./dist/instrumentation/server.js"
+    },
     "./vitest": {
       "types": "./dist/incremental/vitest.d.ts",
       "import": "./dist/incremental/vitest.js"
@@ -38,6 +46,7 @@
     "verify": "npm run build && npm run lint && npm test && npm run test:integration && npm run check:workflows && node scripts/check-package.mjs",
     "prepack": "npm run build",
     "test:incremental": "npm run build && node tests/scripts/incremental.mjs",
+    "test:docker": "npm run build && node tests/scripts/docker-e2e.mjs",
     "test:engines": "npm run build && node tests/scripts/engines.mjs",
     "test:retry": "npm run build && node tests/scripts/retry.mjs"
   },

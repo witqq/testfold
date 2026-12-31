@@ -1,5 +1,6 @@
-import { readFileSync, readdirSync, existsSync } from 'node:fs';
-import { resolve, join } from 'node:path';
+import { readFileSync, readdirSync, realpathSync } from 'node:fs';
+import { digest } from './events.js';
+import { relative, resolve, join } from 'node:path';
 import type { Check } from '../incremental/engine.js';
 import { z } from 'zod';
 
@@ -7,14 +8,22 @@ const token = z.string().uuid();
 const record = z.object({
   kind: z.enum(['open', 'close', 'client', 'request', 'hit', 'incomplete']),
   id: token,
-  files: z.array(z.string()).default([]),
-  requests: z.array(token).default([]),
+  files: z.array(z.string()),
+  manifest: z.array(z.string()),
+  requests: z.array(token),
 });
 export function collect(dir: string, cwd: string, checks: Check[]) {
   try {
-    const data = readdirSync(dir).map((f) =>
-      record.parse(JSON.parse(readFileSync(join(dir, f), 'utf8'))),
-    );
+    const data = readdirSync(dir).map((f) => {
+      const content = readFileSync(join(dir, f), 'utf8');
+      return { ...record.parse(JSON.parse(content)), hash: digest(content) };
+    });
+    const actual = data
+      .filter((d) => d.kind === 'hit' || d.kind === 'request')
+      .map((d) => d.hash)
+      .sort();
+    const declared = data.flatMap((d) => (d.kind === 'close' ? d.manifest : [])).sort();
+    if (JSON.stringify(actual) !== JSON.stringify(declared)) return;
     const entries = (kind: string) => data.filter((d) => d.kind === kind);
     const exact = (kind: string, ids: string[]) => {
       const actual = entries(kind).map((d) => d.id);
@@ -38,6 +47,12 @@ export function collect(dir: string, cwd: string, checks: Check[]) {
       return;
     const requests = entries('client').flatMap((d) => d.requests);
     if (
+      entries('client').some(
+        (d) =>
+          !d.requests.length ||
+          !d.files.length ||
+          !d.requests.some((id) => entries('hit').some((hit) => hit.id === id)),
+      ) ||
       !requests.length ||
       !exact('request', requests) ||
       entries('hit').some((d) => !requests.includes(d.id))
@@ -53,7 +68,9 @@ export function collect(dir: string, cwd: string, checks: Check[]) {
       if (
         !files.length ||
         files.some(
-          (f) => !resolve(cwd, f).startsWith(resolve(cwd) + '/') || !existsSync(resolve(cwd, f)),
+          (f) =>
+            !resolve(cwd, f).startsWith(resolve(cwd) + '/') ||
+            relative(realpathSync(cwd), realpathSync(resolve(cwd, f))).replaceAll('\\', '/') !== f,
         )
       )
         return;

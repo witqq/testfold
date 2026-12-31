@@ -268,3 +268,53 @@ npm run test:unit -- --verbose
 ```bash
 npx jest --watch
 ```
+
+## Browser and Node coverage
+
+Run the reference project with Node 24, Docker, the `node:24-alpine` image and host Chromium installed for the repository's Playwright version.
+
+```sh
+mkdir -p agent_temp_files_local
+cp -n tests/fixtures/browser.env.example agent_temp_files_local/browser.env
+npm run test:docker
+```
+
+Choose a free loopback port in that local file for each checkout. The example uses 3017. [The harness](../tests/scripts/docker-e2e.mjs) creates private build and event directories, starts Node with SQLite inside a disposable container, and runs [two parallel tests](../tests/fixtures/browser/parallel.spec.mjs). A second container must fail to bind the same address. The test checks IDs against a forced run, native retry, missing events and maps, context loss, late callbacks, interruption and redirects. A warm cache skips the hooks. Single-test runs still pay the cost of starting Chromium and Docker.
+
+### Browser setup
+
+Set `incremental: { coverage: true }` and `NODE_ENV=test` on the suite. In Playwright use Chromium, `use: { serviceWorkers: 'block' }`, a private output directory and the JSON reporter writing to `process.env.TESTFOLD_RESULT_FILE`. See [the configuration](../tests/fixtures/browser/playwright.config.mjs). All tests must use the fixture.
+
+```ts
+import { coverageFixture, coverageTest } from 'testfold/playwright';
+import { test as existing } from './fixtures.js';
+
+const options = {
+  trustedOrigins: [process.env.APP_ORIGIN!],
+  maps: { '/app.js': 'build/app.js.map' },
+};
+export const test = coverageTest(options);
+export const extended = existing.extend<{ testfoldCoverage: void }>(coverageFixture(options));
+```
+
+Use exact owned HTTP(S) origins with no trailing slash. Requests receive a random correlation ID. The fixture fetches a single hop and fulfills the browser route. A redirect invalidates coverage. Never inject the header globally. Use a dedicated browser context and avoid competing routes, additional pages, workers, frames, direct API clients or unobserved background traffic. Disable caching for unsupported flows.
+
+Generate external v3 source maps with embedded `sourcesContent` in the same test build as the adjacent JavaScript. Map each URL pathname to its local `.js.map`. Use filesystem paths relative to the map for original sources inside the project. The fixture compares script and source contents and includes every source of an executed chunk. Bundle splitting improves selectivity. Keep the build and maps private. Coverage events contain relative file paths and opaque IDs. Raw test reports and logs can contain sensitive data.
+
+### Node setup
+
+In the suite preparation hook give a **separate test build process** `NODE_ENV=test` and the suite's `TESTFOLD_COVERAGE_DIR`. Transform each application module with `instrument(code, projectRelativePath)` from `testfold/server` and write the returned ESM into that build. Keep generated code, maps, the event directory and instrumentation imports out of production. Mount the build read-only and mount that same event directory writable at the server's `TESTFOLD_COVERAGE_DIR`. Restrict the test server to the isolated test network.
+
+```ts
+import { serverCoverage } from 'testfold/server';
+import { createServer } from 'node:http';
+
+const coverage = serverCoverage();
+const server = createServer((req, res) => {
+  coverage.request(req, res, () => handle(req, res));
+});
+```
+
+Wrap all application requests before dispatch. The transform records entries into functions with the current request context. AsyncLocalStorage carries the ID. It cannot partition global V8 counters. Cover module initialization, shared values, indirect reads and uninstrumented code with broad explicit rules. Call `coverage.incomplete()` for any lost work or incomplete instrumentation. Disable reuse if the integration cannot guarantee these boundaries.
+
+In `afterSuite`, stop accepting requests, await server shutdown, then `await coverage.close(drainJobs)` in the server process. The drain callback must wait for all registered work. Wait for every process to exit before returning from the hook. See [the server example](../tests/fixtures/browser/server.mjs). Incomplete attempts, missing request pairs, missing hits, a missing close manifest or background hits after response completion force broad selection on changes. A failed hook remains an infrastructure failure.

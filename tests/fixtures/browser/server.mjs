@@ -1,0 +1,60 @@
+import { AsyncResource } from 'node:async_hooks';
+import { setImmediate, setTimeout } from 'node:timers';
+import { createServer } from 'node:http';
+import { DatabaseSync } from 'node:sqlite';
+import { serverCoverage } from './server.js';
+import { answer as a } from './a.mjs';
+import { answer as b } from './b.mjs';
+import { readFileSync } from 'node:fs';
+const db = new DatabaseSync('/tmp/test.sqlite');
+db.exec("create table items(id text primary key); insert into items values ('a'), ('b')");
+const coverage = serverCoverage();
+const jobs = [];
+const detached = new AsyncResource('outside');
+let pending = 0,
+  overlap = false;
+const server = createServer((req, res) => {
+  if (req.url === '/overlap') return res.end(String(overlap));
+  if (req.url === '/ready') return res.end('ready');
+  if (req.url === '/foreign') return res.end(req.headers['x-testfold-id'] ? 'leaked' : 'safe');
+  coverage.request(req, res, () => {
+    const key = req.url.at(1);
+    if (req.url === '/redirect') {
+      res.writeHead(302, { location: process.env.FOREIGN_URL });
+      return res.end();
+    }
+    if (req.url.endsWith('.js')) {
+      res.setHeader('content-type', 'application/javascript');
+      return res.end(readFileSync('./' + key + '.js'));
+    }
+    if (req.url.endsWith('/api')) {
+      const item = db.prepare('select id from items where id=?').get(key);
+      if (process.env.FAULT === 'lost') detached.runInAsyncScope(() => b(item.id));
+      if (process.env.FAULT === 'late')
+        jobs.push(
+          new Promise((done) =>
+            res.once('finish', () =>
+              setImmediate(() => {
+                b(item.id);
+                done();
+              }),
+            ),
+          ),
+        );
+      if (++pending > 1) overlap = true;
+      return setTimeout(() => {
+        pending--;
+        res.end((key === 'a' ? a : b)(item.id));
+      }, 300);
+    }
+    res.setHeader('content-type', 'text/html');
+    res.end('<script type="module" src="/' + key + '.js"></script>');
+  });
+});
+server.listen(3017, '0.0.0.0');
+process.once('SIGTERM', () =>
+  server.close(async () => {
+    await coverage.close(() => Promise.all(jobs));
+    db.close();
+  }),
+);

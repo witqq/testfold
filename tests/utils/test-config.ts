@@ -14,3 +14,13 @@ export function getTestTimeout(): number {
 export function getFixturesDir(): string {
   return process.env.TEST_FIXTURES_DIR || './tests/fixtures';
 }
+
+export function getBrowserEndpoints(port: string | undefined) {
+  if (!port || !/^[1-9]\d{3,4}$/.test(port) || Number(port) > 65535)
+    throw Error('Set TESTFOLD_BROWSER_PORT to an available local port');
+  return {
+    origin: `http://127.0.0.1:${port}`,
+    foreign: `http://localhost:${port}/foreign`,
+    binding: `127.0.0.1:${port}:3017`,
+  };
+}
