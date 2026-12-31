@@ -155,7 +155,27 @@ for (const [type, command] of Object.entries(commands)) {
 }
 
 // A direct reader must never hide a failing process or a lost journal.
-for (const mode of ['child', 'worker', 'loss']) {
+const scenarios = {
+  bootstrap: 'const data=process.readData();',
+  early: 'const data=process.value;',
+  disabled: `const data=require('node:child_process').execFileSync(process.execPath,['--no-experimental-require-module','helper.cjs']);`,
+  worker: `
+ const {Worker}=require('jest-worker');
+ const worker=new Worker(require('node:path').resolve('helper'+'.cjs'),{numWorkers:1,exposedMethods:['read']});
+ let data;
+ try{data=await worker.read()}finally{await worker.end()}`,
+  child: `const data=require('node:child_process').execFileSync(process.execPath,['helper'+'.cjs']);`,
+  loss: `
+ const data=fs.readFileSync('a'+'.json');
+ const dir=process.env.TESTFOLD_READ_EVENTS;
+ for(const name of fs.readdirSync(dir)){
+ if(name.endsWith('.jsonl')&&fs.readFileSync(dir+'/'+name,'utf8').includes('a.json","dynamic.test.js')){
+ fs.truncateSync(dir+'/'+name,0);
+ fs.writeFileSync('out/fault','yes');
+ }}
+ `,
+};
+for (const [mode, op] of Object.entries(scenarios)) {
   const cwd = mkdtempSync(join(parent, 'read-loss-'));
   const write = (f, data) => writeFileSync(join(cwd, f), data);
   write('package.json', '{"private":true}');
@@ -174,24 +194,14 @@ for (const mode of ['child', 'worker', 'loss']) {
       "test('direct',()=>expect(require('./helper.cjs').read()).toBeGreaterThan(0))",
     );
   }
-  const op =
-    mode === 'worker'
-      ? `
- const {Worker}=require('jest-worker');
- const worker=new Worker(require('node:path').resolve('helper'+'.cjs'),{numWorkers:1,exposedMethods:['read']});
- let data;
- try{data=await worker.read()}finally{await worker.end()}`
-      : mode === 'child'
-        ? `const data=require('node:child_process').execFileSync(process.execPath,['helper'+'.cjs']);`
-        : `
- const data=fs.readFileSync('a'+'.json');
- const dir=process.env.TESTFOLD_READ_EVENTS;
- for(const name of fs.readdirSync(dir)){
- if(name.endsWith('.jsonl')&&fs.readFileSync(dir+'/'+name,'utf8').includes('a.json","dynamic.test.js')){
- fs.truncateSync(dir+'/'+name,0);
- fs.writeFileSync('out/fault','yes');
- }}
- `;
+  const preload = ['bootstrap', 'early'].includes(mode);
+  if (preload)
+    write(
+      'bootstrap.cjs',
+      `const {readFileSync}=require('node:fs');
+  process.readData=()=>Number(readFileSync('a'+'.json','utf8'));
+  ${mode === 'early' ? 'process.value=process.readData();' : ''}`,
+    );
   write(
     'dynamic.test.js',
     `const fs=require('node:fs'); test('dynamic',async()=>{${op}expect(Number(data)).toBe(1)})`,
@@ -204,6 +214,7 @@ for (const mode of ['child', 'worker', 'loss']) {
         {
           type: 'jest',
           name: 'checks',
+          env: preload ? { NODE_OPTIONS: '--require=./bootstrap.cjs' } : {},
           resultFile: 'test.json',
           command: 'node ../../node_modules/' + commands.jest,
         },
@@ -215,9 +226,9 @@ for (const mode of ['child', 'worker', 'loss']) {
   const cold = await runner.run(undefined, { portable });
   assert.equal(cold.exitCode, 0);
   const file = join(cold.runDir, 'portable.json');
-  if (mode !== 'loss') write('out/baseline.json', readFileSync(file));
+  if (!['loss', 'disabled'].includes(mode)) write('out/baseline.json', readFileSync(file));
   else {
-    assert.equal(readFileSync(join(cwd, 'out/fault'), 'utf8'), 'yes');
+    if (mode === 'loss') assert.equal(readFileSync(join(cwd, 'out/fault'), 'utf8'), 'yes');
     assert.throws(() => readFileSync(file), { code: 'ENOENT' });
   }
   write('a.json', '2');

@@ -6,6 +6,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { writeFile, mkdir } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import type { Suite } from '../config/types.js';
 import { processExists } from '../utils/files.js';
@@ -192,8 +193,8 @@ export async function executeCommand(
     };
     delete childEnv.NO_COLOR;
     if (options.env?.TESTFOLD_READ_EVENTS) {
-      const preload = new URL('../instrumentation/preload.js', import.meta.url).href;
-      childEnv.NODE_OPTIONS = ['--import=' + preload, childEnv.NODE_OPTIONS]
+      const preload = fileURLToPath(new URL('../instrumentation/bootstrap.cjs', import.meta.url));
+      childEnv.NODE_OPTIONS = ['--require=' + JSON.stringify(preload), childEnv.NODE_OPTIONS]
         .filter(Boolean)
         .join(' ');
     }
