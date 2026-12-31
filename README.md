@@ -146,6 +146,8 @@ See the [workflow](https://github.com/witqq/testfold/blob/master/.github/workflo
 
 Use `incremental: { coverage: true }` on the Playwright suite, `NODE_ENV=test`, Chromium and `use: { serviceWorkers: 'block' }`. Mount the suite's `TESTFOLD_COVERAGE_DIR` writable in the isolated Node test container. Use this same private directory for all attempts in the suite. Set the variable to the mounted path inside the container.
 
+Coverage files are private (mode `0600`). On Linux with a standard Docker daemon, run the test server with `--user "$(id -u):$(id -g)"` so the host runner can read the files. With user namespace mapping, use the container identity that maps to the runner. Check ownership on the mount if collection fails with `EACCES`.
+
 ```ts
 import { coverageFixture, coverageTest } from 'testfold/playwright';
 import { test as existing } from './fixtures.js';

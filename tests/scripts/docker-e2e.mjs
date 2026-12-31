@@ -133,6 +133,8 @@ try {
               'run',
               '--rm',
               '-d',
+              // The host reads private (0600) event files from the bind mount.
+              ...(process.getuid ? ['--user', `${process.getuid()}:${process.getgid()}`] : []),
               '-p',
               port,
               '-v',
