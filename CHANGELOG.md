@@ -2,6 +2,13 @@
 
 Notable changes to Testfold are documented here. The project follows Semantic Versioning.
 
+## 0.8.0 — 2026-12-31
+
+- Select affected Vitest files using the running project's resolved imports, including aliases generated from TypeScript paths. Changes to shared setup and uncertain dependencies can still require a full run.
+- Track shared Node file reads during CLI configuration loading, hooks and URL extraction. A fresh full run rebuilds incompatible history. Use explicit rules for external build inputs and filesystem references captured before observation.
+- Inspect the reason, input and snapshot cost with `--plan` and `--explain`. Typed suite hooks can inspect planned files and discovery targets.
+- Keep Vitest lifecycle reporting on versions without native attempt lists. Testfold skips additional retries when the attempt history is unknown.
+
 ## 0.7.0 — 2026-12-31
 
 - [Share test history between CI runners](README.md#share-history-between-ci-runners) through the Node API. Configure trusted producers, a project and environment profile, and the inputs that can change test results.
