@@ -24,7 +24,7 @@ npm run verify
 git status --short
 ```
 
-`npm run verify` checks TypeScript, lint, the Testfold self-test, repository integration tests, GitHub workflow contracts, and a clean installed npm candidate. Generated evidence is written below `test-results/` and is not committed.
+`npm run verify` checks TypeScript, lint, the forced full Testfold self-test, real engine selection and retries, repository integration tests, GitHub workflow contracts, and a clean installed npm candidate. Generated evidence is written below `test-results/` and is not committed.
 
 Describe the observable problem and result in the pull request. Include the exact command and failure when a check cannot run. Do not commit credentials, local environment files, test output, generated package candidates, or dependency caches.
 

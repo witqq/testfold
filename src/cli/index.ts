@@ -129,7 +129,7 @@ function printDryRun(
 
 function printHelp(): void {
   console.log(`
-testfold - Unified test runner for Jest and Playwright
+testfold - Unified test runner for Jest, Vitest and Playwright
 
 Usage:
   testfold [suites...] [options] [-- pass-through-args]
@@ -160,6 +160,15 @@ Options:
   --help, -h              Show this help
   --version, -v           Show version
 
+Connecting a project:
+  See "Migrate a project" in the installed testfold README.
+  Use direct framework commands. Write JSON to TESTFOLD_RESULT_FILE.
+  For Vitest load testfold/vitest before its JSON reporter.
+  For browser and server tracing see testfold/playwright and testfold/server.
+  Use --plan to inspect a cold index, filters or incomplete coverage.
+  Run --full to compare. Use --rebuild-index after repairing missing inputs.
+  Never repeat an uncertain external action before reconciling it.
+
 Run artifacts:
   TESTFOLD_RUN on stderr identifies this run. Commands write their report
   to TESTFOLD_RESULT_FILE and extra files under TESTFOLD_ARTIFACTS_DIR.
@@ -175,7 +184,7 @@ Pass-through Arguments:
   Arguments after -- are passed directly to test frameworks.
 
 Examples:
-  testfold                              Run all suites
+  testfold                              Check affected tests in all suites
   testfold unit integration             Run specific suites
   testfold --env staging                Run with staging environment
   testfold -c custom.config.ts          Use custom config

@@ -76,6 +76,49 @@ export default {
 } satisfies Config;
 ```
 
+## Migrate a project
+
+Start at the project root with Node.js 22.18 or newer. Install the candidate as a development dependency with the frameworks your project uses. The examples target Jest 30, Vitest 5 and Playwright 1.66. Keep the config in [Setup](#setup) in the root, adapt paths and run the local binary with `npx testfold --plan`. The plan loads project configuration, so keep imports free of side effects.
+
+### Connect the engines
+
+- **Jest** uses `type: 'jest'` and the JSON command in Setup. Keep test titles unique within each file and include parameters in names.
+- **Vitest** projects that used the Jest parser should change their suite to `{ name: 'components', type: 'vitest', command: 'vitest run', resultFile: 'components.json' }`. In `vitest.config.ts`, import `Attempts` as the default export of `testfold/vitest`. Set `test.reporters` to `[new Attempts(), ['json', { outputFile: process.env.TESTFOLD_RESULT_FILE }]]`. Keep assertion metadata enabled to preserve native attempts. Use the local binary on the npm script PATH.
+- **Playwright** needs a private output directory per command. Playwright clears this directory. Never point it at a shared artifact root. For multiple projects set `incremental: { independentProjects: true }` only after checking project dependencies and setup. Repeated tests and ambiguous identities prevent exact selection. See [Trace browser and server code](#trace-browser-and-server-code) for E2E.
+- **Other engines** need a custom parser for outcomes. Supply `incremental.adapter` implementing the exported `Engine` for indexing. Return stable unique IDs, project-relative files, titles and attempts from `read`. Return exact arguments or `undefined` from `select`. Use the supplied writer for selection files so planning stays read-only. Implement `discover` for inventory changes and certify `singleAttempt` only if you can enforce it. See [Engine adapters](https://github.com/witqq/testfold/blob/master/docs/ARCHITECTURE.md#engine-adapters).
+
+Replace shell pipelines, environment prefixes and script wrappers with direct commands when possible. Use suite `env` for variables. Keep JSON and attachments under the generated paths in [Output](#output). If a wrapper changes the selection, set `TESTFOLD_SELECTION` before invoking Testfold. Opaque commands and explicit filters bypass reuse. Check wrappers that already consume `--base`. Testfold uses it for a Git revision. Forward engine flags after `--`.
+
+### Move setup and guards
+
+Start disposable services in `beforeSuite` and drain them in `afterSuite`. An entirely cached run skips execution hooks. Move mandatory checks outside the runner. A guard that expects every file on each run must use the current `result.testFiles` and `result.selection` for partial runs. Preserve a failed result if the engine returned different IDs. Compare full inventory only on a forced, unfiltered run. See [Guard Hooks](#guard-hooks).
+
+Testfold scans working files including uncommitted additions and deletions. Keep generated files under `artifactsDir`. Put source, lockfiles and build inputs inside the project root. Use rules such as `incremental: { rules: [{ input: 'schema/**', tests: 'tests/api/**' }] }` to add dependencies missing from imports. The scan excludes Git internals, installed package trees except selected install metadata, and artifact directories. Rebuild after local dependency patches. If external services, time, ignored inputs or runtime discovery can change outcomes without a tracked change, use `incremental: false` or run unfiltered with `--full`. Review [Retries and interrupted runs](#retries-and-interrupted-runs) before enabling retries or running external actions.
+
+### Trace browser and server code
+
+Use `incremental: { coverage: true }` on the Playwright suite, `NODE_ENV=test`, Chromium and `use: { serviceWorkers: 'block' }`. Mount the suite's `TESTFOLD_COVERAGE_DIR` writable in the isolated Node test container. Use this same private directory for all attempts in the suite. Set the variable to the mounted path inside the container.
+
+```ts
+import { coverageFixture, coverageTest } from 'testfold/playwright';
+import { test as existing } from './fixtures.js';
+
+const options = {
+  trustedOrigins: [process.env.APP_ORIGIN!],
+  maps: { '/app.js': 'build/app.js.map' },
+};
+export const test = coverageTest(options);
+export const extended = existing.extend<{ testfoldCoverage: void }>(coverageFixture(options));
+```
+
+Allow only exact trusted HTTP(S) origins. Use adjacent local JS and v3 maps with embedded sourcesContent matching project files. All sources in an executed chunk count. In a separate test build with both test variables set, transform server modules with `instrument(code, relativeFile)` from `testfold/server`. Create one `serverCoverage()` per server process, wrap application requests with `coverage.request(req, res, handle)`, stop accepting requests, then await `coverage.close(drainJobs)` and process exit before the hook returns. Mark missing context or uncertain work with `coverage.incomplete()`. Cover shared initialization and non-function reads with rules. Keep instrumentation, maps and private reports out of production. For unsupported traffic, extra pages, workers or unbounded jobs disable reuse. See [the complete Docker example](https://github.com/witqq/testfold/blob/master/docs/TESTING.md#browser-and-node-coverage).
+
+### Diagnose selection
+
+Run `npx testfold --plan` before starting services. Compare the first unfiltered run with a second unchanged run, then edit an indirect dependency. Use `--explain` to see the reasons and provisional IDs before execution. Compare actual IDs in `selection.attempts` with `--full` on the same revision. A cold index, new files, unresolved imports, shared setup, changed environment and incomplete coverage can all expand the selection. For missing coverage check the attempt attachments, event mount and shutdown manifest. Use `--rebuild-index` after fixing the cause.
+
+Keep a stable working directory, suite list, environment and artifact root. SQLite history lives in `artifactsDir/.incremental`. A missing confirming run after artifact rotation makes the next run cold. Measure launch time including scanning, SQLite, browser startup and services. A smaller selection can still cost as much as a full run. Retain periodic unfiltered checks in CI.
+
 ## Usage
 
 Run `npx testfold` locally or use `testfold` in an npm script. Add `"test": "testfold"` to your package scripts to use `npm test`.
@@ -338,7 +381,7 @@ npm ci --no-audit --no-fund
 npm run verify
 ```
 
-`npm run verify` checks types, lint, unit and integration behavior, GitHub workflow contracts, and the exact npm candidate in an isolated consumer. Publishing is performed from an accepted GitHub Release asset through npm trusted publishing; it does not require an `NPM_TOKEN` repository secret.
+`npm run verify` checks types, lint, the forced full unit suite, integration behavior, real framework selection and retries, GitHub workflow contracts, and the exact npm candidate in an isolated consumer. Publishing is performed from an accepted GitHub Release asset through npm trusted publishing; it does not require an `NPM_TOKEN` repository secret.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for development expectations and [docs/RELEASE.md](docs/RELEASE.md) for the release procedure.
 

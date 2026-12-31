@@ -175,6 +175,16 @@ const evidence = await checkPackage(evidenceRoot, async (candidateRoot) => {
   );
   const helpResult = await execFileAsync(shim, ['--help'], { cwd: consumer });
   assert(helpResult.stdout.includes('Usage:'), 'installed CLI provides help');
+  for (const flag of [
+    '--full',
+    '--plan',
+    '--base',
+    '--failed',
+    '--affected',
+    '--explain',
+    '--rebuild-index',
+  ])
+    assert(helpResult.stdout.includes(flag), 'Missing CLI option ' + flag);
   const importResult = await execFileAsync(
     process.execPath,
     [
@@ -188,11 +198,37 @@ const evidence = await checkPackage(evidenceRoot, async (candidateRoot) => {
     importResult.stdout.trim() === '{"runner":"function","configured":"unit"}',
     'installed ESM API executes from candidate bytes',
   );
+  // The checkout provides the consumer's optional framework peers.
+  await execFileAsync(
+    process.execPath,
+    [
+      '--input-type=module',
+      '-e',
+      `
+    import { coverageFixture, coverageTest } from 'testfold/playwright';
+    import { instrument, serverCoverage } from 'testfold/server';
+    import Attempts from 'testfold/vitest';
+    import assert from 'node:assert/strict';
+    for(const fn of [coverageFixture,coverageTest,instrument,serverCoverage,Attempts]) assert.equal(typeof fn,'function');
+    assert.throws(()=>instrument('', 'x.ts'),/NODE_ENV/);
+  `,
+    ],
+    { cwd: consumer, env: { ...process.env, NODE_ENV: 'production' } },
+  );
   await writeFile(
     path.join(consumer, 'contract.ts'),
     [
       "import { TestRunner, defineConfig, type Config, type Reporter } from 'testfold';",
       "const config: Config = defineConfig({ artifactsDir: './results', suites: [{ name: 'unit', type: 'jest', command: 'echo', resultFile: 'unit.json' }] });",
+      "import { coverageFixture, coverageTest } from 'testfold/playwright';",
+      "import { instrument } from 'testfold/server';",
+      "import Attempts from 'testfold/vitest';",
+      "import { test } from '@playwright/test';",
+      'const options={trustedOrigins:[],maps:{}};',
+      "const extended=test.extend<{key:string}>({key:'b'}).extend<{testfoldCoverage:void}>(coverageFixture(options));",
+      "extended('custom',async ({key,page})=>{await page.goto(key)});",
+      "coverageTest(options)('normal',async ({page})=>{await page.close()});",
+      'void new Attempts(); void instrument;',
       'declare const reporter: Reporter;',
       'const runner = new TestRunner(config);',
       'void reporter;',

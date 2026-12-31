@@ -293,7 +293,8 @@ write(
 for (const name of ['a', 'b']) write(name + '.check.js', "import './" + name + "-leaf.cjs'");
 let refuse = false,
   wrong = false,
-  guarded = false;
+  guarded = false,
+  rejected = false;
 const custom = {
   name: 'custom',
   type: 'custom',
@@ -324,7 +325,13 @@ const c = new TestRunner(
       async afterSuite(s, r) {
         if (r.selection?.selected) {
           guarded = true;
-          if (!r.success) return;
+          if (!r.success) {
+            rejected = true;
+            return;
+          }
+          assert.equal(r.selection.executed, 1);
+          assert.equal(r.selection.reused, 1);
+          assert.equal(r.selection.skipped, 0);
           assert.equal(r.testFiles.length, 1);
           assert(!r.testFiles.some((f) => f.endsWith('b.check.js')));
         }
@@ -340,6 +347,7 @@ assert(guarded);
 appendFileSync(path('a-leaf.cjs'), '\n// lost');
 wrong = true;
 assert.equal((await c.run()).exitCode, 2);
+assert(rejected);
 wrong = false;
 assert.equal((await c.run()).totals.passed, 2);
 refuse = true;

@@ -22,6 +22,9 @@ npm run test:unit
 # Integration tests only
 npm run test:integration
 
+# Real adapters, incremental selection, interruption and retries after build
+npm run test:selection
+
 # Complete local release gate
 npm run verify
 ```
@@ -30,7 +33,7 @@ npm run verify
 
 `npm test` runs `tests/scripts/run-all-tests.js`. The script loads `test-runner.config.ts` through the built `TestRunner.fromConfigFile()`, runs the Unit suite and exits with 0 on success or 1 on failure. Use the result's `exitCode` for the more specific Testfold status.
 
-`npm run test:integration` runs the separate repository integration suite with Node's ESM VM support. `npm run verify` combines type checking, lint, both test routes, workflow validation, and the isolated npm candidate check.
+`npm run test:integration` runs the separate repository integration suite with Node's ESM VM support. `npm run verify` combines type checking, lint, the forced full self-test, integration tests, real engine selection and retries, workflow validation, and the isolated npm candidate check.
 
 ### Configuration
 

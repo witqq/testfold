@@ -18,7 +18,7 @@ npm run verify
 git status --short
 ```
 
-`npm run verify` is the complete local gate. It checks TypeScript, lint, the Testfold self-test, GitHub workflow contracts, the exact npm inventory, sensitive bytes, metadata, the CLI executable, a clean ESM consumer, and public TypeScript declarations.
+`npm run verify` is the complete local gate. It checks TypeScript, lint, the forced full Testfold self-test, integration tests, real framework selection and retries, GitHub workflow contracts, the exact npm inventory, sensitive bytes, metadata, the CLI executable, a clean ESM consumer, and public TypeScript declarations.
 
 The package check writes the current accepted record to `test-results/package/candidate-evidence.json`. Read its exact candidate identity:
 
