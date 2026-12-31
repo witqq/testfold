@@ -1,0 +1,274 @@
+import { TestRunner } from 'testfold';
+import { execFileSync, spawnSync } from 'node:child_process';
+import {
+  readFileSync,
+  writeFileSync,
+  mkdtempSync,
+  mkdirSync,
+  rmSync,
+  statSync,
+  appendFileSync,
+  existsSync,
+} from 'node:fs';
+import { join, resolve } from 'node:path';
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+const parent = resolve('agent_temp_files_local');
+mkdirSync(parent, { recursive: true });
+const cwd = mkdtempSync(join(parent, 'map-'));
+const path = (p) => join(cwd, p);
+const write = (p, s) => writeFileSync(path(p), s);
+const git = (...args) => execFileSync('git', args, { cwd, stdio: 'pipe' });
+git('init', '-b', 'main');
+write('.gitignore', 'results/\n');
+write('package.json', '{"private":true,"type":"module"}');
+const suite = {
+  type: 'jest',
+  name: 'unit',
+  command:
+    'node ../../node_modules/jest/bin/jest.js --runInBand --json --outputFile "$TESTFOLD_RESULT_FILE"',
+  resultFile: 'tests.json',
+  incremental: { retrySafe: true, rules: [{ input: 'rule.txt', tests: 'b.test.cjs' }] },
+};
+const config = { artifactsDir: 'results', reporters: ['json'], suites: [suite] };
+write('test-runner.config.mjs', 'export default ' + JSON.stringify(config));
+write('jest.config.cjs', "module.exports={transform:{},testMatch:['**/*.test.cjs']}");
+for (const key of ['a', 'b']) {
+  write(
+    key + '.test.cjs',
+    "const value=require('./" +
+      key +
+      "-middle.cjs');test('same',()=>{require('node:fs').appendFileSync('results/calls','" +
+      key +
+      "');expect(value).toBe(1)});",
+  );
+  write(key + '-middle.cjs', "module.exports=require('./" + key + "-leaf.cjs')");
+  write(key + '-leaf.cjs', 'module.exports=1;');
+}
+write('rule.txt', 'first');
+git('add', '.');
+const commit = () =>
+  git(
+    '-c',
+    'user.name=Testfold',
+    '-c',
+    'user.email=test@example.invalid',
+    'commit',
+    '-am',
+    'fixture',
+  );
+commit();
+let setups = 0,
+  post = 0;
+const runner = new TestRunner(
+  {
+    ...config,
+    hooks: {
+      async beforeAll() {
+        setups++;
+      },
+      async beforeSuite() {
+        setups++;
+      },
+      async afterSuite(s, r) {
+        post++;
+        assert.equal(r.testFiles.length, r.passed);
+        if (r.selection?.selected) assert.equal(r.selection.selected.length, r.passed);
+      },
+    },
+  },
+  cwd,
+);
+const dbPath = path('results/.incremental/v1.sqlite');
+async function check(expected, options = {}) {
+  const start = Date.now(),
+    prior = setups,
+    done = post;
+  if (existsSync(path('results'))) write('results/calls', '');
+  const r = await runner.run(undefined, options);
+  const u = r.suites[0];
+  console.log(expected || 'cache', Date.now() - start, u.selection?.reason);
+  assert.equal(r.exitCode, 0, JSON.stringify(u.failures));
+  assert.equal(readFileSync(path('results/calls'), 'utf8').split('').sort().join(''), expected);
+  assert.equal(u.passed, expected.length);
+  if (u.selection) assert.equal(u.selection.reused, 2 - expected.length);
+  assert.equal(setups - prior, expected ? 2 : 0);
+  assert.equal(post - done, expected ? 1 : 0);
+  return r;
+}
+const cli = (...args) =>
+  spawnSync(process.execPath, [resolve('dist/cli/index.js'), ...args], { cwd, encoding: 'utf8' });
+assert.equal(cli('--plan').status, 0);
+assert(!existsSync(path('results')));
+const cold = await check('ab', { keep: true });
+await check('');
+const db = new DatabaseSync(dbPath);
+const count = () => db.prepare('select count(*) as n from runs').get().n;
+const row = db.prepare('select * from runs order by seq desc limit 1').get();
+const marker = join(cold.runDir, 'run.json');
+const original = readFileSync(marker);
+writeFileSync(marker, JSON.stringify({ runId: cold.runId, status: 'running', pid: process.pid }));
+await check('ab');
+writeFileSync(marker, original);
+assert.equal(row.phase, 'prepared');
+db.prepare("update runs set state='{}' where seq=(select max(seq) from runs)").run();
+await check('ab');
+db.prepare(
+  "update runs set state=json_set(state,'$.version',99) where seq=(select max(seq) from runs)",
+).run();
+await check('ab');
+const before = count();
+await runner.run(undefined, { plan: true });
+assert.equal(count(), before);
+appendFileSync(path('a-leaf.cjs'), '\n// dirty');
+await check('a');
+git('switch', '-c', 'work');
+commit();
+await check('');
+await check('a', { base: 'main' });
+git('switch', 'main');
+await check('a');
+appendFileSync(path('b-leaf.cjs'), '\n// b');
+await check('b');
+write('rule.txt', 'second');
+await check('b');
+for (const name of ['package-lock.json', 'build.js', 'extra.test.cjs.disabled', '.env', 'new.ts']) {
+  write(name, '// add');
+  await check('ab');
+  rmSync(path(name));
+  await check('ab');
+}
+appendFileSync(path('a.test.cjs'), '\n// test');
+await check('ab');
+appendFileSync(path('jest.config.cjs'), '\n// config');
+await check('ab');
+write('third.test.cjs', "test('new',()=>require('node:fs').appendFileSync('results/calls','c'));");
+const discovered = await runner.run();
+assert.equal(discovered.totals.passed, 3);
+rmSync(path('third.test.cjs'));
+await check('ab');
+appendFileSync(path('b-middle.cjs'), '\nif(false)require(process.env.DYNAMIC);');
+await check('ab');
+appendFileSync(path('a-leaf.cjs'), '\n// ambiguous');
+await check('ab');
+write('b-middle.cjs', "module.exports=require('./b-leaf.cjs')");
+await check('ab');
+process.env.TESTFOLD_EXAMPLE = 'private-sentinel';
+await check('ab');
+assert(!readFileSync(dbPath).includes('private-sentinel'));
+delete process.env.TESTFOLD_EXAMPLE;
+await check('ab');
+await check('ab', { full: true });
+await check('ab', { rebuildIndex: true });
+assert(existsSync(marker));
+console.log('index bytes', statSync(dbPath).size);
+db.close();
+for (const args of [
+  ['--full'],
+  ['--affected', '--explain'],
+  ['--file', 'a.test.cjs'],
+  ['--grep', 'same'],
+  ['--', '--verbose'],
+  ['--rebuild-index'],
+]) {
+  const r = cli(...args);
+  assert.equal(r.status, 0, r.stderr);
+}
+assert.equal(cli('--file', 'missing', '--file', 'b.test.cjs').status, 2);
+
+// Exercise a custom engine including hooks and a parser. A lying wrapper loses the assigned ID.
+write(
+  'custom.mjs',
+  `import {writeFileSync} from 'node:fs';const ids=process.argv.slice(2);
+writeFileSync(process.env.TESTFOLD_RESULT_FILE,JSON.stringify(ids.length?ids:['a','b']))`,
+);
+write(
+  'parser.mjs',
+  `import {readFileSync} from 'node:fs';export default {async parse(file){
+ const ids=JSON.parse(readFileSync(file));return {passed:ids.length,skipped:0,failed:0,success:true,failures:[],duration:1,testResults:ids.map(id=>({name:id,file:id+'.check.js',status:'passed',duration:1}))}}}`,
+);
+for (const name of ['a', 'b']) write(name + '.check.js', "import './" + name + "-leaf.cjs'");
+let wrong = false,
+  guarded = false;
+const custom = {
+  name: 'custom',
+  type: 'custom',
+  command: 'node custom.mjs',
+  resultFile: 'output.json',
+  parser: './parser.mjs',
+  incremental: {
+    adapter: {
+      read: (r) =>
+        r.testResults.map((t) => ({
+          ...t,
+          id: t.name,
+          titles: [t.name],
+          known: true,
+          attempts: ['passed'],
+        })),
+      select: (ts) => (wrong ? ['b'] : ts.map((t) => t.id)),
+    },
+  },
+};
+const c = new TestRunner(
+  {
+    ...config,
+    suites: [custom],
+    hooks: {
+      async afterSuite(s, r) {
+        if (r.selection?.selected) {
+          guarded = true;
+          if (!r.success) return;
+          assert.equal(r.testFiles.length, 1);
+          assert(!r.testFiles.some((f) => f.endsWith('b.check.js')));
+        }
+      },
+    },
+  },
+  cwd,
+);
+assert.equal((await c.run()).totals.passed, 2);
+appendFileSync(path('a-leaf.cjs'), '\n// custom');
+assert.equal((await c.run()).totals.passed, 1);
+assert(guarded);
+appendFileSync(path('a-leaf.cjs'), '\n// lost');
+wrong = true;
+assert.equal((await c.run()).exitCode, 2);
+wrong = false;
+assert.equal((await c.run()).totals.passed, 2);
+// A competing generation must never combine partial reports, even in reverse completion order.
+for (const order of [
+  [0, 1],
+  [1, 0],
+]) {
+  const waits = [Promise.withResolvers(), Promise.withResolvers()];
+  const entered = [Promise.withResolvers(), Promise.withResolvers()];
+  const launch = (i) =>
+    new TestRunner(
+      {
+        ...config,
+        suites: [custom],
+        hooks: {
+          async beforeSuite() {
+            entered[i].resolve();
+            await waits[i].promise;
+          },
+        },
+      },
+      cwd,
+    ).run(undefined, { full: true, keep: true });
+  const runs = [launch(0)];
+  await entered[0].promise;
+  runs.push(launch(1));
+  await entered[1].promise;
+  for (const i of order) {
+    waits[i].resolve();
+    assert.equal((await runs[i]).totals.passed, 2);
+  }
+  const data = new DatabaseSync(dbPath);
+  const latest = data.prepare('select run,state from runs order by seq desc limit 1').get();
+  assert.equal(latest.run, (await runs[1]).runId);
+  assert(latest.state);
+  data.close();
+}
+rmSync(cwd, { recursive: true });

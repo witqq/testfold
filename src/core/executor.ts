@@ -21,6 +21,7 @@ export interface ExecuteOptions {
   logFile: string;
   /** Pass-through arguments appended to command */
   passThrough?: string[];
+  exactArgs?: string[];
   /** Base directory for resolving path prefixes (defaults to cwd) */
   testsDir?: string;
   /** Grep pattern to filter tests by name */
@@ -171,6 +172,7 @@ export async function executeCommand(
       ...filterArgs,
       ...(workersArg ? [workersArg] : []),
       ...resolvedPassThrough,
+      ...(options.exactArgs ?? []),
     ];
     const actualCommand = appendShellArgs(suite.command.trim(), appendedArgs);
     if (!actualCommand) {

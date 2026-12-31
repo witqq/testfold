@@ -79,7 +79,7 @@ export async function startRun(root: string, suites: Suite[], options: RunOption
   return { runDir, runId, record };
 }
 
-async function writersStopped(dir: string): Promise<boolean> {
+export async function writersStopped(dir: string): Promise<boolean> {
   // A killed runner can leave a detached framework group writing its bundle.
   for (const file of await readdir(dir)) {
     if (!file.startsWith('child-')) continue;

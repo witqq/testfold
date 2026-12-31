@@ -23,7 +23,9 @@ import { readEnvFileContent } from '../config/env-loader.js';
 import { createProgressCallback } from '../utils/progress.js';
 import { findUnmatchedFileFilters, normalizeFileFilters } from '../utils/file-filters.js';
 
+import type { Session } from '../incremental/session.js';
 export interface OrchestratorOptions {
+  session?: Session;
   run?: RunContext;
   config: ValidatedConfig;
   reporters: Reporter[];
@@ -42,6 +44,7 @@ export interface OrchestratorOptions {
 }
 
 export class Orchestrator {
+  private session?: Session;
   private readonly completed: SuiteResult[] = [];
   private readonly context?: RunContext;
   private config: ValidatedConfig;
@@ -55,6 +58,7 @@ export class Orchestrator {
   private file?: string | string[];
 
   constructor(options: OrchestratorOptions) {
+    this.session = options.session;
     this.context = options.run;
     this.config = options.config;
     this.reporters = options.reporters;
@@ -91,7 +95,8 @@ export class Orchestrator {
     }
 
     // Run hooks
-    if (this.config.hooks?.beforeAll) {
+    const active = suitesToRun.some((s) => !this.session || this.session.active(s));
+    if (active && this.config.hooks?.beforeAll) {
       await this.config.hooks.beforeAll(this.context);
     }
 
@@ -120,7 +125,7 @@ export class Orchestrator {
     const aggregated = { ...this.aggregate(results), ...this.context };
 
     // Run hooks
-    if (this.config.hooks?.afterAll) {
+    if (active && this.config.hooks?.afterAll) {
       await this.config.hooks.afterAll(aggregated);
     }
 
@@ -203,6 +208,23 @@ export class Orchestrator {
   }
 
   private async runSuite(suite: Suite, notify: boolean): Promise<SuiteResult> {
+    if (this.session && !this.session.active(suite)) {
+      const result: SuiteResult = {
+        name: suite.name,
+        passed: 0,
+        failed: 0,
+        skipped: 0,
+        duration: 0,
+        success: true,
+        failures: [],
+        resultFile: '',
+        logFile: '',
+        selection: this.session.report(suite),
+      };
+      this.completed.push(result);
+      if (notify) for (const reporter of this.reporters) reporter.onSuiteComplete(suite, result);
+      return result;
+    }
     // Run before hook and check guard result
     if (this.config.hooks?.beforeSuite) {
       const guardResult = await this.config.hooks.beforeSuite(suite);
@@ -235,6 +257,40 @@ export class Orchestrator {
       }
     }
 
+    const execute = (target: Suite, args: string[]) => this.runCommand(target, args);
+    const result = this.session ? await this.session.run(suite, execute) : await execute(suite, []);
+    this.completed.push(result);
+    // Run after hook and check guard result
+    if (this.config.hooks?.afterSuite) {
+      const guardResult = await this.config.hooks.afterSuite(suite, result);
+      if (
+        guardResult &&
+        typeof guardResult === 'object' &&
+        'ok' in guardResult &&
+        !guardResult.ok
+      ) {
+        const errorMsg = (guardResult as GuardResult).error ?? 'afterSuite guard failed';
+        result.success = false;
+        result.failed += 1;
+        result.failures.push({ testName: 'afterSuite Guard', filePath: '', error: errorMsg });
+        this.session?.invalidate(suite);
+        if (!result.errorCategory || result.errorCategory === 'none') {
+          result.errorCategory = 'infra_error';
+        }
+      }
+    }
+
+    // Notify reporters (after guard check so reporters see final state)
+    if (notify) {
+      for (const reporter of this.reporters) {
+        reporter.onSuiteComplete(suite, result);
+      }
+    }
+
+    return result;
+  }
+
+  private async runCommand(suite: Suite, args: string[]): Promise<SuiteResult> {
     // Determine environment
     const envConfig =
       this.environment && suite.environments ? suite.environments[this.environment] : undefined;
@@ -268,6 +324,8 @@ export class Orchestrator {
     const logFile =
       suite.logFile ?? join(this.config.artifactsDir, suite.resultFile.replace('.json', '.log'));
     if (this.context) {
+      if (suite.env?.TESTFOLD_COVERAGE_DIR)
+        env.TESTFOLD_COVERAGE_DIR = suite.env.TESTFOLD_COVERAGE_DIR;
       env.TESTFOLD_RUN_ID = this.context.runId;
       env.TESTFOLD_RESULT_FILE = resultFile;
       env.TESTFOLD_ARTIFACTS_DIR = dirname(resultFile);
@@ -282,6 +340,7 @@ export class Orchestrator {
       timeout: suite.timeout,
       logFile,
       passThrough: this.passThrough,
+      exactArgs: args,
       testsDir: this.config.testsDir,
       grep: this.grep,
       grepInvert: this.grepInvert,
@@ -429,33 +488,6 @@ export class Orchestrator {
           : this.getTestFiles(parseResult),
       errorCategory,
     };
-
-    this.completed.push(result);
-    // Run after hook and check guard result
-    if (this.config.hooks?.afterSuite) {
-      const guardResult = await this.config.hooks.afterSuite(suite, result);
-      if (
-        guardResult &&
-        typeof guardResult === 'object' &&
-        'ok' in guardResult &&
-        !guardResult.ok
-      ) {
-        const errorMsg = (guardResult as GuardResult).error ?? 'afterSuite guard failed';
-        result.success = false;
-        result.failed += 1;
-        result.failures.push({ testName: 'afterSuite Guard', filePath: '', error: errorMsg });
-        if (!result.errorCategory || result.errorCategory === 'none') {
-          result.errorCategory = 'infra_error';
-        }
-      }
-    }
-
-    // Notify reporters (after guard check so reporters see final state)
-    if (notify) {
-      for (const reporter of this.reporters) {
-        reporter.onSuiteComplete(suite, result);
-      }
-    }
 
     return result;
   }

@@ -81,7 +81,12 @@ export default {
 Run `npx testfold` locally or use `testfold` in an npm script. Add `"test": "testfold"` to your package scripts to use `npm test`.
 
 ```bash
-testfold                              # Run all suites
+testfold                              # Check all suites incrementally
+testfold --plan                       # Inspect the selection without running hooks
+testfold --affected --explain         # Show the reasons and run the selection
+testfold --base main                  # Also include changes against main
+testfold --full                       # Run all tests in the requested scope
+testfold --rebuild-index              # Build a fresh index from a full run
 testfold unit e2e                     # Run specific suites
 testfold -e staging                   # Use staging environment
 testfold -r json                      # Override reporters
@@ -97,6 +102,12 @@ testfold -- --testNamePattern="auth"  # Pass args to test framework
 testfold -- user                      # Path prefix resolution: "user" -> tests/unit/user.test.ts
 testfold --dry-run                    # Preview commands without executing
 ```
+
+### Incremental runs
+
+The first unfiltered run of an indexed suite executes all its tests. Later runs check working files, imports, configuration and environment before starting services. Explicit file, name and pass-through filters run as requested outside the index. Use `--full` for an independent comparison. See [selection and storage](docs/ARCHITECTURE.md#selection-and-storage) for trust boundaries and exclusions.
+
+The console and JSON `suites[].selection` separate executed tests from reused results and prior skips. Counts in `totals` come from the current invocation. A fully reused suite can succeed with no new passes. Check `exitCode` and `success`. An actual command that executes no assertions still fails.
 
 ### Reporters
 
@@ -201,6 +212,8 @@ export default class SlackReporter implements Reporter {
 Use via CLI: `testfold -r ./reporters/slack.ts` or in config `reporters: ['console', './reporters/slack.ts']`.
 
 ### Guard Hooks
+
+Execution hooks run only when there is work. Move checks that must always run outside Testfold. Read `suite.env.TESTFOLD_PLAN` for an indexed command's mode and partial count. In `afterSuite`, check `result.selection?.selected` and the executed inventory instead of requiring every project file. Reused files do not appear in `testFiles`.
 
 Hooks can return a `GuardResult` to fail a suite even when all tests pass (e.g., leak detection):
 

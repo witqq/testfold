@@ -33,6 +33,12 @@ async function main(): Promise<void> {
   }
 
   try {
+    if (
+      [args.full, args.failed, args.affected].filter(Boolean).length > 1 ||
+      args.base === '' ||
+      Array.isArray(args.base)
+    )
+      throw Error('Choose one selection mode and at most one nonempty --base');
     // Load config
     const configPath = resolveConfigPath(args.config);
     const config = await loadConfig(configPath);
@@ -48,6 +54,7 @@ async function main(): Promise<void> {
 
     // Run tests
     const results = await runner.run(args.suites, {
+      ...args,
       configPath,
       onRunStart: (run) => console.error('TESTFOLD_RUN:' + JSON.stringify(run)),
       env: args.env,
@@ -139,6 +146,14 @@ Options:
   --file, -f <path>       Filter by test file (repeat for multiple files);
                           a file matching no test in any selected suite
                           fails the run with exit code 2
+  --affected              Changed, failed and unfinished checks (default)
+  --failed                Retry failures including affected and unfinished checks
+  --full                  Ignore cached successes
+  --base <revision>       Also consider differences against this Git revision
+  --rebuild-index         Recreate the map from a full execution
+  --plan                  Print selection without commands or hooks
+  --explain               Print selection reasons before execution
+  --acknowledge <runId>   Only after reconciling external effects
   --dry-run               Print planned commands without executing
   --no-parallel           Run suites sequentially
   --fail-fast             Stop on first failure
