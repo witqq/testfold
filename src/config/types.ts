@@ -118,6 +118,10 @@ export interface TestResult {
 export interface SuiteResult {
   selection?: {
     reason: string;
+    /** Project-relative cause of an expanded selection, when known. */
+    cause?: { file: string; setting?: string; dependency?: string };
+    /** Planning snapshot shared by indexed suites in this invocation. */
+    indexing?: { durationMs: number; entries: number };
     executed: number;
     reused: number;
     skipped: number;

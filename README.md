@@ -97,6 +97,12 @@ Testfold scans working files including uncommitted additions and deletions. Keep
 
 A failed `afterSuite` check is an infrastructure failure (exit 2), even alongside failed assertions. A timeout still takes priority (3). If your guard only mirrors an existing assertion failure, remove that redundant check or return `{ ok: false, confirmsTestFailure: true }` for that case alone to retain exit 1. Never use this flag for cleanup, missing tests or other independent errors.
 
+### Explain a full run
+
+Run `npx testfold --plan` to inspect the selection without running tests or hooks. Use `--explain` to print the same JSON before execution. Start with `reason`. When a specific input forced expansion, `cause.file` identifies the project-relative source. Look for `cause.setting` or `cause.dependency` to find the configuration key or the dependency involved. A cold index has no previous input to compare.
+
+`indexing.durationMs` measures the planning snapshot, including file hashing and dependency analysis. `indexing.entries` counts indexed paths, including directories. Indexed suites share this cost, so do not add their times together. The measurement excludes CLI startup, config loading, test execution and the final stability check. Explicit filters and unindexed commands can skip the snapshot. The same fields appear in `suite.selection` after execution.
+
 ### Reuse a programmatic runner
 
 In local mode keep one `TestRunner` instance while the values captured by hooks, custom adapters and URL extractors stay fixed. A new instance with such functions starts cold. This also applies to `TestRunner.fromConfigFile()`. Passing `configPath` to `run()` cannot establish callback identity. Recreate the runner with fresh configuration when a captured value changes. Use a new process to reload imported modules. For reuse between invocations, run the CLI with stable project-local config files.

@@ -100,7 +100,11 @@ async function check(expected, options = {}) {
 }
 const cli = (...args) =>
   spawnSync(process.execPath, [resolve('dist/cli/index.js'), ...args], { cwd, encoding: 'utf8' });
-assert.equal(cli('--plan').status, 0);
+const coldPlan = cli('--plan');
+assert.equal(coldPlan.status, 0, coldPlan.stderr);
+const { indexing } = JSON.parse(coldPlan.stdout);
+assert(indexing.entries >= 6 && indexing.durationMs > 0);
+assert.equal(JSON.parse(cli('--plan', '--file', 'a.test.cjs').stdout).indexing, undefined);
 assert(!existsSync(path('results')));
 const cold = await check('ab', { keep: true });
 await check('');
@@ -186,6 +190,17 @@ assert.equal(cli('--file', 'missing', '--file', 'b.test.cjs').status, 2);
 
 const planned = cli('--plan', '--explain');
 assert.equal(JSON.parse(planned.stdout).reused, 2);
+const lastCalls = readFileSync(path('results/calls'), 'utf8');
+write(
+  'tsconfig.json',
+  JSON.stringify({ compilerOptions: { paths: { private: ['secret-canary'] } } }),
+);
+const explained = cli('--plan');
+assert.equal(explained.status, 0, explained.stderr);
+assert.deepEqual(JSON.parse(explained.stdout).cause, { file: 'tsconfig.json', setting: 'paths' });
+assert(!explained.stdout.includes('secret-canary') && !explained.stdout.includes(cwd));
+assert.equal(readFileSync(path('results/calls'), 'utf8'), lastCalls);
+rmSync(path('tsconfig.json'));
 const kill = spawnSync(
   process.execPath,
   [
@@ -298,6 +313,10 @@ assert.equal((await plain.run()).totals.passed, 2);
 write('a-leaf.cjs', 'module.exports=2');
 const setup = await plain.run();
 assert.equal(setup.exitCode, 1);
+assert.deepEqual(setup.suites[0].selection.cause, {
+  file: 'jest.config.cjs',
+  setting: 'setupFilesAfterEnv',
+});
 assert.equal(setup.totals.passed, 1);
 assert.equal((await plain.run(undefined, { full: true })).exitCode, 1);
 rmSync(path('jest.config.cjs'));

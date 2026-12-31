@@ -2,7 +2,7 @@ import { readFileSync, writeFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { checkSchema, hash } from './engine.js';
-import type { Index } from './inputs.js';
+import { frameworkKeys, type Index } from './inputs.js';
 
 export interface PortableHistory {
   project: string;
@@ -41,6 +41,7 @@ const schema = z.object({
     edges,
     unknown: z.array(path),
     base: z.array(path),
+    settings: z.record(path, z.enum(frameworkKeys)).optional(),
   }),
   tests: checkSchema.omit({ tokens: true }).extend({ file: path }).array().min(1),
   hits: edges,

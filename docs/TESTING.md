@@ -37,6 +37,8 @@ npm run verify
 
 ### CI history
 
+For an indexing comparison, use the same checkout, dependencies, generated files and configuration. Compare `indexing.entries` and `indexing.durationMs` from a cold `--plan` with a second plan after a successful unfiltered run. Planning alone does not populate history. Record command wall time separately.
+
 The [CI workflow](../.github/workflows/ci.yml) uses separate Node 22 and 24 artifacts for Unit. PRs read trusted base history, and master pushes can restore an ancestor. The nightly run at 02:17 UTC and manual `full` dispatch rebuild it. Choose `affected` for a manual incremental run on the selected branch. Check the restore step, Unit history, executed IDs and inventory hash in each job. A changed existing isolated Unit file can run on its own. Shared settings and uncertain source changes can require the full suite. Integration, selection and release-quality checks remain mandatory. The Node 24 Docker check runs on full checks or when a previous successful run cannot establish unchanged inputs outside isolated unit tests.
 
 Run `node tests/scripts/reads.mjs` after building to compare cold, unindexed, reused, changed and forced runs across two directories. The unindexed comparison disables all indexing. Compare repeated runs on the same host before drawing performance conclusions.

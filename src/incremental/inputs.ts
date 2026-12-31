@@ -5,12 +5,32 @@ import { isBuiltin, createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
 import type { Node } from 'typescript';
 import type { Check, Policy } from './engine.js';
+import type { SuiteResult } from '../config/types.js';
+
+export const frameworkKeys = [
+  'setupFiles',
+  'setupFilesAfterEnv',
+  'globalSetup',
+  'globalTeardown',
+  'moduleNameMapper',
+  'testEnvironment',
+  'testRunner',
+  'resolver',
+  'alias',
+  'baseUrl',
+  'paths',
+  'invalid JSON',
+] as const;
+type FrameworkKey = (typeof frameworkKeys)[number];
+const sharedKey = (key: string): key is FrameworkKey =>
+  key !== 'invalid JSON' && (frameworkKeys as readonly string[]).includes(key);
 
 export interface Inputs {
   files: Record<string, string>;
   edges: Record<string, string[]>;
   unknown: string[];
   base: string[];
+  settings?: Record<string, FrameworkKey>;
 }
 const source = /\.[cm]?[jt]sx?$/i;
 const globalInput =
@@ -96,14 +116,15 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
       files[file] = createHash('sha256').update(readFileSync(path)).digest('hex');
   }
   // Check configuration keys, never package names or arbitrary text values.
-  const sharedKey =
-    /^(?:setupFiles(?:AfterEnv)?|globalSetup|globalTeardown|moduleNameMapper|testEnvironment|testRunner|resolver|alias|baseUrl|paths)$/;
-  function sharedJson(value: unknown): boolean {
-    return (
-      !!value &&
-      typeof value === 'object' &&
-      Object.entries(value).some(([k, v]) => sharedKey.test(k) || sharedJson(v))
-    );
+  const settings: Record<string, FrameworkKey> = Object.create(null);
+  function sharedJson(value: unknown): FrameworkKey | undefined {
+    if (!value || typeof value !== 'object') return;
+    for (const [key, child] of Object.entries(value)) {
+      if (sharedKey(key)) return key;
+      const nested = sharedJson(child);
+      if (nested) return nested;
+    }
+    return undefined;
   }
   for (const f of Object.keys(files)) {
     if (!/\.jsonc?$/i.test(f) || /lock\.json$/.test(f) || f.startsWith('node_modules/')) continue;
@@ -113,9 +134,16 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
       const config = /(^|\/)package\.json$/.test(f)
         ? [json.jest, json.vitest, json.playwright]
         : json;
-      if (sharedJson(config)) unknown.push('shared-config');
+      const key = sharedJson(config);
+      if (key) {
+        settings[f] = key;
+        unknown.push('shared-config');
+      }
     } catch {
-      if (globalInput.test(f)) unknown.push('shared-config');
+      if (globalInput.test(f)) {
+        settings[f] = 'invalid JSON';
+        unknown.push('shared-config');
+      }
     }
   }
   const baseFiles = base
@@ -144,15 +172,13 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
     Object.keys(files).every((f) => Object.hasOwn(previous.files, f));
   for (const file of Object.keys(files)) {
     if (!source.test(file)) continue;
-    if (
-      !globalInput.test(file) &&
-      stable &&
-      previous.files[file] === files[file] &&
-      previous.edges[file]
-    ) {
+    // This classification is invariant across all nodes of a parsed source.
+    const global = globalInput.test(file);
+    if (!global && stable && previous.files[file] === files[file] && previous.edges[file]) {
       edges[file] = previous.edges[file];
       if (previous.unknown.includes(file)) unknown.push(file);
       if (previous.unknown.includes('settings:' + file)) unknown.push('settings:' + file);
+      if (previous.settings?.[file]) settings[file] = previous.settings[file]!;
       continue;
     }
     const ts = createRequire(import.meta.url)('typescript') as typeof import('typescript');
@@ -209,11 +235,7 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
       else unknown.push(file);
     }
     function visit(n: Node) {
-      if (
-        globalInput.test(file) &&
-        !file.startsWith('test-runner.config.') &&
-        ts.isStringLiteralLike(n)
-      ) {
+      if (global && !file.startsWith('test-runner.config.') && ts.isStringLiteralLike(n)) {
         const value = n.text.replace(/^<rootDir>\//, '');
         if (Object.hasOwn(files, value)) imports.add(value);
         if (/^(?:\.|<rootDir>)/.test(n.text)) {
@@ -221,15 +243,18 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
           if (Object.hasOwn(files, local)) imports.add(local);
         }
       }
-      if (
-        (ts.isPropertyAssignment(n) ||
-          ts.isShorthandPropertyAssignment(n) ||
-          ts.isMethodDeclaration(n)) &&
-        sharedKey.test(n.name.getText(ast).replace(/['"]/g, ''))
-      )
+      const key =
+        ts.isPropertyAssignment(n) ||
+        ts.isShorthandPropertyAssignment(n) ||
+        ts.isMethodDeclaration(n)
+          ? n.name.getText(ast).replace(/['"]/g, '')
+          : global && ts.isIdentifier(n)
+            ? n.text
+            : undefined;
+      if (key && sharedKey(key)) {
+        settings[file] ??= key;
         unknown.push('settings:' + file);
-      if (globalInput.test(file) && ts.isIdentifier(n) && sharedKey.test(n.text))
-        unknown.push('settings:' + file);
+      }
       if (ts.isImportEqualsDeclaration(n) && ts.isExternalModuleReference(n.moduleReference))
         add(n.moduleReference.expression);
       if (
@@ -252,7 +277,7 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
     visit(ast);
     edges[file] = [...imports];
   }
-  return { files, edges, unknown: [...new Set(unknown)], base: baseFiles };
+  return { files, edges, unknown: [...new Set(unknown)], base: baseFiles, settings };
 }
 
 export interface Index {
@@ -267,12 +292,18 @@ export interface Index {
 }
 export interface Plan {
   reason: string;
+  cause?: NonNullable<SuiteResult['selection']>['cause'];
   selected?: Check[];
   rediscover?: string[];
   reused: number;
   skipped: number;
 }
-export const full = (reason: string): Plan => ({ reason, reused: 0, skipped: 0 });
+export const full = (reason: string, cause?: Plan['cause']): Plan => ({
+  reason,
+  cause,
+  reused: 0,
+  skipped: 0,
+});
 export function choose(
   state: Index | undefined,
   inputs: Inputs,
@@ -322,8 +353,14 @@ export function choose(
         }
       reasons.push(...dirty);
     } else {
-      if ([inputs, before].some((g) => g.unknown.includes('shared-config')))
-        return full('Shared setup or custom resolution');
+      for (const graph of [inputs, before]) {
+        if (!graph.unknown.includes('shared-config')) continue;
+        const file = Object.keys(graph.settings ?? {}).find((f) => /\.jsonc?$/i.test(f));
+        return full(
+          'Shared setup or custom resolution',
+          file ? { file, setting: graph.settings?.[file] } : undefined,
+        );
+      }
 
       if (state.incomplete) return full('Incomplete coverage');
       const reach = new Map<string, Set<string>>();
@@ -351,23 +388,31 @@ export function choose(
           !/(test|spec)\.[cm]?[jt]sx?$/.test(f),
       );
       const unresolved = new Set([...before.unknown, ...inputs.unknown]);
-      if ([...unresolved].some((x) => x.startsWith('settings:')))
-        return full('Shared framework settings');
-      if (
-        globals.some(
-          (f) => globalInput.test(f) && [...closure(f)].some((dep) => unresolved.has(dep)),
-        )
-      )
-        return full('Unresolved shared configuration');
-      if (globals.some((f) => [...dirty].some((changed) => closure(f).has(changed))))
-        return full('Global dependency changed');
+      const setting = [...unresolved].find((x) => x.startsWith('settings:'));
+      if (setting) {
+        const file = setting.slice('settings:'.length);
+        return full('Shared framework settings', {
+          file,
+          setting: inputs.settings?.[file] ?? before.settings?.[file],
+        });
+      }
+      for (const file of globals) {
+        if (!globalInput.test(file)) continue;
+        const dependency = [...closure(file)].find((dep) => unresolved.has(dep));
+        if (dependency) return full('Unresolved shared configuration', { file, dependency });
+      }
+      for (const file of globals) {
+        const dependency = [...dirty].find((changed) => closure(file).has(changed));
+        if (dependency) return full('Global dependency changed', { file, dependency });
+      }
       const roots = state.tests.map((t) => [t.file, ...(state.hits[t.id] ?? [])].map(closure));
-      if (
-        roots.some((groups) =>
-          groups.some((set) => [...before.unknown, ...inputs.unknown].some((f) => set.has(f))),
-        )
-      )
-        return full('Unresolved dependency');
+      for (const [i, groups] of roots.entries()) {
+        for (const group of groups) {
+          const dependency = [...unresolved].find((f) => group.has(f));
+          if (dependency)
+            return full('Unresolved dependency', { file: state.tests[i]!.file, dependency });
+        }
+      }
       for (const file of dirty) {
         if (
           !Object.hasOwn(before.files, file) ||

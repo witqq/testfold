@@ -116,6 +116,7 @@ export class Session {
   private history?: History;
   private effects?: Effects;
   private inputs?: Inputs;
+  private indexing?: NonNullable<SuiteResult['selection']>['indexing'];
   private root: string;
   constructor(
     private config: Config,
@@ -219,12 +220,19 @@ export class Session {
       if (!adapter || selected(o)) continue;
       this.history ??= new History(this.root, !!o.plan);
       job.previous = baseline ? baseline[family] : await this.history.previous(family);
-      this.inputs ??= snapshot(
-        this.cwd,
-        this.root,
-        o.base,
-        o.rebuildIndex ? undefined : job.previous?.inputs,
-      );
+      if (!this.inputs) {
+        const start = performance.now();
+        this.inputs = snapshot(
+          this.cwd,
+          this.root,
+          o.base,
+          o.rebuildIndex ? undefined : job.previous?.inputs,
+        );
+        this.indexing = {
+          durationMs: performance.now() - start,
+          entries: Object.keys(this.inputs.files).length,
+        };
+      }
       job.plan =
         o.full || o.rebuildIndex || policy.external
           ? full('Forced full run')
@@ -237,9 +245,12 @@ export class Session {
     }
   }
   report(s: Suite) {
-    const p = this.jobs.get(s.name)!.plan;
+    const job = this.jobs.get(s.name)!;
+    const p = job.plan;
     return {
       reason: p.reason,
+      cause: p.cause,
+      indexing: job.adapter && !selected(this.options) ? this.indexing : undefined,
       rediscover: p.rediscover,
       reused: p.reused,
       skipped: p.skipped,
