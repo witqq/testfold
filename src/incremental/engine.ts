@@ -19,6 +19,7 @@ export const checkSchema = z.object({
   status: z.enum(['passed', 'failed', 'skipped']),
   attempts: z.array(z.string()),
   known: z.boolean(),
+  vitestReporter: z.boolean().optional(),
   expectedStatus: z.string().optional(),
   blocked: z.boolean().optional(),
   duration: z.number().nonnegative(),
@@ -66,6 +67,7 @@ const jest = z.object({
           invocations: z.number().int().min(0).max(10000).optional(),
           meta: z
             .object({
+              testfoldVitest: z.unknown().optional(),
               testfoldAttempts: z.array(z.enum(['failed', 'passed', 'skipped'])).optional(),
             })
             .nullish(),
@@ -114,6 +116,8 @@ function unit(vitest: boolean): Engine {
             status,
             duration: a.duration ?? 0,
             known: native !== undefined || !!n,
+            // Reporter presence and native retry evidence are independent.
+            ...(vitest && a.meta?.testfoldVitest ? { vitestReporter: true } : {}),
             attempts: native ?? [
               ...Array<string>(Math.max(0, (n ?? 1) - 1)).fill('failed'),
               ...(status === 'skipped' && (n ?? 0) <= 1 ? [] : [status]),
@@ -342,6 +346,12 @@ function framework(command: string) {
   return name;
 }
 
+export class DuplicateIdentity extends Error {
+  constructor(readonly file: string) {
+    super('Duplicate test identity');
+  }
+}
+
 export function engine(s: Suite): Engine | undefined {
   if (s.incremental === false) return;
   if (s.incremental?.adapter) return s.incremental.adapter;
@@ -353,8 +363,11 @@ export function engine(s: Suite): Engine | undefined {
     ...adapter,
     read(result, cwd) {
       const checks = adapter.read(result, cwd);
-      if (new Set(checks.map((t) => t.id)).size !== checks.length)
-        throw Error('Duplicate test identity');
+      const seen = new Set<string>();
+      for (const check of checks) {
+        if (seen.has(check.id)) throw new DuplicateIdentity(check.file);
+        seen.add(check.id);
+      }
       return checks;
     },
   };

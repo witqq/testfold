@@ -65,6 +65,7 @@ export function incorporateReads(dir: string, state: Index, checks: { file: stri
         throw Error('Incomplete read journal');
       for (const [kind, file, ...frames] of records.parse(lines.map((line) => JSON.parse(line)))) {
         if (kind === 'unknown') {
+          state.unresolvedRead ??= frames.find((frame) => Object.hasOwn(state.inputs.files, frame));
           state.incomplete = true;
           continue;
         }

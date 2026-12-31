@@ -118,6 +118,10 @@ export interface TestResult {
 export interface SuiteResult {
   selection?: {
     reason: string;
+    /** Project-relative cause of an expanded selection, when known. */
+    cause?: { file: string; setting?: string; dependency?: string };
+    /** Planning snapshot shared by indexed suites in this invocation. */
+    indexing?: { durationMs: number; entries: number };
     executed: number;
     reused: number;
     skipped: number;
@@ -125,6 +129,10 @@ export interface SuiteResult {
     attempts: Record<string, string[]>;
     attemptsFiles?: string[];
     selected?: string[];
+    /** Planned identities from the previous inventory, absent for a full run. */
+    tests?: { id: string; file: string; project?: string; titles: string[] }[];
+    /** Files selected for discovery. The current run may find different tests. */
+    rediscover?: string[];
   };
   name: string;
   passed: number;

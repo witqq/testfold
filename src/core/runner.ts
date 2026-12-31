@@ -126,10 +126,11 @@ export class TestRunner {
         configPath: options.configPath ?? this.configPath,
       },
       verifyLoad ? undefined : this.instance,
+      verifyLoad?.reads,
     );
     try {
       await session.plan(suitesToRun);
-      verifyLoad?.(resolve(cwd, this.config.artifactsDir));
+      verifyLoad?.verify(resolve(cwd, this.config.artifactsDir));
       if (options.plan || options.explain)
         for (const s of suitesToRun)
           console.log(JSON.stringify({ suite: s.name, ...session.report(s) }));

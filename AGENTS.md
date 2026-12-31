@@ -11,3 +11,5 @@ For browser coverage and Docker tests follow [Browser and Node coverage](docs/TE
 When integrating a project, start with [Migrate a project](README.md#migrate-a-project). After building, `npm run test:selection` checks adapters, working-tree changes, retries, effects and interrupted runs. The full verify gate includes it. Docker coverage has its own command.
 
 For CI history and Node file reads, start with [Share history between CI runners](README.md#share-history-between-ci-runners) and [CI history](docs/TESTING.md#ci-history). Check the installed CLI as well as engine reports. A framework can read modules for transformation before the test ever loads them. Verify that the same path read by application code still selects all readers.
+
+For Vitest selection read [Select Vitest tests in a workspace](README.md#select-vitest-tests-in-a-workspace) and [Vitest selection](docs/TESTING.md#vitest-selection). Check both explicit JSON and the configured reporter. A second config evaluation can run project code during planning. Collect resolution from the running project and keep each suite's evidence separate.

@@ -7,6 +7,7 @@
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { SharedReads } from '../incremental/shared.js';
 import { cliLoads, watchConfigLoad } from '../incremental/inputs.js';
 import { parseArgs } from './args.js';
 import { TestRunner } from '../core/runner.js';
@@ -43,7 +44,10 @@ async function main(): Promise<void> {
     // Load config
     const configPath = resolveConfigPath(args.config);
     const verifyLoad = args.dryRun ? undefined : watchConfigLoad(process.cwd(), configPath);
-    const config = await loadConfig(configPath);
+    const reads = new SharedReads();
+    const config = verifyLoad
+      ? await reads.during(process.cwd(), () => loadConfig(configPath))
+      : await loadConfig(configPath);
 
     // Dry-run mode: print planned commands without executing
     if (args.dryRun) {
@@ -53,7 +57,7 @@ async function main(): Promise<void> {
 
     // Create runner
     const runner = new TestRunner(config);
-    if (verifyLoad) cliLoads.set(runner, verifyLoad);
+    if (verifyLoad) cliLoads.set(runner, { verify: verifyLoad, reads });
 
     // Run tests
     const results = await runner.run(args.suites, {

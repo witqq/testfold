@@ -12,10 +12,9 @@ import {
   readdirSync,
   readFileSync,
 } from 'node:fs';
-import { relative, join, resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import assert from 'node:assert/strict';
-import ts from 'typescript';
 import { TestRunner } from 'testfold';
 import { instrument } from 'testfold/server';
 const root = resolve('agent_temp_files_local');
@@ -95,37 +94,19 @@ try {
             mount = s.env.TESTFOLD_COVERAGE_DIR;
             const build = join(s.env.TESTFOLD_ARTIFACTS_DIR, 'build');
             mkdirSync(build);
-            cpSync(path('data'), join(build, 'data'), { recursive: true });
             s.env.MAPS = build;
             s.env.RETRY = fault === 'retry' ? '1' : '';
             s.env.FLAKE = fault === 'flake' ? '1' : '';
             s.env.REDIRECT = fault === 'redirect' ? '1' : '';
-            process.env.TESTFOLD_COVERAGE_DIR = mount;
-            for (const k of ['a', 'b']) {
-              const file = k + '-server.ts';
-              writeFileSync(
-                join(build, k + '.mjs'),
-                instrument(readFileSync(path(file), 'utf8'), file),
-              );
-              const out = ts.transpileModule(readFileSync(path(k + '.ts'), 'utf8'), {
-                fileName: k + '.ts',
-                compilerOptions: {
-                  sourceMap: true,
-                  inlineSources: true,
-                  target: ts.ScriptTarget.ES2022,
-                },
-              });
-              writeFileSync(join(build, k + '.js'), out.outputText);
-              const map = JSON.parse(out.sourceMapText);
-              map.sourceRoot = relative(build, cwd);
-              if (fault !== 'map' || k !== 'a')
-                writeFileSync(join(build, k + '.js.map'), JSON.stringify(map));
-            }
-            writeFileSync(
-              join(build, 'shared.mjs'),
-              instrument(readFileSync(path('shared.ts'), 'utf8'), 'shared.ts'),
+            // Run the instrumented build as its own command. Its compiler
+            // reads every source even when a test only uses one route.
+            execFileSync(
+              process.execPath,
+              ['tests/scripts/build-browser-fixture.mjs', cwd, build, fault],
+              {
+                env: { ...process.env, TESTFOLD_COVERAGE_DIR: mount },
+              },
             );
-            delete process.env.TESTFOLD_COVERAGE_DIR;
             for (const f of ['server.mjs', 'server.js', 'events.js', 'reads.js'])
               copyFileSync(path(f), join(build, f));
             const port = binding;

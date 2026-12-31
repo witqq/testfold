@@ -35,10 +35,14 @@ export class History {
   close() {
     this.db?.close();
   }
-  async previous(family: string): Promise<Index | undefined> {
+  async previous(family: string, onDuplicate?: (file: string) => void): Promise<Index | undefined> {
     const row = this.db
       ?.prepare('SELECT * FROM runs WHERE family=? ORDER BY seq DESC LIMIT 1')
       .get(family);
+    if (row?.phase === 'duplicate' && typeof row.reason === 'string') {
+      onDuplicate?.(row.reason);
+      return;
+    }
     if (
       !row ||
       typeof row.state !== 'string' ||
@@ -93,12 +97,13 @@ export class History {
       throw e;
     }
   }
-  save(seq: number, state: Index | undefined, exit?: number) {
+  save(seq: number, state: Index | undefined, exit?: number, duplicate?: string) {
     const db = this.db!;
-    db.prepare('UPDATE runs SET state=?,phase=?,exit=? WHERE seq=?').run(
+    db.prepare('UPDATE runs SET state=?,phase=?,exit=?,reason=COALESCE(?,reason) WHERE seq=?').run(
       state ? JSON.stringify({ version: 1, digest: hash(state), index: state }) : null,
-      exit === undefined ? 'checkpoint' : 'prepared',
+      duplicate ? 'duplicate' : exit === undefined ? 'checkpoint' : 'prepared',
       exit ?? null,
+      duplicate ?? null,
       seq,
     );
     db.prepare(

@@ -103,7 +103,7 @@ export class Orchestrator {
     // Run hooks
     const active = suitesToRun.some((s) => !this.session || this.session.active(s));
     if (active && this.config.hooks?.beforeAll) {
-      await this.config.hooks.beforeAll(this.context);
+      await this.observed(() => this.config.hooks!.beforeAll!(this.context));
     }
 
     // With --file filters, suite results are reported only after every suite has
@@ -132,7 +132,7 @@ export class Orchestrator {
 
     // Run hooks
     if (active && this.config.hooks?.afterAll) {
-      await this.config.hooks.afterAll(aggregated);
+      await this.observed(() => this.config.hooks!.afterAll!(aggregated));
     }
 
     // Notify reporters
@@ -241,7 +241,7 @@ export class Orchestrator {
     }
     // Run before hook and check guard result
     if (this.config.hooks?.beforeSuite) {
-      const guardResult = await this.config.hooks.beforeSuite(suite);
+      const guardResult = await this.observed(() => this.config.hooks!.beforeSuite!(suite));
       if (
         guardResult &&
         typeof guardResult === 'object' &&
@@ -276,7 +276,7 @@ export class Orchestrator {
     this.completed.push(result);
     // Run after hook and check guard result
     if (this.config.hooks?.afterSuite) {
-      const guardResult = await this.config.hooks.afterSuite(suite, result);
+      const guardResult = await this.observed(() => this.config.hooks!.afterSuite!(suite, result));
       if (
         guardResult &&
         typeof guardResult === 'object' &&
@@ -305,6 +305,10 @@ export class Orchestrator {
     return result;
   }
 
+  private async observed<T>(call: () => T) {
+    return this.session ? this.session.observe(call) : call();
+  }
+
   private async runCommand(suite: Suite, args: string[]): Promise<SuiteResult> {
     // Determine environment
     const envConfig =
@@ -323,7 +327,7 @@ export class Orchestrator {
         // Extract URL from env file using extractor function
         const envContent = readEnvFileContent(envConfig.envFile, this.cwd);
         if (envContent) {
-          const extractedUrl = envConfig.urlExtractor(envContent);
+          const extractedUrl = await this.observed(() => envConfig.urlExtractor!(envContent));
           if (extractedUrl) {
             env['TEST_BASE_URL'] = extractedUrl;
           }

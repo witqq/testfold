@@ -4,7 +4,17 @@ import { relative, resolve, join, dirname, basename } from 'node:path';
 import { hostname } from 'node:os';
 import type { Suite, Config, SuiteResult, AggregatedResults } from '../config/types.js';
 import type { RunOptions } from '../core/runner.js';
-import { hash, engine, checkSchema, type Check, type Engine, type Policy } from './engine.js';
+import {
+  hash,
+  engine,
+  checkSchema,
+  DuplicateIdentity,
+  usesVitest,
+  type Check,
+  type Engine,
+  type Policy,
+} from './engine.js';
+import { graphOptions, incorporateGraph } from './vite.js';
 import {
   choose,
   snapshot,
@@ -16,6 +26,7 @@ import {
 } from './inputs.js';
 import { observeCommand, incorporateReads, readInputs } from './reads.js';
 import { Effects } from './effects.js';
+import { SharedReads } from './shared.js';
 import { History } from './history.js';
 import { collect } from '../instrumentation/collect.js';
 
@@ -31,6 +42,7 @@ type Job = {
   adapter?: Engine;
   scope: string;
   seq?: number;
+  duplicate?: string;
   next?: Index;
   dir?: string;
   single?: string[];
@@ -116,14 +128,19 @@ export class Session {
   private history?: History;
   private effects?: Effects;
   private inputs?: Inputs;
+  private indexing?: NonNullable<SuiteResult['selection']>['indexing'];
   private root: string;
   constructor(
     private config: Config,
     private cwd: string,
     private options: RunOptions,
     private instance?: string,
+    private shared = new SharedReads(),
   ) {
     this.root = resolve(cwd, config.artifactsDir);
+  }
+  async observe<T>(call: () => T) {
+    return this.inputs ? this.shared.during(this.cwd, call) : call();
   }
   close() {
     this.effects?.close();
@@ -170,7 +187,7 @@ export class Session {
         policy.adapter ||
         Object.values(s.environments ?? {}).some((env) => env.urlExtractor);
       const fingerprint = hash([
-        'config-v9-copied-inputs',
+        'config-v11-shared-reads',
         callbacks && !portable ? this.instance : undefined,
         extra,
         s,
@@ -218,17 +235,43 @@ export class Session {
       this.jobs.set(s.name, job);
       if (!adapter || selected(o)) continue;
       this.history ??= new History(this.root, !!o.plan);
-      job.previous = baseline ? baseline[family] : await this.history.previous(family);
-      this.inputs ??= snapshot(
-        this.cwd,
-        this.root,
-        o.base,
-        o.rebuildIndex ? undefined : job.previous?.inputs,
-      );
+      let duplicate: string | undefined;
+      job.previous = baseline
+        ? baseline[family]
+        : await this.history.previous(family, (file) => {
+            duplicate = file;
+          });
+      if (!this.inputs) {
+        const start = performance.now();
+        this.inputs = snapshot(
+          this.cwd,
+          this.root,
+          o.base,
+          o.rebuildIndex ? undefined : job.previous?.inputs,
+        );
+        this.shared.apply(this.inputs);
+        this.indexing = {
+          durationMs: performance.now() - start,
+          entries: Object.keys(this.inputs.files).length,
+        };
+      }
       job.plan =
         o.full || o.rebuildIndex || policy.external
           ? full('Forced full run')
-          : choose(job.previous, this.inputs, fingerprint, policy, portable?.isolatedTests);
+          : duplicate && Object.hasOwn(this.inputs.files, duplicate)
+            ? full('Duplicate test identity in previous report', { file: duplicate })
+            : choose(
+                job.previous,
+                this.inputs,
+                fingerprint,
+                policy,
+                portable?.isolatedTests,
+                o.configPath
+                  ? relative(this.cwd, resolve(this.cwd, o.configPath)).replaceAll('\\', '/')
+                  : undefined,
+              );
+      if (!o.rebuildIndex && job.previous && job.previous.environment === fingerprint)
+        this.shared.merge(job.previous.inputs, !!job.plan.selected);
       const fallback = prepare(job);
       if (fallback) {
         job.plan = fallback;
@@ -237,9 +280,12 @@ export class Session {
     }
   }
   report(s: Suite) {
-    const p = this.jobs.get(s.name)!.plan;
+    const job = this.jobs.get(s.name)!;
+    const p = job.plan;
     return {
       reason: p.reason,
+      cause: p.cause,
+      indexing: job.adapter && !selected(this.options) ? this.indexing : undefined,
       rediscover: p.rediscover,
       reused: p.reused,
       skipped: p.skipped,
@@ -269,7 +315,7 @@ export class Session {
     if (this.options.portable && results.exitCode <= 1 && !selected(this.options)) {
       const states: Record<string, Index> = {};
       for (const j of this.jobs.values()) {
-        const state = j.plan.selected?.length === 0 ? j.previous : j.next;
+        const state = j.next ?? (j.plan.selected?.length === 0 ? j.previous : undefined);
         if (!state || j.policy.external || state.incomplete) return;
         states[j.family] = state;
       }
@@ -290,7 +336,14 @@ export class Session {
     }
     for (const s of suites) {
       const j = this.jobs.get(s.name)!;
-      if (!this.active(s)) continue;
+      if (!this.active(s)) {
+        // Publish newly observed shared inputs to reused suites as well.
+        if (j.previous && this.inputs && suites.some((x) => this.active(x))) {
+          j.seq = this.history!.begin(j.family, run, j.plan.reason);
+          j.next = { ...j.previous, inputs: this.inputs };
+        }
+        continue;
+      }
       j.dir = join(s.env!.TESTFOLD_ARTIFACTS_DIR!, 'coverage');
       if (j.policy.coverage) {
         mkdirSync(j.dir, { recursive: true });
@@ -348,6 +401,9 @@ export class Session {
     const pending = new Set(j.plan.selected?.map((t) => t.id));
     const state: Index = {
       environment: j.environment,
+      vitest: j.plan.selected ? j.previous?.vitest : undefined,
+      missingViteGraph: j.plan.selected ? j.previous?.missingViteGraph : undefined,
+      unresolvedRead: j.plan.selected ? j.previous?.unresolvedRead : undefined,
       inputs: this.inputs!,
       tests: j.plan.selected ? [...j.previous!.tests] : [],
       hits: j.plan.selected ? { ...j.previous!.hits } : {},
@@ -377,20 +433,42 @@ export class Session {
             };
       const retry = !!tests && !prepared;
       const observed = observeCommand(command, dir, this.cwd, this.root);
-      const result = await invoke(observed, [...args, ...(retry ? j.single! : safeArgs)]);
+      // A CLI reporter overrides configured reporters. Without an explicit
+      // JSON flag, testfold/vitest can observe the graph from the config.
+      const explicitJson = /(?:^|\s)--reporter=json(?:\s|$)/.test(command.command);
+      const graph =
+        !j.policy.adapter && usesVitest(command) ? join(dir, 'vite-graph.json') : undefined;
+      if (graph) Object.assign(observed.env, { TESTFOLD_VITE_GRAPH: graph });
+      const result = await invoke(observed, [
+        ...args,
+        ...(retry ? j.single! : safeArgs),
+        ...(graph ? graphOptions(this.cwd, explicitJson) : []),
+      ]);
       attemptsFiles.push(result.resultFile);
       results.push(result);
       batch++;
       let checks: Check[] = [];
       try {
         checks = checkSchema.array().parse(adapter.read(result, this.cwd));
-      } catch {
+      } catch (error) {
+        if (error instanceof DuplicateIdentity && Object.hasOwn(state.inputs.files, error.file)) {
+          j.duplicate = error.file;
+          if (this.options.explain)
+            console.error(
+              JSON.stringify({ suite: s.name, reason: error.message, cause: { file: error.file } }),
+            );
+        }
         if (!tests) {
           executed += result.testResults?.filter((t) => t.status !== 'skipped').length ?? 0;
           return false;
         }
       }
       incorporateReads(observed.env.TESTFOLD_READ_EVENTS, state, checks);
+      if (
+        graph &&
+        (explicitJson || state.vitest || checks.some((t) => t.vitestReporter) || existsSync(graph))
+      )
+        incorporateGraph(graph, state, checks);
       const ran = checks.filter((t) => t.status !== 'skipped');
       executed +=
         ran.length || result.testResults?.filter((t) => t.status !== 'skipped').length || 0;
@@ -485,8 +563,19 @@ export class Session {
         pending.size &&
         hash(state.inputs.files) ===
           hash(snapshot(this.cwd, this.root, undefined, state.inputs).files)
-      )
-        this.history!.save(j.seq!, state);
+      ) {
+        this.shared.apply(state.inputs);
+        // URL extraction for another batch may still be pending.
+        this.history!.save(j.seq!, {
+          ...state,
+          incomplete:
+            state.incomplete ||
+            !!state.inputs.sharedUnknown ||
+            this.config.suites.some((s) =>
+              Object.values(s.environments ?? {}).some((e) => e.urlExtractor),
+            ),
+        });
+      }
       return true;
     };
     let ok = true;
@@ -577,6 +666,7 @@ export class Session {
   }
   finish(results: AggregatedResults) {
     if (!this.history) return;
+    if (this.inputs) this.shared.apply(this.inputs);
     const stable =
       this.inputs &&
       hash(this.inputs.files) === hash(snapshot(this.cwd, this.root, undefined, this.inputs).files);
@@ -588,7 +678,8 @@ export class Session {
 
       if (!j.seq) continue;
       const state = stable && results.exitCode <= 1 && j.next;
-      if (state && j.policy.coverage) {
+      if (state && state.inputs.sharedUnknown) state.incomplete = true;
+      if (state && j.policy.coverage && j.checks) {
         const hits = collect(j.dir!, this.cwd, j.checks!);
         if (!hits) state.incomplete = true;
         else
@@ -597,7 +688,7 @@ export class Session {
           }
       }
       if (!state) j.next = undefined;
-      this.history.save(j.seq, state || undefined, results.exitCode);
+      this.history.save(j.seq, state || undefined, results.exitCode, j.duplicate);
     }
   }
 }

@@ -2,7 +2,7 @@ import { readFileSync, writeFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { checkSchema, hash } from './engine.js';
-import type { Index } from './inputs.js';
+import { frameworkKeys, type Index } from './inputs.js';
 
 export interface PortableHistory {
   project: string;
@@ -35,12 +35,21 @@ const path = z
 const digest = z.string().regex(/^[0-9a-f]{64}$/);
 const edges = z.record(path, z.array(path));
 const schema = z.object({
+  vitest: z
+    .object({ config: z.array(path), setup: z.array(path), globalSetup: z.array(path), edges })
+    .optional(),
+  missingViteGraph: z.boolean().optional(),
   environment: digest,
   inputs: z.object({
     files: z.record(path, digest),
     edges,
     unknown: z.array(path),
     base: z.array(path),
+    shared: z.array(path),
+    sharedUnknown: z.literal(false),
+    settings: z.record(path, z.enum(frameworkKeys)).optional(),
+    opaque: z.array(path).optional(),
+    typeOnly: edges.optional(),
   }),
   tests: checkSchema.omit({ tokens: true }).extend({ file: path }).array().min(1),
   hits: edges,
