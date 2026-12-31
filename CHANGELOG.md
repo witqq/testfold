@@ -2,6 +2,13 @@
 
 Notable changes to Testfold are documented here. The project follows Semantic Versioning.
 
+## 0.7.0 — 2026-12-31
+
+- [Share test history between CI runners](README.md#share-history-between-ci-runners) through the Node API. Configure trusted producers, a project and environment profile, and the inputs that can change test results.
+- [Track files and directories read by Node tests](README.md#track-data-read-by-tests), including computed JSON paths, early preloads and recursive copies. Changes select both direct and dynamic readers. Missing observations widen the selection.
+- Associate file reads on an instrumented Node server with Playwright requests. Use a private writable mount for coverage files and match the container user to the runner.
+- Testfold's own GitHub Actions workflow now checks affected, failed and unfinished tests, keeps Node 22 and 24 histories separate, and refreshes them with scheduled and manual full runs.
+
 ## 0.6.0 — 2026-12-31
 
 - **Breaking change.** Indexed suites run affected, failed and unfinished tests by default. Execution hooks can be skipped on a cache hit. See [Migrate a project](README.md#migrate-a-project) before upgrading.
