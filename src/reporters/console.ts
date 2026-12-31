@@ -50,6 +50,21 @@ export class ConsoleReporter implements Reporter {
 
     console.log(`${icon} ${suite.name}: ${stats} (${time})`);
 
+    if (result.selection) {
+      const { executed, reused, skipped, flaky, reason } = result.selection;
+      console.log(
+        '  Executed ' +
+          executed +
+          ', reused ' +
+          reused +
+          ', skipped ' +
+          (result.skipped + skipped) +
+          ', flaky ' +
+          flaky.length +
+          ' · ' +
+          reason,
+      );
+    }
     // Show error snippet for failures with hierarchy
     if (!result.success && result.failures.length > 0) {
       for (const failure of result.failures.slice(0, 3)) {

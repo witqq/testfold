@@ -21,6 +21,7 @@ export interface ExecuteOptions {
   logFile: string;
   /** Pass-through arguments appended to command */
   passThrough?: string[];
+  exactArgs?: string[];
   /** Base directory for resolving path prefixes (defaults to cwd) */
   testsDir?: string;
   /** Grep pattern to filter tests by name */
@@ -89,7 +90,7 @@ export function buildFilterArgs(
   const args: string[] = [];
 
   if (options.grep) {
-    if (suiteType === 'jest') {
+    if (suiteType === 'jest' || suiteType === 'vitest') {
       args.push(`--testNamePattern=${options.grep}`);
     } else if (suiteType === 'playwright') {
       args.push(`--grep=${options.grep}`);
@@ -120,7 +121,7 @@ export function buildFilterArgs(
  * Build workers flag for the framework
  */
 export function buildWorkersArg(suiteType: Suite['type'], workers: number): string | null {
-  if (suiteType === 'jest') {
+  if (suiteType === 'jest' || suiteType === 'vitest') {
     return `--maxWorkers=${workers}`;
   } else if (suiteType === 'playwright') {
     return `--workers=${workers}`;
@@ -171,6 +172,7 @@ export async function executeCommand(
       ...filterArgs,
       ...(workersArg ? [workersArg] : []),
       ...resolvedPassThrough,
+      ...(options.exactArgs ?? []),
     ];
     const actualCommand = appendShellArgs(suite.command.trim(), appendedArgs);
     if (!actualCommand) {

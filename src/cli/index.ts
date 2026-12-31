@@ -7,6 +7,7 @@
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { cliLoads, watchConfigLoad } from '../incremental/inputs.js';
 import { parseArgs } from './args.js';
 import { TestRunner } from '../core/runner.js';
 import { loadConfig, resolveConfigPath } from '../config/loader.js';
@@ -33,8 +34,15 @@ async function main(): Promise<void> {
   }
 
   try {
+    if (
+      [args.full, args.failed, args.affected].filter(Boolean).length > 1 ||
+      args.base === '' ||
+      Array.isArray(args.base)
+    )
+      throw Error('Choose one selection mode and at most one nonempty --base');
     // Load config
     const configPath = resolveConfigPath(args.config);
+    const verifyLoad = args.dryRun ? undefined : watchConfigLoad(process.cwd(), configPath);
     const config = await loadConfig(configPath);
 
     // Dry-run mode: print planned commands without executing
@@ -45,9 +53,11 @@ async function main(): Promise<void> {
 
     // Create runner
     const runner = new TestRunner(config);
+    if (verifyLoad) cliLoads.set(runner, verifyLoad);
 
     // Run tests
     const results = await runner.run(args.suites, {
+      ...args,
       configPath,
       onRunStart: (run) => console.error('TESTFOLD_RUN:' + JSON.stringify(run)),
       env: args.env,
@@ -122,7 +132,7 @@ function printDryRun(
 
 function printHelp(): void {
   console.log(`
-testfold - Unified test runner for Jest and Playwright
+testfold - Unified test runner for Jest, Vitest and Playwright
 
 Usage:
   testfold [suites...] [options] [-- pass-through-args]
@@ -139,11 +149,28 @@ Options:
   --file, -f <path>       Filter by test file (repeat for multiple files);
                           a file matching no test in any selected suite
                           fails the run with exit code 2
+  --affected              Changed, failed and unfinished checks (default)
+  --failed                Retry failures including affected and unfinished checks
+  --full                  Ignore cached successes
+  --base <revision>       Also consider differences against this Git revision
+  --rebuild-index         Recreate the map from a full execution
+  --plan                  Print selection without commands or hooks
+  --explain               Print selection reasons before execution
+  --acknowledge <runId>   Only after reconciling external effects
   --dry-run               Print planned commands without executing
   --no-parallel           Run suites sequentially
   --fail-fast             Stop on first failure
   --help, -h              Show this help
   --version, -v           Show version
+
+Connecting a project:
+  See "Migrate a project" in the installed testfold README.
+  Use direct framework commands. Write JSON to TESTFOLD_RESULT_FILE.
+  For Vitest load testfold/vitest before its JSON reporter.
+  For browser and server tracing see testfold/playwright and testfold/server.
+  Use --plan to inspect a cold index, filters or incomplete coverage.
+  Run --full to compare. Use --rebuild-index after repairing missing inputs.
+  Never repeat an uncertain external action before reconciling it.
 
 Run artifacts:
   TESTFOLD_RUN on stderr identifies this run. Commands write their report
@@ -160,7 +187,7 @@ Pass-through Arguments:
   Arguments after -- are passed directly to test frameworks.
 
 Examples:
-  testfold                              Run all suites
+  testfold                              Check affected tests in all suites
   testfold unit integration             Run specific suites
   testfold --env staging                Run with staging environment
   testfold -c custom.config.ts          Use custom config

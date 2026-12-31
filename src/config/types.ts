@@ -24,7 +24,8 @@ export interface Suite {
   name: string;
 
   /** Parser type: jest, playwright, or custom */
-  type: 'jest' | 'playwright' | 'custom';
+  type: 'jest' | 'vitest' | 'playwright' | 'custom';
+  incremental?: false | import('../incremental/engine.js').Policy;
 
   /** Command to run the tests */
   command: string;
@@ -53,6 +54,8 @@ export interface Suite {
 
 /** Guard result returned by hooks to influence suite success */
 export interface GuardResult {
+  /** afterSuite only. The guard repeats an existing assertion failure and reports no independent fault. */
+  confirmsTestFailure?: boolean;
   ok: boolean;
   error?: string;
 }
@@ -113,6 +116,16 @@ export interface TestResult {
 }
 
 export interface SuiteResult {
+  selection?: {
+    reason: string;
+    executed: number;
+    reused: number;
+    skipped: number;
+    flaky: string[];
+    attempts: Record<string, string[]>;
+    attemptsFiles?: string[];
+    selected?: string[];
+  };
   name: string;
   passed: number;
   failed: number;
@@ -128,6 +141,8 @@ export interface SuiteResult {
   failedAssertions?: Pick<FailureDetail, 'testName' | 'filePath'>[];
   /** Test files the framework ran, when the parser could determine them */
   testFiles?: string[];
+  /** Vitest discovery directory for each reported file. */
+  fileDirectories?: Record<string, string[]>;
   /** Error category for semantic exit code determination */
   errorCategory?: ErrorCategory;
 }

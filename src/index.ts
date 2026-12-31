@@ -56,3 +56,6 @@ export {
   resolvePathPrefixes,
   type PathResolverOptions,
 } from './utils/path-resolver.js';
+
+export type { Engine, Check, Policy } from './incremental/engine.js';
+export { engine as resolveEngine } from './incremental/engine.js';

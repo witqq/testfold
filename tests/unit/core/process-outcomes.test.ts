@@ -167,6 +167,7 @@ describe('framework completion and report outcomes', () => {
       `export default ${JSON.stringify({ artifactsDir: artifacts, reporters: ['json'], suites: [{ name: 'framework', type: 'jest', resultFile: 'result.json', command: reportCommand(jestReport(1), 'process.exit(7)') }] })};`,
     );
     const child = spawnSync(process.execPath, [resolve('dist/cli/index.js'), '-c', configPath], {
+      cwd: environment.tempDir,
       encoding: 'utf8',
     });
     expect(child.status).toBe(2);

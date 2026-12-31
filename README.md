@@ -4,7 +4,7 @@
 [![npm](https://img.shields.io/npm/v/testfold)](https://www.npmjs.com/package/testfold)
 [![license](https://img.shields.io/npm/l/testfold)](LICENSE)
 
-Test runner designed for AI agent workflows. Runs Jest/Playwright suites and generates structured reports optimized for LLM consumption.
+Test runner designed for AI agent workflows. Runs Jest, Vitest and Playwright suites and generates structured reports optimized for LLM consumption.
 
 ## Why
 
@@ -20,7 +20,7 @@ When AI agents (Claude Code, Cursor, etc.) run tests, they face issues:
 - Runs all test suites with single `npm test` command
 - Generates `summary.json` - structured pass/fail data agents can parse instantly
 - Creates per-test markdown failure reports - clean error + stack trace, no ANSI codes
-- Supports Jest, Playwright, and custom parser modules
+- Supports Jest, [Vitest](docs/DEVELOPMENT.md#vitest), Playwright, and custom parser modules
 - Graceful error recovery - partial results extracted from failed runs
 
 ## Output
@@ -76,12 +76,68 @@ export default {
 } satisfies Config;
 ```
 
+## Migrate a project
+
+Start at the project root with Node.js 22.18 or newer. Install the candidate as a development dependency with the frameworks your project uses. The examples target Jest 30, Vitest 5 and Playwright 1.66. Keep the config in [Setup](#setup) in the root, adapt paths and run the local binary with `npx testfold --plan`. The plan loads project configuration, so keep imports free of side effects.
+
+### Connect the engines
+
+- **Jest** uses `type: 'jest'` and the JSON command in Setup. Keep test titles unique within each file and include parameters in names.
+- **Vitest** projects that used the Jest parser should change their suite to `{ name: 'components', type: 'vitest', command: 'vitest run', resultFile: 'components.json' }`. In `vitest.config.ts`, import `Attempts` as the default export of `testfold/vitest`. Set `test.reporters` to `[new Attempts(), ['json', { outputFile: process.env.TESTFOLD_RESULT_FILE }]]`. Keep assertion metadata enabled. Testfold needs both `testfoldAttempts` and `testfoldVitest`. Removing the reporter or filtering out its evidence can turn a failed assertion or a file-filtered run into exit 2. A CLI reporter override can replace the configured reporters. Use the local binary on the npm script PATH.
+- **Playwright** needs a private output directory per command. Playwright clears this directory. Never point it at a shared artifact root. For multiple projects set `incremental: { independentProjects: true }` only after checking project dependencies and setup. Repeated tests and ambiguous identities prevent exact selection. See [Trace browser and server code](#trace-browser-and-server-code) for E2E.
+- **Other engines** need a custom parser for outcomes. Supply `incremental.adapter` implementing the exported `Engine` for indexing. Return stable unique IDs, project-relative files, titles and attempts from `read`. Return exact arguments or `undefined` from `select`. Use the supplied writer for selection files so planning stays read-only. Implement `discover` for inventory changes and certify `singleAttempt` only if you can enforce it. See [Engine adapters](https://github.com/witqq/testfold/blob/master/docs/ARCHITECTURE.md#engine-adapters).
+
+Replace shell pipelines, environment prefixes and script wrappers with direct commands when possible. Use suite `env` for variables. Keep JSON and attachments under the generated paths in [Output](#output). If a wrapper changes the selection, set `TESTFOLD_SELECTION` before invoking Testfold. Opaque commands and explicit filters bypass reuse. Check wrappers that already consume `--base`. Testfold uses it for a Git revision. Forward engine flags after `--`.
+
+### Move setup and guards
+
+Start disposable services in `beforeSuite` and drain them in `afterSuite`. An entirely cached run skips execution hooks. Move mandatory checks outside the runner. A guard that expects every file on each run must use the current `result.testFiles` and `result.selection` for partial runs. Preserve a failed result if the engine returned different IDs. Compare full inventory only on a forced, unfiltered run. See [Guard Hooks](#guard-hooks).
+
+Testfold scans working files including uncommitted additions and deletions. Keep generated files under `artifactsDir`. Put source, lockfiles and build inputs inside the project root. Use rules such as `incremental: { rules: [{ input: 'schema/**', tests: 'tests/api/**' }] }` to add dependencies missing from imports. The scan excludes Git internals, installed package trees except selected install metadata, and artifact directories. Rebuild after local dependency patches. If external services, time, ignored inputs or runtime discovery can change outcomes without a tracked change, use `incremental: false` or run unfiltered with `--full`. Review [Retries and interrupted runs](#retries-and-interrupted-runs) before enabling retries or running external actions.
+
+A failed `afterSuite` check is an infrastructure failure (exit 2), even alongside failed assertions. A timeout still takes priority (3). If your guard only mirrors an existing assertion failure, remove that redundant check or return `{ ok: false, confirmsTestFailure: true }` for that case alone to retain exit 1. Never use this flag for cleanup, missing tests or other independent errors.
+
+### Reuse a programmatic runner
+
+Keep one `TestRunner` instance while the values captured by hooks, custom adapters and URL extractors stay fixed. A new instance with such functions starts cold. This also applies to `TestRunner.fromConfigFile()`. Passing `configPath` to `run()` cannot establish callback identity. Recreate the runner with fresh configuration when a captured value changes. Use a new process to reload imported modules. For reuse between invocations, run the CLI with stable project-local config files.
+
+If a local input changes while the CLI loads configuration, rerun on a stable tree. Keep config helpers inside the indexed root and outside generated directories. Declare dependencies on external services or mutable state through tracked inputs or disable caching for that suite. File checks cannot observe changes to a remote service or a closed-over variable.
+
+### Trace browser and server code
+
+Use `incremental: { coverage: true }` on the Playwright suite, `NODE_ENV=test`, Chromium and `use: { serviceWorkers: 'block' }`. Mount the suite's `TESTFOLD_COVERAGE_DIR` writable in the isolated Node test container. Use this same private directory for all attempts in the suite. Set the variable to the mounted path inside the container.
+
+```ts
+import { coverageFixture, coverageTest } from 'testfold/playwright';
+import { test as existing } from './fixtures.js';
+
+const options = {
+  trustedOrigins: [process.env.APP_ORIGIN!],
+  maps: { '/app.js': 'build/app.js.map' },
+};
+export const test = coverageTest(options);
+export const extended = existing.extend<{ testfoldCoverage: void }>(coverageFixture(options));
+```
+
+Allow only exact trusted HTTP(S) origins. Use adjacent local JS and v3 maps with embedded sourcesContent matching project files. All sources in an executed chunk count. In a separate test build with both test variables set, transform server modules with `instrument(code, relativeFile)` from `testfold/server`. Create one `serverCoverage()` per server process, wrap application requests with `coverage.request(req, res, handle)`, stop accepting requests, then await `coverage.close(drainJobs)` and process exit before the hook returns. Mark missing context or uncertain work with `coverage.incomplete()`. Cover shared initialization and non-function reads with rules. Keep instrumentation, maps and private reports out of production. For unsupported traffic, extra pages, workers or unbounded jobs disable reuse. See [the complete Docker example](https://github.com/witqq/testfold/blob/master/docs/TESTING.md#browser-and-node-coverage).
+
+### Diagnose selection
+
+Run `npx testfold --plan` before starting services. Compare the first unfiltered run with a second unchanged run, then edit an indirect dependency. Use `--explain` to see the reasons and provisional IDs before execution. Compare actual IDs in `selection.attempts` with `--full` on the same revision. A cold index, new files, unresolved imports, shared setup, changed environment and incomplete coverage can all expand the selection. For missing coverage check the attempt attachments, event mount and shutdown manifest. Use `--rebuild-index` after fixing the cause.
+
+Keep a stable working directory, suite list, environment and artifact root. SQLite history lives in `artifactsDir/.incremental`. A missing confirming run after artifact rotation makes the next run cold. Measure launch time including scanning, SQLite, browser startup and services. A smaller selection can still cost as much as a full run. Retain periodic unfiltered checks in CI.
+
 ## Usage
 
 Run `npx testfold` locally or use `testfold` in an npm script. Add `"test": "testfold"` to your package scripts to use `npm test`.
 
 ```bash
-testfold                              # Run all suites
+testfold                              # Check all suites incrementally
+testfold --plan                       # Inspect the selection without running hooks
+testfold --affected --explain         # Show the reasons and run the selection
+testfold --base main                  # Also include changes against main
+testfold --full                       # Run all tests in the requested scope
+testfold --rebuild-index              # Build a fresh index from a full run
 testfold unit e2e                     # Run specific suites
 testfold -e staging                   # Use staging environment
 testfold -r json                      # Override reporters
@@ -89,7 +145,7 @@ testfold -r console,json,timing-text  # Multiple reporters (comma-separated)
 testfold -r console -r json           # Multiple reporters (repeated flag)
 testfold -r ./my-reporter.ts          # Custom reporter from file
 testfold -g "auth"                    # Filter tests by name pattern
-testfold --grep "login" unit          # grep maps to --testNamePattern (Jest) or --grep (Playwright)
+testfold --grep "login" unit          # grep maps to --testNamePattern (Jest and Vitest) or --grep (Playwright)
 testfold --grep-invert "slow"         # Exclude tests matching pattern
 testfold -f auth.test.ts              # Run specific test file
 testfold -f auth.test.ts -f api.test.ts # Run multiple test files
@@ -97,6 +153,24 @@ testfold -- --testNamePattern="auth"  # Pass args to test framework
 testfold -- user                      # Path prefix resolution: "user" -> tests/unit/user.test.ts
 testfold --dry-run                    # Preview commands without executing
 ```
+
+### Incremental runs
+
+The first unfiltered run of an indexed suite executes all its tests. Later runs check working files, imports, configuration and environment before starting services. Explicit file, name and pass-through filters run as requested outside the index. Use `--full` for an independent comparison. See [selection and storage](docs/ARCHITECTURE.md#selection-and-storage) for trust boundaries and exclusions.
+
+The console and JSON `suites[].selection` separate executed tests from reused results and prior skips. Counts in `totals` come from the current invocation. A fully reused suite can succeed with no new passes. Check `exitCode` and `success`. An actual command that executes no assertions still fails. A missing report yields exit code 2 and zero confirmed executions even when a diagnostic failure appears in the summary.
+
+### Retries and interrupted runs
+
+Run `testfold --failed` after a fix. Testfold adds changed and unfinished checks to the failures from the latest matching index. Use the same suite selection and environment, without file or name filters. Unknown impact or a cold index can require the full suite.
+
+For safe, independent tests, set `incremental: { retrySafe: true, retries: 1, nativeRetriesDisabled: true }` on the suite. First verify that test code, framework settings and wrappers cannot repeat tests or override retry flags. Otherwise omit the declaration. Testfold makes no extra automatic attempts without a certified single invocation. The configured limit is zero to five retries per test in a run. Setting `retries`, even to zero, requires `nativeRetriesDisabled: true` and a supported command without pass-through arguments. To use native retries instead, omit the Testfold budget and configure the framework limit. Explicit filters disable automatic Testfold retries. Testfold records attempts when it can decode the filtered report. Place each dependent Playwright serial group in a dedicated file and set `groupByFile: true`. A blocked test can expand a retry to its whole file, including independent neighbors. The group shares the most restrictive remaining budget.
+
+Inspect `selection.attempts`, `selection.flaky` and `selection.attemptsFiles` in the suite summary. Each extra command has a separate log and JSON report. Playwright attempts retain raw statuses. A repeated expected failure under `test.fail()` is stable. Attempt statuses persist in the SQLite attempts table. Raw reports follow artifact rotation. Use `TESTFOLD_KEEP=1` to retain them.
+
+A stopped run can resume between safe independent file commands when the runner and child processes are gone. Open hooks, incomplete writer registration and pending coverage prevent early reuse. An interruption inside a single command leaves that command unverified.
+
+**External actions** require explicit configuration. Set `incremental: { external: true, nativeRetriesDisabled: true }` only after disabling every native retry and repeat, including per-test overrides. Use a single stable working directory, suite name and artifact root. Testfold cannot coordinate independent machines or protect effects in unrelated commands. Prefer an isolated test service with idempotency keys. Do not delete `.testfold-effects.sqlite` from the artifact root. An unresolved run blocks another invocation of the same suite across filters and cache rebuilds. Check the external system and any live processes before using `testfold --acknowledge <runId>`. That command **authorizes a new execution**. Use it only when safe. External suites reject automatic retries, `--failed` and pass-through arguments.
 
 ### Reporters
 
@@ -145,7 +219,7 @@ Run with: `testfold -e staging`
 
 ### Custom Parsers
 
-For test frameworks beyond Jest/Playwright:
+For other test frameworks, supply a custom parser. For exact selection also supply an [engine adapter](docs/ARCHITECTURE.md#engine-adapters).
 
 ```typescript
 // test-runner.config.ts
@@ -202,6 +276,8 @@ Use via CLI: `testfold -r ./reporters/slack.ts` or in config `reporters: ['conso
 
 ### Guard Hooks
 
+Execution hooks run only when there is work. Move checks that must always run outside Testfold. A changed import can register new cases. Jest and Vitest rediscover tests in affected files. The previous IDs in the plan are provisional for files listed under `rediscover`. Testfold checks whether all partial commands can be built before running hooks. Read `suite.env.TESTFOLD_PLAN` for an indexed command's mode and partial count. In `afterSuite`, check `result.selection?.selected` and the executed inventory instead of requiring every project file. Reused files do not appear in `testFiles`.
+
 Hooks can return a `GuardResult` to fail a suite even when all tests pass (e.g., leak detection):
 
 ```typescript
@@ -225,6 +301,10 @@ export default {
 Returning `void` or `undefined` is treated as success (backward compatible).
 
 ### File Filters
+
+Vitest matches literal path substrings without regard to case, relative to each project's discovery directory (`dir` or `root`). For example, `--file ADMIN.TEST.TS` can match `admin.test.ts`, while `--file admin.test.ts$` searches for a literal dollar sign. Set `type: 'vitest'` for wrapped commands. A Vitest file error such as a failed `afterAll` blocks retries even if an assertion also failed.
+
+For Vitest 5, enable `test.includeTaskLocation` in the Vitest config to select a declaration by line. Pass a full relative or absolute filename, for example `testfold components --file tests/lines.test.ts:2 --file tests/lines.test.ts:4`. The API accepts the same strings in `file`. Vitest selects the lines. Testfold checks the reported filename without the final numeric suffix. In a custom guard compare filenames to `result.testFiles` and leave line selection to Vitest. Ranges such as `:2-4` are unsupported.
 
 `--file` (`-f`) values are passed to Jest and Playwright as positional test-path filters, which the frameworks treat as regular expressions searched in each test file's path; Playwright also accepts a `:line` suffix. The frameworks combine several filters as a union, so testfold checks each requested filter after the run:
 
@@ -313,7 +393,7 @@ npm ci --no-audit --no-fund
 npm run verify
 ```
 
-`npm run verify` checks types, lint, unit and integration behavior, GitHub workflow contracts, and the exact npm candidate in an isolated consumer. Publishing is performed from an accepted GitHub Release asset through npm trusted publishing; it does not require an `NPM_TOKEN` repository secret.
+`npm run verify` checks types, lint, the forced full unit suite, integration behavior, real framework selection and retries, GitHub workflow contracts, and the exact npm candidate in an isolated consumer. Publishing is performed from an accepted GitHub Release asset through npm trusted publishing; it does not require an `NPM_TOKEN` repository secret.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for development expectations and [docs/RELEASE.md](docs/RELEASE.md) for the release procedure.
 

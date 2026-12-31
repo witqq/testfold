@@ -43,6 +43,8 @@ jobs:
         run: npm test
       - name: Run integration tests
         run: npm run test:integration
+      - name: Verify incremental selection and retries
+        run: npm run test:selection
 
   quality:
     name: Release-quality checks

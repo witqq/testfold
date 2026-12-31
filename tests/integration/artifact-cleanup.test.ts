@@ -263,7 +263,12 @@ describe('retention of command artifacts', () => {
       {
         artifactsDir: root,
         reporters: ['json'],
-        hooks: { afterSuite: async (_suite, result) => ({ ok: result.failed === 0 }) },
+        hooks: {
+          afterSuite: async (_suite, result) => ({
+            ok: result.failed === 0,
+            confirmsTestFailure: true,
+          }),
+        },
         suites: [
           {
             name: 'checks',

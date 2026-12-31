@@ -1,0 +1,144 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { randomUUID } from 'node:crypto';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { createRequire } from 'node:module';
+import { emit } from './events.js';
+
+function testOnly() {
+  const dir = process.env.TESTFOLD_COVERAGE_DIR;
+  if (process.env.NODE_ENV !== 'test' || !dir)
+    throw Error(
+      'Testfold instrumentation requires NODE_ENV=test and a private TESTFOLD_COVERAGE_DIR',
+    );
+  return dir;
+}
+const key = Symbol.for('testfold.hit');
+type Runtime = typeof globalThis & { [key]?: (file: string) => void };
+export function serverCoverage() {
+  const dir = testOnly();
+  const runtime = globalThis as Runtime;
+  if (runtime[key]) throw Error('Coverage already active');
+  const instance = randomUUID();
+  const context = new AsyncLocalStorage<{ id: string; open: boolean; seen: Set<string> }>();
+  let active = 0,
+    closed = false;
+  const manifest: string[] = [];
+  let lost = false;
+  function record(kind: string, id?: string, files?: string[]) {
+    try {
+      manifest.push(emit(dir, kind, id, files));
+    } catch (error) {
+      lost = true;
+      throw error;
+    }
+  }
+  const incomplete = () => record('incomplete');
+  emit(dir, 'open', instance);
+  runtime[key] = (file) => {
+    const scope = context.getStore();
+    if (!scope?.open || closed) return incomplete();
+    if (!scope.seen.has(file)) {
+      record('hit', scope.id, [file]);
+      scope.seen.add(file);
+    }
+  };
+  return {
+    request<T>(req: IncomingMessage, res: ServerResponse, handle: () => T) {
+      const id = req.headers['x-testfold-id'];
+      if (closed || typeof id !== 'string' || !/^[0-9a-f-]{36}$/.test(id)) {
+        incomplete();
+        return handle();
+      }
+      const scope = { id, open: true, seen: new Set<string>() };
+      active++;
+      const finish = () => {
+        if (!scope.open) return;
+        active--;
+        scope.open = false;
+        if (res.writableFinished) record('request', id);
+        else incomplete();
+      };
+      res.once('finish', finish);
+      res.once('close', finish);
+      return context.run(scope, handle);
+    },
+    incomplete,
+    async close(drain: () => Promise<void>) {
+      await drain();
+      if (active || closed) incomplete();
+      closed = true;
+      if (lost) return;
+      emit(dir, 'close', instance, [], [], manifest);
+    },
+  };
+}
+
+// Transform only application modules in a separate test build. Runtime counters
+// are process-local and synchronous so a late callback cannot silently lose a hit.
+export function instrument(code: string, file: string) {
+  testOnly();
+  if (!file || file.startsWith('/') || file.includes('..') || file.includes('\\'))
+    throw Error('Use a project-relative source path');
+  const ts = createRequire(import.meta.url)('typescript') as typeof import('typescript');
+  const output = ts.transpileModule(code, {
+    fileName: file,
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
+    transformers: {
+      before: [
+        (ctx) => {
+          const f = ctx.factory;
+          const hit = () =>
+            f.createExpressionStatement(
+              f.createCallExpression(
+                f.createElementAccessExpression(
+                  f.createIdentifier('globalThis'),
+                  f.createCallExpression(
+                    f.createPropertyAccessExpression(f.createIdentifier('Symbol'), 'for'),
+                    undefined,
+                    [f.createStringLiteral('testfold.hit')],
+                  ),
+                ),
+                undefined,
+                [f.createStringLiteral(file)],
+              ),
+            );
+          const visit: import('typescript').Visitor = (node) => {
+            if (ts.isBlock(node) && node.parent && ts.isFunctionLike(node.parent)) {
+              const block = ts.visitEachChild(node, visit, ctx);
+              const statements = [...block.statements];
+              let i = 0;
+              while (i < statements.length) {
+                const stmt = statements[i]!;
+                if (!ts.isExpressionStatement(stmt) || !ts.isStringLiteral(stmt.expression)) break;
+                i++;
+              }
+              statements.splice(i, 0, hit());
+              return f.updateBlock(block, statements);
+            }
+            if (ts.isArrowFunction(node) && !ts.isBlock(node.body)) {
+              const arrow = ts.visitEachChild(node, visit, ctx);
+              return f.updateArrowFunction(
+                arrow,
+                arrow.modifiers,
+                arrow.typeParameters,
+                arrow.parameters,
+                arrow.type,
+                arrow.equalsGreaterThanToken,
+                f.createBlock([
+                  hit(),
+                  f.createReturnStatement(arrow.body as import('typescript').Expression),
+                ]),
+              );
+            }
+            return ts.visitEachChild(node, visit, ctx);
+          };
+          return (root) => ts.visitEachChild(root, visit, ctx);
+        },
+      ],
+    },
+  });
+  return (
+    'if(process.env.NODE_ENV!=="test"||!process.env.TESTFOLD_COVERAGE_DIR)throw Error("Test-only build");\n' +
+    output.outputText
+  );
+}

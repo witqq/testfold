@@ -19,7 +19,18 @@ import type { Reporter } from '../reporters/types.js';
 import { loadCustomReporter, isReporterPath } from '../reporters/custom.js';
 import { finishRun, prepareSuite, startRun } from './run-artifacts.js';
 
+import { randomUUID } from 'node:crypto';
+import { cliLoads } from '../incremental/inputs.js';
+import { Session } from '../incremental/session.js';
 export interface RunOptions {
+  full?: boolean;
+  failed?: boolean;
+  affected?: boolean;
+  plan?: boolean;
+  explain?: boolean;
+  base?: string;
+  rebuildIndex?: boolean;
+  acknowledge?: string;
   /** Identify an application-specific partial selection in addition to CLI filters. */
   selection?: string;
   /** Retain all artifacts for this invocation. */
@@ -50,6 +61,7 @@ export interface RunOptions {
 
 export class TestRunner {
   private config: ValidatedConfig;
+  private readonly instance = randomUUID();
   private cwd: string;
   private configPath?: string;
 
@@ -91,7 +103,7 @@ export class TestRunner {
     // Load environment-specific .env file
     let envFileVars: Record<string, string> = {};
     if (options.env) {
-      const envResult = loadEnvFile(options.env, cwd);
+      const envResult = loadEnvFile(options.env, cwd, {});
       envFileVars = envResult.env;
     }
 
@@ -104,64 +116,102 @@ export class TestRunner {
         : this.config.suites;
 
     if (!suitesToRun.length) throw new Error(`No matching suites found: ${suiteNames?.join(', ')}`);
-    const run = await startRun(resolve(cwd, this.config.artifactsDir), suitesToRun, {
-      ...options,
-      cwd,
-      configPath: options.configPath ?? this.configPath,
-    });
-    const context = { runId: run.runId, runDir: run.runDir };
-    let orchestrator: Orchestrator | undefined;
-    let results: AggregatedResults | undefined;
-    let jsonReporter: JsonReporter | undefined;
-    let consoleReporter: ConsoleReporter | null;
+    const verifyLoad = cliLoads.get(this);
+    const session = new Session(
+      this.config,
+      resolve(cwd),
+      {
+        ...options,
+        configPath: options.configPath ?? this.configPath,
+      },
+      verifyLoad ? undefined : this.instance,
+    );
     try {
-      options.onRunStart?.({ ...context });
-      const artifactsDir = resolve(run.runDir, 'artifacts');
-
-      // Create reporters (use override if provided)
-      const reporterNames =
-        options.reporter && options.reporter.length > 0 ? options.reporter : this.config.reporters;
-      const output = await this.createReporters(artifactsDir, reporterNames, cwd);
-      consoleReporter = output.consoleReporter;
-      jsonReporter = output.jsonReporter;
-
-      // Create and run orchestrator
-      const effectiveConfig: ValidatedConfig = {
-        ...this.config,
-        artifactsDir,
-        suites: await Promise.all(suitesToRun.map((s) => prepareSuite(context, s))),
-        ...(options.parallel !== undefined ? { parallel: options.parallel } : {}),
-        ...(options.failFast !== undefined ? { failFast: options.failFast } : {}),
-      };
-      orchestrator = new Orchestrator({
-        config: effectiveConfig,
-        run: context,
-        reporters: output.reporters,
-        environment: options.env,
+      await session.plan(suitesToRun);
+      verifyLoad?.(resolve(cwd, this.config.artifactsDir));
+      if (options.plan || options.explain)
+        for (const s of suitesToRun)
+          console.log(JSON.stringify({ suite: s.name, ...session.report(s) }));
+      if (options.plan)
+        return {
+          runId: '',
+          runDir: '',
+          suites: [],
+          success: true,
+          exitCode: 0,
+          passRate: 100,
+          totals: { passed: 0, failed: 0, skipped: 0, duration: 0 },
+        };
+      const run = await startRun(resolve(cwd, this.config.artifactsDir), suitesToRun, {
+        ...options,
+        ...(session.partial
+          ? { selection: JSON.stringify(suitesToRun.map((s) => session.report(s).selected)) }
+          : {}),
         cwd,
-        passThrough: options.passThrough,
-        envFileVars,
-        grep: options.grep,
-        grepInvert: options.grepInvert,
-        file: options.file,
+        configPath: options.configPath ?? this.configPath,
       });
+      const context = { runId: run.runId, runDir: run.runDir };
+      let orchestrator: Orchestrator | undefined;
+      let results: AggregatedResults | undefined;
+      let jsonReporter: JsonReporter | undefined;
+      let consoleReporter: ConsoleReporter | null;
+      try {
+        options.onRunStart?.({ ...context });
+        const artifactsDir = resolve(run.runDir, 'artifacts');
 
-      results = await orchestrator.run();
-      await jsonReporter?.onComplete(results);
-    } catch (error) {
-      const failure = orchestrator?.infrastructureFailure();
-      await finishRun(run, failure);
-      if (failure && !results) await jsonReporter?.onComplete({ ...failure, ...context });
-      throw error;
+        // Create reporters (use override if provided)
+        const reporterNames =
+          options.reporter && options.reporter.length > 0
+            ? options.reporter
+            : this.config.reporters;
+        const output = await this.createReporters(artifactsDir, reporterNames, cwd);
+        consoleReporter = output.consoleReporter;
+        jsonReporter = output.jsonReporter;
+
+        // Create and run orchestrator
+        const effectiveConfig: ValidatedConfig = {
+          ...this.config,
+          artifactsDir,
+          suites: await Promise.all(suitesToRun.map((s) => prepareSuite(context, s))),
+          ...(options.parallel !== undefined ? { parallel: options.parallel } : {}),
+          ...(options.failFast !== undefined ? { failFast: options.failFast } : {}),
+        };
+        await session.start(effectiveConfig.suites, run.runId);
+        orchestrator = new Orchestrator({
+          session,
+          config: effectiveConfig,
+          run: context,
+          reporters: output.reporters,
+          environment: options.env,
+          cwd,
+          passThrough: options.passThrough,
+          envFileVars,
+          grep: options.grep,
+          grepInvert: options.grepInvert,
+          file: options.file,
+        });
+
+        results = await orchestrator.run();
+        session.finish(results);
+        await jsonReporter?.onComplete(results);
+      } catch (error) {
+        const failure = orchestrator?.infrastructureFailure();
+        await finishRun(run, failure);
+        if (failure) await jsonReporter?.onComplete({ ...failure, ...context });
+        throw error;
+      }
+      try {
+        await finishRun(run, results);
+        session.published(results, run.runId);
+      } catch (error) {
+        await jsonReporter?.onComplete({ ...orchestrator.infrastructureFailure(), ...context });
+        throw error;
+      }
+      await consoleReporter?.onComplete(results);
+      return { ...results, ...context };
+    } finally {
+      session.close();
     }
-    try {
-      await finishRun(run, results);
-    } catch (error) {
-      await jsonReporter?.onComplete({ ...orchestrator.infrastructureFailure(), ...context });
-      throw error;
-    }
-    await consoleReporter?.onComplete(results);
-    return { ...results, ...context };
   }
 
   private async createReporters(artifactsDir: string, reporterNames: string[], cwd: string) {

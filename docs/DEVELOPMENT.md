@@ -199,3 +199,20 @@ Use `TESTFOLD_KEEP=1 npm test` or `{ keep: true }` at launch to preserve a run a
 - Follow [../CONTRIBUTING.md](../CONTRIBUTING.md) for contributions and [RELEASE.md](RELEASE.md) for releases.
 
 Pushes, pull requests, tags, GitHub Releases, and npm publication are separate operator actions.
+
+### Vitest
+
+Use `type: 'vitest'` with Vitest 5. Its JSON output uses the Jest parser. Put the Testfold reporter before JSON to include native retry counts. The reporter reads `test.attempts()` and adds ordered `testfoldAttempts` statuses to assertion metadata. Preserve `testfoldVitest` too. It carries the discovery directory and a failure flag for module, nested suite and unhandled errors. An empty message cannot prove a successful teardown.
+
+```ts
+import { defineConfig } from 'vitest/config';
+import Attempts from 'testfold/vitest';
+
+export default defineConfig({
+  test: {
+    reporters: [new Attempts(), ['json', { outputFile: process.env.TESTFOLD_RESULT_FILE }]],
+  },
+});
+```
+
+Run this configuration with `vitest run`. Keep the JSON reporter's metadata enabled. Testfold treats missing retry counts as unknown. To check the adapter contracts in the Testfold repository, run `npm run test:engines`.

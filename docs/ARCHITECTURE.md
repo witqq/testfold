@@ -2,7 +2,7 @@
 
 ## Overview
 
-testfold is a unified test runner that orchestrates multiple test frameworks (Jest, Playwright) with parallel execution and detailed failure reporting.
+testfold is a unified test runner that orchestrates multiple test frameworks (Jest, Vitest, Playwright) with parallel execution and detailed failure reporting.
 
 ## Layer Structure
 
@@ -112,7 +112,7 @@ interface Config {
 
 interface Suite {
   name: string;
-  type: 'jest' | 'playwright' | 'custom';
+  type: 'jest' | 'vitest' | 'playwright' | 'custom';
   command: string;
   resultFile: string;
   logFile?: string;
@@ -155,6 +155,21 @@ interface Reporter {
 ```
 
 ## Extension Points
+
+### Engine adapters
+
+Use `resolveEngine(suite)` from `testfold` to get the adapter for a recognized framework command. A custom suite can provide `incremental.adapter` alongside its parser. The runner combines the process status and parser outcome. The adapter maps the report to selectable tests. It may read the report directly when a custom parser omits individual results.
+
+- `read(result, cwd)` returns one `Check` per test. Supply a stable unique ID within the suite, project-relative file, title hierarchy, duration in milliseconds, final status and ordered attempt statuses. Keep secrets out of names and IDs. Mark `known` false if native retries cannot be counted.
+- `select(tests, all, dir)` receives a nonempty subset of the same inventory objects for one file. Return argument strings for exactly those tests, or `undefined` when the framework cannot distinguish them. During planning, use the supplied fourth argument to defer writing `selection.txt` in the supplied directory. Treat the directory as symbolic until execution. Keep planning free of side effects. Jest and Vitest match different title separators. Playwright uses a project-qualified test list.
+- `discover(file, all)` can select a file without restricting test names. This lets newly generated cases run after imported data changes. Only declare `fixedInventory: true` if a dependency change cannot change the test inventory. Without either capability the planner widens the run.
+- `singleAttempt(suite)` may supply flags for one invocation without native retries. Return `undefined` when this cannot be guaranteed. The built-in adapters require the project to certify `nativeRetriesDisabled`. Check test-level overrides before doing so.
+
+Report interpretation and permission to append selectors are separate decisions. The suite type and executable identify Vitest even when flags prevent analysis of the entire command. Validate each file filter against its own framework's inventory before combining matches. A Vitest file error is independent of assertion failures. An independent guard failure also overrides an assertion failure, while a timeout remains authoritative. See [guard migration](../README.md#move-setup-and-guards).
+
+Built-in adapters accept direct commands such as `npx playwright test`, `vitest run` and `jest`. Use simple commands with configuration in the framework config file. Positional file filters, shell wrappers, unrecognized options and repeat flags such as `--repeats` or `--repeat-each` disable built-in selection. Supply an adapter for other forms. Before declaring `nativeRetriesDisabled`, also exclude test-level repeats and retry overrides. The reader rejects duplicate identities and Playwright `repeatEach` above one. With several Playwright projects, only set `incremental.independentProjects: true` after checking that no project needs another project's setup or teardown. This enables `--no-deps` for targeted commands. Otherwise the adapter rejects the ambiguous inventory.
+
+See [the real engine checks](../tests/scripts/engines.mjs) for a round trip from report to selected command.
 
 ### Custom Parsers
 
@@ -248,3 +263,13 @@ Commands can overlap even for identical selections. Testfold locks history only 
 - Completion diagnostics preserve partial assertion counts. Aggregate success requires every suite to succeed and its semantic exit code to be zero; consumers must not infer success from assertion counts alone.
 - Invalid custom categories or file metadata fail before downstream filter/reporter consumption. Incomplete process results leave file inventories unknown, so partial output cannot establish an unmatched-file failure.
 - A custom reporter exception or history lock failure rejects `run()` and the CLI exits with code 2. When available, the JSON reporter records the infrastructure failure. The console prints its final `TESTFOLD_RESULT:` line only after history publication succeeds. Failures to move or delete obsolete directories produce warnings.
+
+## Selection and storage
+
+The runner plans before setup. Its session compares a project snapshot with the latest generation for this host, working directory, config, environment, suite set and suite. It hashes file content, configuration and environment, including uncommitted files. It follows JS and TS imports in both dependency graphs. Add suite rules for dependencies outside the import graph, for example `incremental: { rules: [{ input: 'templates/**', tests: 'tests/mail/**' }] }`. Paths are relative to the project root. Rules add edges. Shared setup or custom resolution settings detected in project sources or JSON can widen any source change to the full suite, even when only one test directly imports the changed helper. New or missing files, changed test inventory, global inputs, unmapped changes or uncertain imports can force the entire suite.
+
+Keep source, configuration and build inputs in the working directory. Use a dedicated artifact directory. The scan excludes that directory, Git internals, installed packages and local agent workspaces. Keep lockfiles and install metadata current. Treat dependencies outside the snapshot, external services, mutable databases and non-file inputs as untrusted. Set `incremental: false` or run with `--full` when they can change independently. Avoid secrets in test titles, file paths and IDs. Keep reports and the local database private.
+
+Only the single-use CLI checks local file membership and change times across configuration import and planning. API configurations with callbacks rely on a per-runner identity because validation wrappers and function text can hide captured values. Keep those values stable within an instance. This affects the fingerprint, leaving external effect reservations independent of the cache version.
+
+SQLite lives in `<artifactsDir>/.incremental/v1.sqlite`. Each writer has its own generation. A prepared snapshot is usable only with its matching final run record. A missing, corrupt or incompatible snapshot triggers a cold run. Storage failures can fail the command. Keep the old database when diagnosing a failure. An unfiltered `--rebuild-index` regenerates the graph. Existing reports rotate independently. Use `npm run test:incremental` in this repository to check real working tree changes, publication and hook behavior.

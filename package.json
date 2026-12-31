@@ -2,7 +2,7 @@
   "name": "testfold",
   "version": "0.5.0",
   "packageManager": "npm@11.19.1",
-  "description": "Unified test runner with Jest and Playwright support, parallel execution, and detailed failure reporting",
+  "description": "Unified test runner with incremental Jest, Vitest and Playwright support, parallel execution, and detailed failure reporting",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -12,7 +12,22 @@
   "exports": {
     ".": {
       "import": "./dist/index.js",
-      "types": "./dist/index.d.ts"
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./playwright": {
+      "types": "./dist/instrumentation/playwright.d.ts",
+      "default": "./dist/instrumentation/playwright.js"
+    },
+    "./server": {
+      "types": "./dist/instrumentation/server.d.ts",
+      "import": "./dist/instrumentation/server.js",
+      "default": "./dist/instrumentation/server.js"
+    },
+    "./vitest": {
+      "types": "./dist/incremental/vitest.d.ts",
+      "import": "./dist/incremental/vitest.js",
+      "default": "./dist/incremental/vitest.js"
     }
   },
   "files": [
@@ -31,8 +46,13 @@
     "format:check": "prettier --check .",
     "check:workflows": "node scripts/check-workflows.mjs",
     "pack:check": "npm run build && node scripts/check-package.mjs",
-    "verify": "npm run build && npm run lint && npm test && npm run test:integration && npm run check:workflows && node scripts/check-package.mjs",
-    "prepack": "npm run build"
+    "verify": "npm run build && npm run lint && npm test -- --full && npm run test:integration && npm run test:selection && npm run check:workflows && node scripts/check-package.mjs",
+    "prepack": "npm run build",
+    "test:selection": "node tests/scripts/engines.mjs && node tests/scripts/incremental.mjs && node tests/scripts/retry.mjs",
+    "test:incremental": "npm run build && node tests/scripts/incremental.mjs",
+    "test:docker": "npm run build && node tests/scripts/docker-e2e.mjs",
+    "test:engines": "npm run build && node tests/scripts/engines.mjs",
+    "test:retry": "npm run build && node tests/scripts/retry.mjs"
   },
   "keywords": [
     "test",
@@ -63,18 +83,20 @@
     "dotenv": "^17.4.2",
     "minimist": "^1.2.8",
     "tsx": "^4.23.13",
+    "typescript": "^6.0.3",
     "zod": "^4.5.4"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
+    "@playwright/test": "1.66.1",
     "@types/minimist": "^1.2.5",
     "@types/node": "^26.4.1",
     "eslint": "^10.10.0",
     "jest": "^30.5.1",
     "prettier": "^3.9.6",
     "ts-jest": "^29.4.12",
-    "typescript": "^6.0.3",
     "typescript-eslint": "^8.69.0",
+    "vitest": "5.1.2",
     "yaml": "2.9.0"
   },
   "allowScripts": {

@@ -6,6 +6,14 @@ import minimist from 'minimist';
 
 export interface ParsedArgs {
   suites: string[];
+  full: boolean;
+  failed: boolean;
+  affected: boolean;
+  plan: boolean;
+  explain: boolean;
+  base?: string;
+  rebuildIndex: boolean;
+  acknowledge?: string;
   config?: string;
   env?: string;
   parallel: boolean;
@@ -32,12 +40,23 @@ export function parseArgs(argv: string[]): ParsedArgs {
   // Split args at -- separator
   const separatorIndex = argv.indexOf('--');
   const cliArgs = separatorIndex === -1 ? argv : argv.slice(0, separatorIndex);
-  const passThrough =
-    separatorIndex === -1 ? [] : argv.slice(separatorIndex + 1);
+  const passThrough = separatorIndex === -1 ? [] : argv.slice(separatorIndex + 1);
 
   const args = minimist(cliArgs, {
-    string: ['config', 'env', 'reporter', 'grep', 'grep-invert', 'file'],
-    boolean: ['parallel', 'fail-fast', 'help', 'version', 'dry-run'],
+    string: ['base', 'acknowledge', 'config', 'env', 'reporter', 'grep', 'grep-invert', 'file'],
+    boolean: [
+      'full',
+      'affected',
+      'failed',
+      'plan',
+      'explain',
+      'rebuild-index',
+      'parallel',
+      'fail-fast',
+      'help',
+      'version',
+      'dry-run',
+    ],
     alias: {
       c: 'config',
       e: 'env',
@@ -53,13 +72,23 @@ export function parseArgs(argv: string[]): ParsedArgs {
   });
 
   return {
+    full: args.full,
+    failed: args.failed,
+    affected: args.affected,
+    plan: args.plan,
+    explain: args.explain,
+    base: args.base,
+    rebuildIndex: args['rebuild-index'],
+    acknowledge: args.acknowledge,
     suites: args._ as string[],
     config: args.config,
     env: args.env,
     parallel: args.parallel && !args['no-parallel'],
     parallelOverride: cliArgs.includes('--no-parallel')
       ? false
-      : cliArgs.includes('--parallel') ? true : undefined,
+      : cliArgs.includes('--parallel')
+        ? true
+        : undefined,
     failFast: args['fail-fast'] ?? false,
     help: args.help ?? false,
     version: args.version ?? false,
@@ -84,5 +113,10 @@ function parseStringList(value: string | string[] | undefined): string[] {
 function parseReporterArg(value: string | string[] | undefined): string[] {
   if (!value) return [];
   const values = Array.isArray(value) ? value : [value];
-  return values.flatMap((v) => v.split(',').map((s) => s.trim()).filter(Boolean));
+  return values.flatMap((v) =>
+    v
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean),
+  );
 }

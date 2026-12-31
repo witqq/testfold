@@ -20,7 +20,11 @@ export interface EnvLoadResult {
  * @param cwd - Working directory to resolve paths from
  * @returns Loaded environment variables
  */
-export function loadEnvFile(environment: string, cwd: string): EnvLoadResult {
+export function loadEnvFile(
+  environment: string,
+  cwd: string,
+  target: NodeJS.ProcessEnv = process.env,
+): EnvLoadResult {
   // Try common env file patterns
   const patterns = [
     `.env.${environment}`,
@@ -32,7 +36,7 @@ export function loadEnvFile(environment: string, cwd: string): EnvLoadResult {
   for (const pattern of patterns) {
     const envPath = resolve(cwd, pattern);
     if (existsSync(envPath)) {
-      const result = dotenvConfig({ path: envPath, quiet: true });
+      const result = dotenvConfig({ path: envPath, quiet: true, processEnv: target });
       if (!result.error && result.parsed) {
         return {
           env: result.parsed,

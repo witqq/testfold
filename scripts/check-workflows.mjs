@@ -34,6 +34,7 @@ assertStepRun(testJob, 'npm ci --no-audit --no-fund');
 assertStepRun(testJob, 'npm run build');
 assertStepRun(testJob, 'npm test');
 assertStepRun(testJob, 'npm run test:integration');
+assertStepRun(testJob, 'npm run test:selection');
 
 const qualityJob = requireRecord(ci.jobs?.quality, 'CI quality job');
 assert(qualityJob.needs === 'test', 'release-quality checks follow runtime tests');

@@ -1,0 +1,580 @@
+import { mkdirSync, readFileSync, existsSync, writeFileSync } from 'node:fs';
+import { resolve, join, dirname, basename } from 'node:path';
+import { hostname } from 'node:os';
+import type { Suite, Config, SuiteResult, AggregatedResults } from '../config/types.js';
+import type { RunOptions } from '../core/runner.js';
+import { hash, engine, checkSchema, type Check, type Engine, type Policy } from './engine.js';
+import {
+  choose,
+  snapshot,
+  full,
+  withGroups,
+  type Index,
+  type Plan,
+  type Inputs,
+} from './inputs.js';
+import { Effects } from './effects.js';
+import { History } from './history.js';
+import { collect } from '../instrumentation/collect.js';
+
+type Invoke = (suite: Suite, args: string[]) => Promise<SuiteResult>;
+type Prepared = { tests: Check[]; args: string[]; list?: string; discover: boolean };
+type Job = {
+  commands?: Prepared[];
+  family: string;
+  environment: string;
+  plan: Plan;
+  previous?: Index;
+  policy: Policy;
+  adapter?: Engine;
+  scope: string;
+  seq?: number;
+  next?: Index;
+  dir?: string;
+  single?: string[];
+  checks?: Check[];
+};
+const selected = (o: RunOptions) =>
+  !!(
+    o.file?.length ||
+    o.grep ||
+    o.grepInvert ||
+    o.passThrough?.length ||
+    o.selection ||
+    process.env.TESTFOLD_SELECTION
+  );
+function batches(tests: Check[]) {
+  const byFile = new Map<string, Check[]>();
+  for (const t of tests) {
+    if (!byFile.has(t.file)) byFile.set(t.file, []);
+    byFile.get(t.file)!.push(t);
+  }
+  return [...byFile.values()];
+}
+
+// Resolve every partial command before reserving history or entering hooks.
+// Defer only the private output directory, which does not exist for --plan.
+const placeholder = '__TESTFOLD_SELECTION__';
+function prepare(job: Job) {
+  const { plan, previous, adapter } = job;
+  if (!plan.selected || !previous || !adapter) return;
+  job.commands = [];
+  for (const tests of batches(plan.selected)) {
+    const file = tests[0]!.file;
+    const discover = !!plan.rediscover?.includes(file) && !adapter.fixedInventory;
+    let list: string | undefined;
+    let args: string[] | undefined;
+    if (discover) args = adapter.discover?.(file, previous.tests);
+    else
+      args = adapter.select(tests, previous.tests, placeholder, (_, data) => {
+        list = data;
+      });
+    if (!args) return full('Cannot isolate identities');
+    job.commands.push({ tests, args, list, discover });
+  }
+  return undefined;
+}
+
+// A later infrastructure error must not erase earlier assertions or their identities.
+function combine(results: SuiteResult[], selection: SuiteResult['selection']): SuiteResult {
+  const last = results.at(-1)!;
+  if (results.length === 1) return { ...last, selection };
+  return {
+    ...last,
+    selection,
+    success: results.every((r) => r.success),
+    passed: results.reduce((n, r) => n + r.passed, 0),
+    failed: results.reduce((n, r) => n + r.failed, 0),
+    skipped: selection?.selected ? 0 : results.reduce((n, r) => n + r.skipped, 0),
+    duration: results.reduce((n, r) => n + r.duration, 0),
+    failures: results.flatMap((r) => r.failures),
+    testFiles: results.every((r) => r.testFiles)
+      ? [...new Set(results.flatMap((r) => r.testFiles!))]
+      : undefined,
+    testResults: results.flatMap((r) => r.testResults ?? []).filter((t) => t.status !== 'skipped'),
+    failedAssertions: results.flatMap((r) => r.failedAssertions ?? []),
+    errorCategory:
+      results.find((r) => r.errorCategory === 'timeout')?.errorCategory ??
+      results.find((r) => r.errorCategory === 'infra_error')?.errorCategory ??
+      results.find((r) => !r.success)?.errorCategory ??
+      'none',
+  };
+}
+
+function flaky(test: Check, attempts = test.attempts) {
+  return (
+    test.status === 'passed' &&
+    attempts.length > 1 &&
+    attempts.some((a) => a !== 'skipped' && a !== (test.expectedStatus ?? 'passed'))
+  );
+}
+
+export class Session {
+  private jobs = new Map<string, Job>();
+  private history?: History;
+  private effects?: Effects;
+  private inputs?: Inputs;
+  private root: string;
+  constructor(
+    private config: Config,
+    private cwd: string,
+    private options: RunOptions,
+    private instance?: string,
+  ) {
+    this.root = resolve(cwd, config.artifactsDir);
+  }
+  close() {
+    this.effects?.close();
+    this.history?.close();
+  }
+  async plan(suites: Suite[]) {
+    const o = this.options;
+    if (o.failed && (selected(o) || o.full || o.rebuildIndex))
+      throw Error('Use --failed without explicit test filters or a forced full run');
+    const environment = Object.entries(process.env)
+      .filter(
+        ([k]) =>
+          !/^(_|SHLVL|OLDPWD|npm_config_argv|npm_lifecycle_script|TESTFOLD_KEEP|CODEX_.*|TERM_SESSION_ID)$/.test(
+            k,
+          ),
+      )
+      .sort();
+    for (const s of suites) {
+      const policy = s.incremental || {};
+      const family = hash([
+        hostname(),
+        this.cwd,
+        o.configPath,
+        o.env,
+        suites.map((x) => [x.name, x.type]).sort(),
+        s.name,
+        s.type,
+      ]);
+      const scope = hash([this.cwd, s.name]);
+      const envFile = o.env && s.environments?.[o.env]?.envFile;
+      const extra = [o.configPath, envFile].map((f) =>
+        f && existsSync(resolve(this.cwd, f))
+          ? hash(readFileSync(resolve(this.cwd, f), 'utf8'))
+          : null,
+      );
+      // Serialized functions cannot identify captured data or validated wrappers.
+      const callbacks =
+        this.config.hooks ||
+        policy.adapter ||
+        Object.values(s.environments ?? {}).some((env) => env.urlExtractor);
+      const fingerprint = hash([
+        'config-v2',
+        callbacks ? this.instance : undefined,
+        extra,
+        s,
+        this.config.hooks,
+        this.config.testsDir,
+        this.config.parallel,
+        this.config.failFast,
+        o.parallel,
+        o.failFast,
+        readFileSync(new URL('../../package.json', import.meta.url), 'utf8'),
+        environment,
+        process.version,
+        process.platform,
+        process.arch,
+      ]);
+      const adapter = engine(s);
+      const job: Job = {
+        family,
+        scope,
+        environment: fingerprint,
+        policy,
+        adapter,
+        plan: full('Unindexed command or explicit filters'),
+      };
+      job.single = adapter?.singleAttempt?.(s);
+      if (
+        policy.retries !== undefined &&
+        (!job.single ||
+          o.passThrough?.length ||
+          (o.file && [o.file].flat().some((v) => v.startsWith('-'))))
+      )
+        throw Error('A retry budget requires a certified single attempt and no pass-through flags');
+      if (
+        policy.external &&
+        (o.failed ||
+          policy.retries ||
+          policy.retrySafe ||
+          !job.single ||
+          o.passThrough?.length ||
+          (o.file && [o.file].flat().some((v) => v.startsWith('-'))))
+      )
+        throw Error(
+          'External actions require a certified single attempt, without retry or pass-through flags',
+        );
+      this.jobs.set(s.name, job);
+      if (!adapter || selected(o)) continue;
+      this.history ??= new History(this.root, !!o.plan);
+      job.previous = await this.history.previous(family);
+      this.inputs ??= snapshot(
+        this.cwd,
+        this.root,
+        o.base,
+        o.rebuildIndex ? undefined : job.previous?.inputs,
+      );
+      job.plan =
+        o.full || o.rebuildIndex || policy.external
+          ? full('Forced full run')
+          : choose(job.previous, this.inputs, fingerprint, policy);
+      const fallback = prepare(job);
+      if (fallback) {
+        job.plan = fallback;
+        job.commands = undefined;
+      }
+    }
+  }
+  report(s: Suite) {
+    const p = this.jobs.get(s.name)!.plan;
+    return {
+      reason: p.reason,
+      rediscover: p.rediscover,
+      reused: p.reused,
+      skipped: p.skipped,
+      selected: p.selected?.map((t) => t.id),
+      tests: p.selected?.map((t) => ({
+        id: t.id,
+        file: t.file,
+        project: t.project,
+        titles: t.titles,
+      })),
+      executed: 0,
+      flaky: [],
+      attempts: {},
+    };
+  }
+  invalidate(s: Suite) {
+    this.jobs.get(s.name)!.next = undefined;
+  }
+  active(s: Suite) {
+    return this.jobs.get(s.name)!.plan.selected?.length !== 0;
+  }
+  get partial() {
+    return [...this.jobs.values()].some((j) => j.plan.selected !== undefined);
+  }
+  published(results: AggregatedResults, run: string) {
+    if (results.success) this.effects?.release(run);
+  }
+  async start(suites: Suite[], run: string) {
+    const jobs = [...this.jobs.values()];
+    const external = new Set(jobs.filter((j) => j.policy.external).map((j) => j.scope));
+    if (external.size || Effects.exists(this.root) || this.options.acknowledge) {
+      this.effects = new Effects(this.root);
+      await this.effects.reserve(
+        jobs.map((j) => j.scope),
+        external,
+        run,
+        this.options.acknowledge,
+      );
+    }
+    for (const s of suites) {
+      const j = this.jobs.get(s.name)!;
+      if (!this.active(s)) continue;
+      j.dir = join(s.env!.TESTFOLD_ARTIFACTS_DIR!, 'coverage');
+      if (j.policy.coverage) {
+        mkdirSync(j.dir, { recursive: true });
+        s.env!.TESTFOLD_COVERAGE_DIR = j.dir;
+      }
+      if (!j.adapter) continue;
+      if (selected(this.options)) {
+        this.history ??= new History(this.root, false);
+        j.seq = this.history.begin(hash([j.family, 'filtered']), run, 'Explicit filters');
+        continue;
+      }
+      s.env!.TESTFOLD_PLAN = JSON.stringify({
+        mode: j.plan.selected ? 'partial' : 'full',
+        count: j.plan.selected?.length,
+      });
+      j.seq = this.history!.begin(j.family, run, j.plan.reason);
+    }
+  }
+  async run(s: Suite, invoke: Invoke): Promise<SuiteResult> {
+    const j = this.jobs.get(s.name)!;
+    const safeArgs = j.policy.external || j.policy.retries !== undefined ? j.single! : [];
+    if (!j.seq || !j.adapter) return invoke(s, safeArgs);
+    const adapter = j.adapter;
+    if (selected(this.options)) {
+      const result = await invoke(s, safeArgs);
+      let checks: Check[];
+      try {
+        checks = checkSchema.array().parse(adapter.read(result, this.cwd));
+      } catch {
+        return result;
+      }
+      this.history!.append(
+        j.seq,
+        1,
+        checks.filter((t) => t.attempts.length),
+      );
+      result.selection = {
+        ...this.report(s),
+        executed: checks.filter((t) => t.status !== 'skipped').length,
+        attempts: Object.fromEntries(checks.map((t) => [t.id, t.attempts])),
+        attemptsFiles: [result.resultFile],
+        flaky: checks.filter((t) => flaky(t)).map((t) => t.id),
+      };
+      return result;
+    }
+    let batch = 0;
+    let executed = 0;
+    const base = dirname(s.env!.TESTFOLD_RESULT_FILE!);
+    const attempts: Record<string, string[]> = Object.create(null);
+    const results: SuiteResult[] = [];
+    const actual = new Map<string, Check>();
+    const details = new Map<string, { name: string; file: string }>();
+    const diagnoses = new Map<string, SuiteResult['failures'][number]>();
+    const attemptsFiles: string[] = [];
+    const pending = new Set(j.plan.selected?.map((t) => t.id));
+    const state: Index = {
+      environment: j.environment,
+      inputs: this.inputs!,
+      tests: j.plan.selected ? [...j.previous!.tests] : [],
+      hits: j.plan.selected ? { ...j.previous!.hits } : {},
+      pending: [],
+      incomplete: j.plan.selected ? j.previous!.incomplete : false,
+    };
+    const execute = async (tests?: Check[], prepared?: Prepared): Promise<boolean> => {
+      const dir = batch === 0 ? base : join(base, 'attempt-' + batch);
+      mkdirSync(dir, { recursive: true });
+      const args = prepared
+        ? prepared.args.map((arg) =>
+            arg === join(placeholder, 'selection.txt') ? join(dir, 'selection.txt') : arg,
+          )
+        : tests
+          ? adapter.select(tests, state.tests, dir)
+          : [];
+      if (prepared?.list !== undefined) writeFileSync(join(dir, 'selection.txt'), prepared.list);
+      if (!args) return false;
+      const command =
+        batch === 0
+          ? s
+          : {
+              ...s,
+              resultFile: join(dirname(s.resultFile), 'attempt-' + batch, basename(s.resultFile)),
+              logFile: join(dir, basename(s.logFile!)),
+            };
+      const retry = !!tests && !prepared;
+      const result = await invoke(command, [...args, ...(retry ? j.single! : safeArgs)]);
+      attemptsFiles.push(result.resultFile);
+      results.push(result);
+      batch++;
+      let checks: Check[] = [];
+      try {
+        checks = checkSchema.array().parse(adapter.read(result, this.cwd));
+      } catch {
+        if (!tests) {
+          executed += result.testResults?.filter((t) => t.status !== 'skipped').length ?? 0;
+          return false;
+        }
+      }
+      const ran = checks.filter((t) => t.status !== 'skipped');
+      executed +=
+        ran.length || result.testResults?.filter((t) => t.status !== 'skipped').length || 0;
+      for (const t of checks) if (t.attempts.length) (attempts[t.id] ??= []).push(...t.attempts);
+      const covered = checks.filter(
+        (t) =>
+          t.status !== 'skipped' ||
+          (t.blocked && checks.some((other) => other.status === 'failed' && other.file === t.file)),
+      );
+      const unique = new Set(checks.map((t) => t.id)).size === checks.length;
+      this.history!.append(
+        j.seq!,
+        batch,
+        checks.filter((t) => t.attempts.length),
+      );
+      if (
+        (j.policy.external || j.policy.retries !== undefined || retry) &&
+        ran.some((t) => t.attempts.length > 1)
+      ) {
+        result.success = false;
+        result.errorCategory = 'infra_error';
+        result.failures.push({
+          testName: 'Attempt limit',
+          filePath: '',
+          error: 'Framework violated single-attempt policy',
+        });
+      }
+      if (result.errorCategory === 'infra_error' || result.errorCategory === 'timeout')
+        return false;
+      if (
+        !unique ||
+        (!tests && checks.filter((t) => t.status === 'skipped').length !== result.skipped) ||
+        ran.filter((t) => t.status === 'failed').length !== result.failed ||
+        ran.length !== result.passed + result.failed ||
+        (tests &&
+          (prepared?.discover
+            ? !ran.length || checks.some((t) => t.file !== tests[0]!.file)
+            : covered.length !== tests.length ||
+              tests.some((t) => !covered.some((r) => r.id === t.id))))
+      ) {
+        if (tests) {
+          result.success = false;
+          result.errorCategory = 'infra_error';
+          result.failures.push({
+            testName: 'Selection',
+            filePath: '',
+            error: 'Framework did not execute exactly the selected tests',
+          });
+        }
+        return false;
+      }
+      if (
+        !tests &&
+        (!checks.length || checks.some((t) => !Object.hasOwn(state.inputs.files, t.file)))
+      )
+        return false;
+      if (!tests) state.tests = checks;
+      const parsed = result.testResults?.filter((t) => t.status !== 'skipped');
+      if (parsed?.length === ran.length)
+        for (const [i, t] of ran.entries()) {
+          const detail = parsed[i]!;
+          details.set(t.id, detail);
+          const failure = result.failures.find(
+            (f) => f.filePath === detail.file && f.testName === detail.name,
+          );
+          if (failure) diagnoses.set(t.id, failure);
+        }
+      if (tests && prepared?.discover) {
+        state.tests = [...state.tests.filter((t) => t.file !== tests[0]!.file), ...checks];
+        for (const t of tests) pending.delete(t.id);
+      }
+      for (const t of covered) {
+        const prior = actual.get(t.id);
+        if (prior) {
+          t.tokens = [...(prior.tokens ?? []), ...(t.tokens ?? [])];
+          t.attempts = [...prior.attempts, ...t.attempts];
+        }
+        actual.set(t.id, t);
+        pending.delete(t.id);
+      }
+      state.tests = state.tests.map((t) => actual.get(t.id) ?? t);
+      state.pending = [...pending];
+      state.pendingFiles = j.plan.rediscover?.filter((f) =>
+        state.tests.some((t) => t.file === f && pending.has(t.id)),
+      );
+      if (
+        tests &&
+        !this.config.hooks &&
+        !j.policy.coverage &&
+        !j.policy.external &&
+        j.policy.retrySafe &&
+        pending.size &&
+        hash(state.inputs.files) ===
+          hash(snapshot(this.cwd, this.root, undefined, state.inputs).files)
+      )
+        this.history!.save(j.seq!, state);
+      return true;
+    };
+    let ok = true;
+    if (j.plan.selected) {
+      for (const cmd of j.commands!)
+        if (!(await execute(cmd.tests, cmd))) {
+          ok = false;
+          break;
+        }
+    } else ok = await execute();
+    const initial = results.length;
+    const limit = j.policy.retrySafe && j.single ? (j.policy.retries ?? 0) : 0;
+    for (let n = 0; ok && n < limit; n++) {
+      const failed = [...actual.values()].filter((t) => t.status === 'failed');
+      if (!failed.length) break;
+      let retried = false;
+      for (const failures of batches(failed)) {
+        const group = withGroups(state.tests, new Set(failures.map((t) => t.id)), j.policy);
+        if (
+          group.some(
+            (t) =>
+              !t.blocked && (!t.known || !attempts[t.id]?.length || attempts[t.id]!.length > limit),
+          )
+        )
+          continue;
+        const calls = results.length;
+        if (!(await execute(group))) {
+          if (results.length === calls) continue;
+          ok = false;
+          break;
+        }
+        retried = true;
+      }
+      if (!retried) break;
+    }
+    const first = results[0]!;
+    const ran = [...actual.values()].filter((t) => t.status !== 'skipped');
+    const skipped = state.tests.filter(
+      (t) =>
+        t.status === 'skipped' &&
+        (!j.plan.selected || actual.has(t.id) || j.plan.rediscover?.includes(t.file)),
+    ).length;
+    if (ok && ran.length) {
+      j.next = state;
+      j.checks = ran;
+    }
+    const selection = {
+      ...this.report(s),
+      attempts,
+      attemptsFiles,
+      executed,
+      flaky: ran.filter((t) => flaky(t, attempts[t.id])).map((t) => t.id),
+    };
+    if (!ok || initial === results.length) {
+      const combined = combine(results, selection);
+      if (j.plan.selected && ok) {
+        combined.skipped = skipped;
+        combined.testResults = combined.testResults?.filter((t) => t.status !== 'skipped');
+      }
+      return combined;
+    }
+    const failures = ran.filter((t) => t.status === 'failed');
+    return {
+      ...first,
+      selection,
+      passed: ran.length - failures.length,
+      failed: failures.length,
+      skipped,
+      duration: results.reduce((n, r) => n + r.duration, 0),
+      success: !failures.length,
+      errorCategory: failures.length ? 'test_failure' : 'none',
+      testFiles: [...new Set(ran.map((t) => resolve(this.cwd, t.file)))],
+      testResults: ran.map((t) => ({
+        file: details.get(t.id)?.file ?? resolve(this.cwd, t.file),
+        name: details.get(t.id)?.name ?? t.titles.join(' > '),
+        status: t.status,
+        duration: t.duration,
+      })),
+      failures: failures.map(
+        (t) =>
+          diagnoses.get(t.id) ?? {
+            filePath: t.file,
+            testName: t.titles.join(' > '),
+            error: 'Failed after ' + attempts[t.id]!.length + ' attempt(s). See attempt reports.',
+          },
+      ),
+    };
+  }
+  finish(results: AggregatedResults) {
+    if (!this.history) return;
+    const stable =
+      this.inputs &&
+      hash(this.inputs.files) === hash(snapshot(this.cwd, this.root, undefined, this.inputs).files);
+    if (!stable && this.partial)
+      throw Error('Project inputs changed during partial execution. Run again.');
+    for (const [name, j] of this.jobs) {
+      const result = results.suites.find((r) => r.name === name);
+      if (!result) continue;
+
+      if (!j.seq) continue;
+      const state = stable && results.exitCode <= 1 && j.next;
+      if (state && j.policy.coverage) {
+        const hits = collect(j.dir!, this.cwd, j.checks!);
+        if (!hits) state.incomplete = true;
+        else Object.assign(state.hits, hits);
+      }
+      this.history.save(j.seq, state || undefined, results.exitCode);
+    }
+  }
+}
