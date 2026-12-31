@@ -20,6 +20,8 @@ const path = (p) => join(cwd, p);
 const write = (p, s) => writeFileSync(path(p), s);
 const git = (...args) => execFileSync('git', args, { cwd, stdio: 'pipe' });
 git('init', '-b', 'main');
+write('package-lock.json', readFileSync('package-lock.json'));
+write('words.js', "export const message='resolver and alias';");
 write('.gitignore', 'results/\n');
 write('package.json', '{"private":true,"type":"module"}');
 const suite = {
@@ -132,7 +134,7 @@ appendFileSync(path('b-leaf.cjs'), '\n// b');
 await check('b');
 write('rule.txt', 'second');
 await check('b');
-for (const name of ['package-lock.json', 'build.js', 'extra.test.cjs.disabled', '.env', 'new.ts']) {
+for (const name of ['other-lock.json', 'build.js', 'extra.test.cjs.disabled', '.env', 'new.ts']) {
   write(name, '// add');
   await check('ab');
   rmSync(path(name));
@@ -397,6 +399,40 @@ const partial = await badExit.run();
 assert.equal(partial.exitCode, 2);
 assert.equal(partial.totals.passed, 2);
 assert.equal(partial.suites[0].selection.executed, 2);
+write(
+  'bare.mjs',
+  `import {readFileSync} from 'node:fs';export default {async parse(file){
+const passed=JSON.parse(readFileSync(file)).length;return {passed,failed:0,skipped:0,success:true,duration:1,failures:[]}}}`,
+);
+const bare = new TestRunner(
+  {
+    ...config,
+    suites: [
+      {
+        ...custom,
+        parser: './bare.mjs',
+        incremental: {
+          adapter: {
+            ...custom.incremental.adapter,
+            read: (r) =>
+              JSON.parse(readFileSync(r.resultFile)).map((id) => ({
+                id,
+                file: id + '.check.js',
+                titles: [id],
+                status: 'passed',
+                known: true,
+                attempts: ['passed'],
+                duration: 1,
+              })),
+          },
+        },
+      },
+    ],
+  },
+  cwd,
+);
+assert.equal((await bare.run()).suites[0].selection.executed, 2);
+assert.equal((await bare.run()).suites[0].selection.reused, 2);
 for (const code of [2, 3]) {
   const mix = {
     ...custom,

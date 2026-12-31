@@ -158,7 +158,7 @@ interface Reporter {
 
 ### Engine adapters
 
-Use `resolveEngine(suite)` from `testfold` to get the adapter for a recognized framework command. A custom suite can provide `incremental.adapter` alongside its parser. The parser determines the process outcome. The adapter maps the report to selectable tests.
+Use `resolveEngine(suite)` from `testfold` to get the adapter for a recognized framework command. A custom suite can provide `incremental.adapter` alongside its parser. The runner combines the process status and parser outcome. The adapter maps the report to selectable tests. It may read the report directly when a custom parser omits individual results.
 
 - `read(result, cwd)` returns one `Check` per test. Supply a stable unique ID within the suite, project-relative file, title hierarchy, duration in milliseconds, final status and ordered attempt statuses. Keep secrets out of names and IDs. Mark `known` false if native retries cannot be counted.
 - `select(tests, all, dir)` receives a nonempty subset of the same inventory objects for one file. Return argument strings for exactly those tests, or `undefined` when the framework cannot distinguish them. During planning, use the supplied fourth argument to defer writing `selection.txt` in the supplied directory. Treat the directory as symbolic until execution. Keep planning free of side effects. Jest and Vitest match different title separators. Playwright uses a project-qualified test list.

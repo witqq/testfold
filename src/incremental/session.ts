@@ -249,6 +249,7 @@ export class Session {
     if (!j.seq || !j.adapter) return invoke(s, safeArgs);
     const adapter = j.adapter;
     let batch = 0;
+    let executed = 0;
     const base = dirname(s.env!.TESTFOLD_RESULT_FILE!);
     const attempts: Record<string, string[]> = Object.create(null);
     const results: SuiteResult[] = [];
@@ -289,9 +290,14 @@ export class Session {
       try {
         checks = checkSchema.array().parse(adapter.read(result, this.cwd));
       } catch {
-        if (!tests) return false;
+        if (!tests) {
+          executed += result.testResults?.filter((t) => t.status !== 'skipped').length ?? 0;
+          return false;
+        }
       }
       const ran = checks.filter((t) => t.status !== 'skipped');
+      executed +=
+        ran.length || result.testResults?.filter((t) => t.status !== 'skipped').length || 0;
       const unique = new Set(checks.map((t) => t.id)).size === checks.length;
       this.history!.append(
         j.seq!,
@@ -390,10 +396,7 @@ export class Session {
     const selection = {
       ...this.report(s),
       attempts,
-      executed: results.reduce(
-        (n, r) => n + (r.testResults?.filter((t) => t.status !== 'skipped').length ?? 0),
-        0,
-      ),
+      executed,
       flaky: ran
         .filter(
           (t) =>

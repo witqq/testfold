@@ -43,17 +43,28 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
     if (existsSync(path) && lstatSync(path).isFile())
       files[file] = createHash('sha256').update(readFileSync(path)).digest('hex');
   }
-  // Configuration can register shared code by string, including a module
-  // already reachable from just one test. An import graph cannot prove isolation.
+  // Check configuration keys, never package names or arbitrary text values.
+  const sharedKey =
+    /^(?:setupFiles(?:AfterEnv)?|globalSetup|globalTeardown|moduleNameMapper|testEnvironment|testRunner|resolver|alias|baseUrl|paths)$/;
+  function sharedJson(value: unknown): boolean {
+    return (
+      !!value &&
+      typeof value === 'object' &&
+      Object.entries(value).some(([k, v]) => sharedKey.test(k) || sharedJson(v))
+    );
+  }
   for (const f of Object.keys(files)) {
-    if (!/\.(?:jsonc?|[cm]?[jt]s|ya?ml)$/i.test(f)) continue;
+    if (!/\.jsonc?$/i.test(f) || /lock\.json$/.test(f) || f.startsWith('node_modules/')) continue;
     const content = readFileSync(resolve(cwd, f), 'utf8');
-    if (
-      /\b(?:setupFiles(?:AfterEnv)?|globalSetup|globalTeardown|moduleNameMapper|testEnvironment|testRunner|resolver|alias|baseUrl|paths)\b/.test(
-        content,
-      )
-    )
-      unknown.push('shared-config');
+    try {
+      const json = JSON.parse(content);
+      const config = /(^|\/)package\.json$/.test(f)
+        ? [json.jest, json.vitest, json.playwright]
+        : json;
+      if (sharedJson(config)) unknown.push('shared-config');
+    } catch {
+      if (globalInput.test(f)) unknown.push('shared-config');
+    }
   }
   const baseFiles = base
     ? execFileSync(
@@ -89,6 +100,7 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
     ) {
       edges[file] = previous.edges[file];
       if (previous.unknown.includes(file)) unknown.push(file);
+      if (previous.unknown.includes('settings:' + file)) unknown.push('settings:' + file);
       continue;
     }
     const ts = createRequire(import.meta.url)('typescript') as typeof import('typescript');
@@ -158,10 +170,14 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
         }
       }
       if (
-        ts.isPropertyAssignment(n) &&
-        /^(?:paths|alias|moduleNameMapper)$/.test(n.name.getText(ast).replace(/['"]/g, ''))
+        (ts.isPropertyAssignment(n) ||
+          ts.isShorthandPropertyAssignment(n) ||
+          ts.isMethodDeclaration(n)) &&
+        sharedKey.test(n.name.getText(ast).replace(/['"]/g, ''))
       )
-        unknown.push('alias');
+        unknown.push('settings:' + file);
+      if (globalInput.test(file) && ts.isIdentifier(n) && sharedKey.test(n.text))
+        unknown.push('settings:' + file);
       if (ts.isImportEqualsDeclaration(n) && ts.isExternalModuleReference(n.moduleReference))
         add(n.moduleReference.expression);
       if (
@@ -233,8 +249,7 @@ export function choose(
   if (dirty.size) {
     if ([inputs, before].some((g) => g.unknown.includes('shared-config')))
       return full('Shared setup or custom resolution');
-    if (inputs.unknown.includes('alias') || before.unknown.includes('alias'))
-      return full('Custom module resolution');
+
     if (state.incomplete) return full('Incomplete coverage');
     const reach = new Map<string, Set<string>>();
     function closure(root: string) {
@@ -259,6 +274,8 @@ export function choose(
         !/(test|spec)\.[cm]?[jt]sx?$/.test(f),
     );
     const unresolved = new Set([...before.unknown, ...inputs.unknown]);
+    if ([...unresolved].some((x) => x.startsWith('settings:')))
+      return full('Shared framework settings');
     if (
       globals.some((f) => globalInput.test(f) && [...closure(f)].some((dep) => unresolved.has(dep)))
     )
