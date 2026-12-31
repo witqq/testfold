@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { writeFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { resolveEngine as engine, defineConfig } from 'testfold';
 const root = resolve('agent_temp_files_local/engine-checks');
@@ -17,7 +17,7 @@ const commands = {
 };
 for (const [type, [bin, ...flags]] of Object.entries(commands)) {
   const cwd = mkdtempSync(join(root, 'adapter-'));
-  const adapter = engine({ type, command: type });
+  const adapter = engine({ type, command: type, incremental: { independentProjects: true } });
   assert.equal(adapter.singleAttempt({ type, command: type }), undefined);
   assert(
     Array.isArray(
@@ -37,16 +37,30 @@ for (const [type, [bin, ...flags]] of Object.entries(commands)) {
       join(cwd, 'playwright.config.mjs'),
       "export default {outputDir:'./artifacts',respectGitIgnore:false,projects:[{name:'first'},{name:'second'}]};",
     );
+  const record = pw
+    ? "appendFileSync('hits',info.project.name+index+'\\n');"
+    : "appendFileSync('hits',String(index)+'\\n');";
+  const imports =
+    type === 'jest'
+      ? "const {appendFileSync}=require('node:fs');"
+      : "import {appendFileSync} from 'node:fs';";
   const body =
+    imports +
     header +
     (pw ? 'test.describe' : 'describe') +
     "('outer',()=>{for(const index of [1,2]){let n=0;test('row ['+index+'] + (a)'," +
     (type === 'vitest' ? '{retry:1},' : '') +
-    "()=>{expect(++n).toBe(2)});}test.skip('skip',()=>{});});";
+    '()=>{' +
+    record +
+    "expect(++n).toBe(2)});}test.skip('skip',()=>{});});";
   const file = type === 'jest' ? 'one.test.cjs' : 'one.test.ts';
   writeFileSync(
     join(cwd, file),
-    pw ? body.replace('()=>{expect(++n)', '({},info)=>{expect(info.retry+1)') : body,
+    pw
+      ? body
+          .replace('()=>{' + record, '({},info)=>{' + record)
+          .replace('expect(++n)', 'expect(info.retry+1)')
+      : body,
   );
   writeFileSync(
     join(cwd, 'two.test.' + file.split('.').pop()),
@@ -98,26 +112,111 @@ for (const [type, [bin, ...flags]] of Object.entries(commands)) {
   assert.deepEqual(wanted.attempts, ['failed', 'passed']);
   const args = adapter.select([wanted], all, cwd);
   assert(args);
+  writeFileSync(join(cwd, 'hits'), '');
   const selected = invoke(args).filter((t) => t.status !== 'skipped');
   assert.deepEqual(
     selected.map((t) => t.id),
     [wanted.id],
   );
   assert.equal(adapter.select([wanted], [...all, { ...wanted, id: 'duplicate' }], cwd), undefined);
+  assert.deepEqual(
+    readFileSync(join(cwd, 'hits'), 'utf8').trim().split('\n'),
+    Array(2).fill(pw ? wanted.project + '1' : '1'),
+  );
+  if (pw) {
+    assert.throws(() => engine({ type, command: type }).read({ resultFile }, cwd), /independent/);
+  } else {
+    writeFileSync(join(cwd, file), header + "test('duplicate',()=>{});test('duplicate',()=>{});");
+    assert.throws(() => invoke(), /Duplicate test identity/);
+    if (type === 'vitest') {
+      writeFileSync(join(cwd, file), header + "test('repeat',{repeats:1},()=>{});");
+      assert.deepEqual(invoke().find((t) => t.file === file).attempts, ['passed', 'passed']);
+    }
+  }
+  // A single-invocation command must never execute the failing body twice.
+  const single = adapter.singleAttempt({
+    type,
+    command: type,
+    incremental: { nativeRetriesDisabled: true },
+  });
+  writeFileSync(join(cwd, 'hits'), '');
+  writeFileSync(
+    join(cwd, file),
+    imports +
+      (type === 'jest' ? '' : header) +
+      "test('single',()=>{appendFileSync('hits','x');throw Error('fail')});",
+  );
+  if (pw)
+    writeFileSync(
+      join(cwd, 'playwright.config.mjs'),
+      "export default {outputDir:'./artifacts',respectGitIgnore:false,retries:2};",
+    );
+  if (type === 'vitest')
+    writeFileSync(join(cwd, 'vitest.config.mjs'), 'export default {test:{retry:2}};');
+  const one = spawnSync(
+    process.execPath,
+    [
+      resolve('node_modules', bin),
+      ...flags.filter((f) => !f.startsWith('--retries')),
+      ...single,
+      ...(pw ? ['--output', join(cwd, 'artifacts')] : []),
+      file,
+    ],
+    { cwd, encoding: 'utf8', env: { ...process.env, PLAYWRIGHT_JSON_OUTPUT_NAME: resultFile } },
+  );
+  assert.equal(one.status, 1, one.stderr);
+  assert.equal(readFileSync(join(cwd, 'hits'), 'utf8'), 'x', one.stderr + one.stdout);
   rmSync(cwd, { recursive: true });
 }
 
-const adapter = { read: () => [], select: (checks) => checks.map((t) => t.id) };
+for (const command of [
+  'node wrapper.mjs',
+  'echo jest',
+  'node wrapper.mjs jest',
+  'jest && echo ok',
+]) {
+  assert.equal(engine({ type: 'jest', command, incremental: { retrySafe: true } }), undefined);
+}
+const cwd = mkdtempSync(join(root, 'other-'));
+const resultFile = join(cwd, 'result.json');
+writeFileSync(
+  join(cwd, 'other.mjs'),
+  "import {writeFileSync} from 'node:fs';writeFileSync('result.json',JSON.stringify(['a','b'].filter(id=>process.argv.length===2||process.argv.includes(id))));",
+);
+const adapter = {
+  read: ({ resultFile }) =>
+    JSON.parse(readFileSync(resultFile)).map((id) => ({
+      id,
+      file: 'other.mjs',
+      status: 'passed',
+      known: true,
+      titles: [id],
+      attempts: ['passed'],
+      duration: 0,
+    })),
+  select: (checks) => checks.map((t) => t.id),
+};
 const custom = defineConfig({
   artifactsDir: 'out',
   suites: [
     {
       name: 'sample',
-      command: 'other',
+      command: 'node other.mjs',
       type: 'custom',
+      parser: './parser.mjs',
       resultFile: 'result.json',
       incremental: { adapter },
     },
   ],
 });
-assert.deepEqual(engine(custom.suites[0]).select([{ id: 'unique' }]), ['unique']);
+const other = engine(custom.suites[0]);
+function execute(args) {
+  assert.equal(spawnSync(process.execPath, ['other.mjs', ...args], { cwd }).status, 0);
+  return other.read({ resultFile }, cwd);
+}
+const inventory = execute([]);
+assert.deepEqual(
+  execute(other.select([inventory[1]], inventory, cwd)).map((t) => t.id),
+  ['b'],
+);
+rmSync(cwd, { recursive: true });

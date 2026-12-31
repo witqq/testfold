@@ -33,6 +33,7 @@ export interface Engine {
 export interface Policy {
   /** Project guarantees no test or framework config overrides retry flags. */
   nativeRetriesDisabled?: boolean;
+  independentProjects?: boolean;
   retries?: number;
   retrySafe?: boolean;
   external?: boolean;
@@ -53,7 +54,9 @@ const jest = z.object({
           duration: z.number().nullish(),
           invocations: z.number().int().min(0).max(10000).optional(),
           meta: z
-            .object({ testfoldRetries: z.number().int().min(0).max(10000).optional() })
+            .object({
+              testfoldAttempts: z.array(z.enum(['failed', 'passed', 'skipped'])).optional(),
+            })
             .nullish(),
         }),
       ),
@@ -81,19 +84,19 @@ function unit(vitest: boolean): Engine {
           const titles = [...a.ancestorTitles, a.title];
           const status =
             a.status === 'passed' || a.status === 'failed' ? a.status : ('skipped' as const);
-          const n = vitest
-            ? a.meta?.testfoldRetries
-            : a.invocations === undefined
-              ? undefined
-              : Math.max(0, a.invocations - 1);
+          const native = vitest ? a.meta?.testfoldAttempts : undefined;
+          const n = vitest ? undefined : a.invocations;
           return {
             id: hash([file, titles]),
             file,
             titles,
             status,
             duration: a.duration ?? 0,
-            known: n !== undefined,
-            attempts: status === 'skipped' ? [] : [...Array<string>(n ?? 0).fill('failed'), status],
+            known: native !== undefined || !!n,
+            attempts: native ?? [
+              ...Array<string>(Math.max(0, (n ?? 1) - 1)).fill('failed'),
+              ...(status === 'skipped' && !n ? [] : [status]),
+            ],
           };
         }),
       );
@@ -144,79 +147,116 @@ const block = z.object({
   specs: z.array(spec),
   suites: z.array(z.unknown()).default([]),
 });
-const browser: Engine = {
-  singleAttempt: (s) => singleAttempt(s, ['--retries=0']),
-  read(result, cwd) {
-    const data = z
-      .object({ config: z.object({ rootDir: z.string() }), suites: z.array(z.unknown()) })
-      .parse(JSON.parse(readFileSync(result.resultFile, 'utf8')));
-    const collect = (items: unknown[], parents: string[], root: boolean): Check[] =>
-      items.flatMap((item) => {
-        const b = block.parse(item);
-        const path = root ? [] : [...parents, b.title];
-        const tests = b.specs.flatMap((s) =>
-          s.tests.map((t): Check => {
-            const titles = [...path, s.title],
-              project = t.projectName;
-            const file = relative(cwd, resolve(data.config.rootDir, s.file)).replaceAll('\\', '/');
-            return {
-              id: hash([file, t.projectId, project, titles]),
-              file,
-              titles,
-              project,
-              location: s.file,
-              status:
-                t.status === 'unexpected'
-                  ? 'failed'
-                  : t.status === 'skipped'
-                    ? 'skipped'
-                    : 'passed',
-              known: true,
-              attempts: t.results.map((r) => r.status),
-              duration: t.results.reduce((sum, r) => sum + r.duration, 0),
-              tokens: t.results.flatMap((r) =>
-                r.attachments
-                  .filter((a) => a.name.startsWith('testfold-'))
-                  .map((a) => a.name.slice(9)),
-              ),
-            };
+function browser(independent: boolean): Engine {
+  return {
+    singleAttempt: (s) => singleAttempt(s, ['--retries=0']),
+    read(result, cwd) {
+      const data = z
+        .object({
+          config: z.object({
+            rootDir: z.string(),
+            projects: z.array(z.object({ repeatEach: z.number() })).min(1),
           }),
-        );
-        return [...tests, ...collect(b.suites, path, false)];
-      });
-    return collect(data.suites, [], true);
-  },
-  select(tests, all, dir) {
-    const lines = [];
-    for (const t of tests) {
+          suites: z.array(z.unknown()),
+        })
+        .parse(JSON.parse(readFileSync(result.resultFile, 'utf8')));
+      const collect = (items: unknown[], parents: string[], root: boolean): Check[] =>
+        items.flatMap((item) => {
+          const b = block.parse(item);
+          const path = root ? [] : [...parents, b.title];
+          const tests = b.specs.flatMap((s) =>
+            s.tests.map((t): Check => {
+              const titles = [...path, s.title],
+                project = t.projectName;
+              const file = relative(cwd, resolve(data.config.rootDir, s.file)).replaceAll(
+                '\\',
+                '/',
+              );
+              return {
+                id: hash([file, t.projectId, project, titles]),
+                file,
+                titles,
+                project,
+                location: s.file,
+                status:
+                  t.status === 'unexpected'
+                    ? 'failed'
+                    : t.status === 'skipped'
+                      ? 'skipped'
+                      : 'passed',
+                known: true,
+                attempts: t.results.map((r) => r.status),
+                duration: t.results.reduce((sum, r) => sum + r.duration, 0),
+                tokens: t.results.flatMap((r) =>
+                  r.attachments
+                    .filter((a) => a.name.startsWith('testfold-'))
+                    .map((a) => a.name.slice(9)),
+                ),
+              };
+            }),
+          );
+          return [...tests, ...collect(b.suites, path, false)];
+        });
       if (
-        !t.location ||
-        /:\d+(?::\d+)?$/.test(t.location) ||
-        [t.location, t.project ?? '', ...t.titles].some(
-          (s) => /[\r\n›]/.test(s) || s.trim() !== s,
-        ) ||
-        all.some(
-          (other) =>
-            !tests.includes(other) &&
-            other.file === t.file &&
-            other.project === t.project &&
-            t.titles.every((v, i) => other.titles[i] === v),
-        )
+        data.config.projects.some((p) => p.repeatEach !== 1) ||
+        (data.config.projects.length > 1 && !independent)
       )
-        return;
-      lines.push(['[' + t.project + ']', t.location, ...t.titles].join(' › '));
-    }
-    const path = join(dir, 'selection.txt');
-    writeFileSync(path, lines.join('\n'));
-    return ['--test-list', path];
-  },
-};
+        throw Error('Playwright project inventory requires independent, non-repeated projects');
+      return collect(data.suites, [], true);
+    },
+    select(tests, all, dir) {
+      const lines = [];
+      for (const t of tests) {
+        if (
+          !t.location ||
+          /:\d+(?::\d+)?$/.test(t.location) ||
+          [t.location, t.project ?? '', ...t.titles].some(
+            (s) => /[\r\n›]/.test(s) || s.trim() !== s,
+          ) ||
+          all.some(
+            (other) =>
+              !tests.includes(other) &&
+              other.file === t.file &&
+              other.project === t.project &&
+              t.titles.every((v, i) => other.titles[i] === v),
+          )
+        )
+          return;
+        lines.push(['[' + t.project + ']', t.location, ...t.titles].join(' › '));
+      }
+      const path = join(dir, 'selection.txt');
+      writeFileSync(path, lines.join('\n'));
+      return ['--test-list', path, ...(independent ? ['--no-deps'] : [])];
+    },
+  };
+}
+
+function framework(command: string) {
+  if (/[;&|\n\r`]|\$\(/.test(command)) return;
+  const cmd = command
+    .trim()
+    .replace(/^(?:npx |(?:corepack )?pnpm exec |\.\/node_modules\/\.bin\/)/, '');
+  const direct = /^(jest|vitest|playwright)(?:\s|$)/.exec(cmd)?.[1];
+  if (direct) return direct;
+  return /^node (?:--experimental-vm-modules )?(?:[./]+)?node_modules\/(jest|vitest|@playwright\/test)\/(?:bin\/jest\.js|vitest\.mjs|cli\.js)(?:\s|$)/
+    .exec(cmd)?.[1]
+    ?.replace('@playwright/test', 'playwright');
+}
+
 export function engine(s: Suite): Engine | undefined {
   if (s.incremental === false) return;
   if (s.incremental?.adapter) return s.incremental.adapter;
-  if (!s.incremental && !/(?:^|[ /])(?:jest|vitest|playwright)(?:[ ./]|$)/.test(s.command)) return;
-  if (s.type === 'playwright') return browser;
-  if (s.type === 'vitest' || s.type === 'jest')
-    return unit(s.type === 'vitest' || /\bvitest\b/.test(s.command));
-  return;
+  const name = framework(s.command);
+  if (!name || (name !== s.type && !(s.type === 'jest' && name === 'vitest'))) return;
+  const adapter =
+    name === 'playwright' ? browser(!!s.incremental?.independentProjects) : unit(name === 'vitest');
+  return {
+    ...adapter,
+    read(result, cwd) {
+      const checks = adapter.read(result, cwd);
+      if (new Set(checks.map((t) => t.id)).size !== checks.length)
+        throw Error('Duplicate test identity');
+      return checks;
+    },
+  };
 }

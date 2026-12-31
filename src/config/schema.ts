@@ -28,6 +28,7 @@ export const SuiteSchema = z.object({
       z.literal(false),
       z
         .object({
+          independentProjects: z.boolean().optional(),
           nativeRetriesDisabled: z.boolean().optional(),
           retries: z.number().int().min(0).max(5).optional(),
           retrySafe: z.boolean().optional(),
