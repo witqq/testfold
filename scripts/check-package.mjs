@@ -47,7 +47,13 @@ const evidence = await checkPackage(evidenceRoot, async (candidateRoot) => {
     .map((entry) => `package/${requireString(entry.path, 'npm pack file path')}`)
     .sort();
   assertEqual(archiveFiles, recordedFiles, 'tar inventory and npm pack inventory');
-  for (const required of ['package/LICENSE', 'package/README.md', 'package/package.json']) {
+  const publicFiles = [
+    'package/LICENSE',
+    'package/README.md',
+    'package/MIGRATION.md',
+    'package/package.json',
+  ];
+  for (const required of publicFiles) {
     assert(archiveFiles.includes(required), `candidate includes ${required}`);
   }
   assert(archiveFiles.includes('package/dist/index.js'), 'candidate includes the ESM entry point');
@@ -55,10 +61,7 @@ const evidence = await checkPackage(evidenceRoot, async (candidateRoot) => {
   assert(archiveFiles.includes('package/dist/cli/index.js'), 'candidate includes the CLI');
   for (const file of archiveFiles) {
     assert(
-      file === 'package/LICENSE' ||
-        file === 'package/README.md' ||
-        file === 'package/package.json' ||
-        file.startsWith('package/dist/'),
+      publicFiles.includes(file) || file.startsWith('package/dist/'),
       `candidate contains only public allowlisted files; found ${file}`,
     );
   }
@@ -101,18 +104,12 @@ const evidence = await checkPackage(evidenceRoot, async (candidateRoot) => {
       );
     }
   }
-  assert(
-    (await readFile(path.join(packageRoot, 'README.md'))).equals(
-      await readFile(path.join(root, 'README.md')),
-    ),
-    'candidate README matches the repository',
-  );
-  assert(
-    (await readFile(path.join(packageRoot, 'LICENSE'))).equals(
-      await readFile(path.join(root, 'LICENSE')),
-    ),
-    'candidate license matches the repository',
-  );
+  for (const file of ['README.md', 'MIGRATION.md', 'LICENSE']) {
+    assert(
+      (await readFile(path.join(packageRoot, file))).equals(await readFile(path.join(root, file))),
+      `candidate ${file} matches the repository`,
+    );
+  }
   const cliPath = path.join(packageRoot, 'dist', 'cli', 'index.js');
   assert(
     (await readFile(cliPath, 'utf8')).startsWith('#!/usr/bin/env node\n'),
@@ -175,6 +172,12 @@ const evidence = await checkPackage(evidenceRoot, async (candidateRoot) => {
   );
   const helpResult = await execFileAsync(shim, ['--help'], { cwd: consumer });
   assert(helpResult.stdout.includes('Usage:'), 'installed CLI provides help');
+  const guide = path.join(installedRoot, 'MIGRATION.md');
+  assert(helpResult.stdout.includes(guide), 'installed CLI points to its migration guide');
+  assert(
+    (await readFile(guide)).equals(await readFile(path.join(root, 'MIGRATION.md'))),
+    'the installed migration guide matches the repository',
+  );
   for (const flag of [
     '--full',
     '--plan',
@@ -218,8 +221,10 @@ const evidence = await checkPackage(evidenceRoot, async (candidateRoot) => {
   await writeFile(
     path.join(consumer, 'contract.ts'),
     [
-      "import { TestRunner, defineConfig, type Config, type Reporter } from 'testfold';",
+      "import { TestRunner, defineConfig, parseArgs, selectSuites, type Config, type Reporter } from 'testfold';",
       "const config: Config = defineConfig({ artifactsDir: './results', suites: [{ name: 'unit', type: 'jest', command: 'echo', resultFile: 'unit.json' }] });",
+      "const presets = defineConfig({suites:['node', {name:'unit', type:'vitest', files:['tests/a.test.ts']}], groups:{fast:['unit']}, hooks:{async beforeSnapshot({suites}){void suites}}});",
+      "selectSuites(presets, parseArgs(['fast']).suites);",
       "import { coverageFixture, coverageTest } from 'testfold/playwright';",
       "import { instrument } from 'testfold/server';",
       "import Attempts from 'testfold/vitest';",
@@ -267,6 +272,29 @@ const evidence = await checkPackage(evidenceRoot, async (candidateRoot) => {
   );
 
   await checkIncrementalConsumer(consumer, shim);
+  const example = path.join(consumer, 'node-example');
+  await mkdir(example);
+  await writeFile(
+    path.join(example, 'package.json'),
+    JSON.stringify({ private: true, scripts: { test: 'node --test' } }),
+  );
+  await writeFile(
+    path.join(example, 'sample.test.cjs'),
+    "require('node:test').test('works',()=>{});",
+  );
+  for (const expected of [1, 0]) {
+    const { stderr } = await execFileAsync(shim, [], { cwd: example });
+    const line = stderr.split('\n').find((l) => l.startsWith('TESTFOLD_RUN:'));
+    assert(line, 'the installed CLI discovered node --test');
+    const { runDir } = JSON.parse(line.slice(13));
+    const { selection } = JSON.parse(await readFile(path.join(runDir, 'summary.json'), 'utf8'))
+      .suites[0];
+    assertEqual(
+      [selection.executed, selection.reused],
+      [expected, 1 - expected],
+      'installed Node preset',
+    );
+  }
   const sourceRevision = (
     await execFileAsync('git', ['rev-parse', 'HEAD'], { cwd: root })
   ).stdout.trim();

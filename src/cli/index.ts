@@ -4,19 +4,21 @@
  * CLI entry point for testfold
  */
 
-import { readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SharedReads } from '../incremental/shared.js';
 import { cliLoads, watchConfigLoad } from '../incremental/inputs.js';
+import { selectSuites, suitePaths } from '../config/defaults.js';
 import { parseArgs } from './args.js';
 import { TestRunner } from '../core/runner.js';
 import { loadConfig, resolveConfigPath } from '../config/loader.js';
 import { appendShellArgs, buildFilterArgs, buildWorkersArg } from '../core/executor.js';
 
+const packageRoot = fileURLToPath(new URL('../../', import.meta.url));
+
 function getVersion(): string {
-  const __dirname = dirname(fileURLToPath(import.meta.url));
-  const pkgPath = join(__dirname, '..', '..', 'package.json');
+  const pkgPath = join(packageRoot, 'package.json');
   const pkg = JSON.parse(readFileSync(pkgPath, 'utf-8'));
   return pkg.version;
 }
@@ -49,6 +51,14 @@ async function main(): Promise<void> {
       ? await reads.during(process.cwd(), () => loadConfig(configPath))
       : await loadConfig(configPath);
 
+    if (
+      args.passThrough.length &&
+      args.passThrough.every((arg) => !arg.startsWith('-')) &&
+      selectSuites(config, args.suites).every((s) => s.type === 'vitest' && s.files)
+    ) {
+      args.file.push(...args.passThrough);
+      args.passThrough = [];
+    }
     // Dry-run mode: print planned commands without executing
     if (args.dryRun) {
       printDryRun(config, args);
@@ -59,15 +69,31 @@ async function main(): Promise<void> {
     const runner = new TestRunner(config);
     if (verifyLoad) cliLoads.set(runner, { verify: verifyLoad, reads });
 
-    // Run tests
+    const profile = process.env.TESTFOLD_CI_PROFILE;
+    const project = process.env.TESTFOLD_CI_PROJECT || process.env.GITHUB_REPOSITORY_ID;
+    if (profile && !project)
+      throw Error('Set TESTFOLD_CI_PROJECT to a stable repository ID for portable history.');
     const results = await runner.run(args.suites, {
       ...args,
+      portable:
+        profile && project
+          ? {
+              project,
+              profile,
+              environment: [],
+              restore: process.env.TESTFOLD_CI_RESTORED === 'true',
+            }
+          : undefined,
       configPath,
       onRunStart: (run) => console.error('TESTFOLD_RUN:' + JSON.stringify(run)),
       reporter: args.reporter.length > 0 ? args.reporter : undefined,
       failFast: args.failFast ? true : undefined,
     });
 
+    if (profile && results.runDir) {
+      const file = join(results.runDir, 'portable.json');
+      console.error('TESTFOLD_HISTORY:' + JSON.stringify({ file: existsSync(file) ? file : null }));
+    }
     // A forced exit can truncate a large plan written to a slow pipe.
     process.exitCode = results.exitCode;
   } catch (error) {
@@ -80,18 +106,7 @@ function printDryRun(
   config: Awaited<ReturnType<typeof loadConfig>>,
   args: ReturnType<typeof parseArgs>,
 ): void {
-  // Filter suites if specific ones requested
-  const suitesToRun =
-    args.suites.length > 0
-      ? config.suites.filter(
-          (s) => args.suites.includes(s.name) || args.suites.includes(s.name.toLowerCase()),
-        )
-      : config.suites;
-
-  if (suitesToRun.length === 0) {
-    console.log('No matching suites found.');
-    return;
-  }
+  const suitesToRun = selectSuites(config, args.suites, args.file);
 
   console.log(`\nDry Run: ${suitesToRun.length} suite(s) would execute\n`);
 
@@ -99,13 +114,14 @@ function printDryRun(
     const filterArgs = buildFilterArgs(suite.type, {
       grep: args.grep,
       grepInvert: args.grepInvert,
-      file: args.file,
+      file: suite.files ? undefined : args.file,
     });
 
     const workersArg = suite.workers ? buildWorkersArg(suite.type, suite.workers) : null;
 
     const fullCommand = appendShellArgs(suite.command, [
       ...filterArgs,
+      ...suitePaths(suite, args.file),
       ...(workersArg ? [workersArg] : []),
       ...args.passThrough,
     ]);
@@ -130,10 +146,10 @@ function printDryRun(
 
 function printHelp(): void {
   console.log(`
-testfold - Unified test runner for Jest, Vitest and Playwright
+testfold - Incremental tests for Jest, Vitest, Playwright and Node.js
 
 Usage:
-  testfold [suites...] [options] [-- pass-through-args]
+  testfold [suites or groups...] [options] [-- pass-through-args]
 
 Options:
   --config, -c <path>     Config file path (default: test-runner.config.ts)
@@ -152,7 +168,7 @@ Options:
   --full                  Ignore cached successes
   --base <revision>       Also consider differences against this Git revision
   --rebuild-index         Recreate the map from a full execution
-  --plan                  Print selection without commands or hooks
+  --plan                  Preview selection without setup (redirect stdout for JSON)
   --explain               Print selection reasons before execution
   --acknowledge <runId>   Only after reconciling external effects
   --dry-run               Print planned commands without executing
@@ -162,9 +178,12 @@ Options:
   --version, -v           Show version
 
 Connecting a project:
-  See "Migrate a project" in the installed testfold README.
-  Use direct framework commands. Write JSON to TESTFOLD_RESULT_FILE.
-  For Vitest load testfold/vitest before its JSON reporter.
+  Migration guide: ${join(packageRoot, 'MIGRATION.md')}
+  Record the original test inventory before changing your test command.
+  Presets track direct JS and TS environment reads. Declare hidden inputs explicitly.
+  Try --plan in a project with a direct Jest, Vitest, Playwright or node --test script.
+  Presets provide reporting. Use defineConfig({ suites: ['vitest'] }) to choose one.
+  For CI set TESTFOLD_CI_PROJECT and TESTFOLD_CI_PROFILE. Restore only a trusted baseline.
   For browser and server tracing see testfold/playwright and testfold/server.
   Use --plan to inspect a cold index, filters or incomplete coverage.
   Run --full to compare. Use --rebuild-index after repairing missing inputs.
@@ -176,7 +195,7 @@ Run artifacts:
   TESTFOLD_KEEP=1 pins the run. TESTFOLD_SELECTION identifies external filters.
 
 Exit Codes:
-  0   All tests passed
+  0   Successful run, verified reuse or successful preview
   1   One or more tests failed
   2   Infrastructure error (config, parse, spawn failure, unmatched --file)
   3   Suite killed by timeout
@@ -197,4 +216,7 @@ Examples:
 `);
 }
 
-main();
+main().catch((error: Error) => {
+  console.error('Error:', error.message);
+  process.exitCode = 2;
+});

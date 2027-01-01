@@ -1,3 +1,4 @@
+import { suitePaths } from '../config/defaults.js';
 import { restore, publish } from './portable.js';
 import { mkdirSync, readFileSync, existsSync, writeFileSync } from 'node:fs';
 import { relative, resolve, join, dirname, basename } from 'node:path';
@@ -37,6 +38,8 @@ type Job = {
   family: string;
   environment: string;
   configuration: string;
+  variables: string[];
+  changedEnvironment?: string[];
   plan: Plan;
   previous?: Index;
   policy: Policy;
@@ -96,6 +99,7 @@ function combine(results: SuiteResult[], selection: SuiteResult['selection']): S
   if (results.length === 1) return { ...last, selection };
   return {
     ...last,
+    processes: results.flatMap((r) => r.processes ?? []),
     selection,
     success: results.every((r) => r.success),
     passed: results.reduce((n, r) => n + r.passed, 0),
@@ -191,7 +195,7 @@ export class Session {
         policy.adapter ||
         Object.values(s.environments ?? {}).some((env) => env.urlExtractor);
       const configuration = hash([
-        'config-v15-declared-environment',
+        'config-v16-project-defaults',
         callbacks && !portable ? this.instance : undefined,
         extra,
         s,
@@ -206,17 +210,13 @@ export class Session {
         process.platform,
         process.arch,
       ]);
-      const keys = new Set([...(portable?.environment ?? []), ...(policy.environment ?? [])]);
-      const environment = hash([
-        configuration,
-        [...keys].sort().map((key) => [key, process.env[key]]),
-      ]);
       const adapter = engine(s);
       const job: Job = {
         family,
         scope,
         configuration,
-        environment,
+        variables: [],
+        environment: configuration,
         policy,
         adapter,
         plan: full(
@@ -270,22 +270,44 @@ export class Session {
           entries: Object.keys(this.inputs.files).length,
         };
       }
+      const keys = new Set(portable?.environment);
+      let dynamic: string | undefined;
+      if (policy.environment === 'auto') {
+        for (const [file, reads] of Object.entries(this.inputs.envReads ?? {})) {
+          if (reads === null) dynamic ??= file;
+          else for (const key of reads) keys.add(key);
+        }
+      } else for (const key of policy.environment ?? []) keys.add(key);
+      const names = [...keys].sort();
+      job.variables = names.map((key) =>
+        hash([configuration, key, Object.hasOwn(process.env, key) ? process.env[key] : null]),
+      );
+      job.environment = hash([configuration, job.variables]);
       job.plan =
         o.full || o.rebuildIndex || policy.external
           ? full('Forced full run')
-          : duplicate && Object.hasOwn(this.inputs.files, duplicate)
-            ? full('Duplicate test identity in previous report', { file: duplicate })
-            : choose(
-                job.previous,
-                this.inputs,
-                job,
-                policy,
-                portable?.isolatedTests,
-                o.configPath
-                  ? relative(this.cwd, resolve(this.cwd, o.configPath)).replaceAll('\\', '/')
-                  : undefined,
-              );
-      if (!o.rebuildIndex && job.previous && job.previous.environment === environment)
+          : dynamic
+            ? full('Dynamic environment access', { file: dynamic })
+            : duplicate && Object.hasOwn(this.inputs.files, duplicate)
+              ? full('Duplicate test identity in previous report', { file: duplicate })
+              : choose(
+                  job.previous,
+                  this.inputs,
+                  job,
+                  policy,
+                  portable?.isolatedTests,
+                  o.configPath
+                    ? relative(this.cwd, resolve(this.cwd, o.configPath)).replaceAll('\\', '/')
+                    : undefined,
+                );
+      const previousVariables = job.previous?.variables;
+      if (
+        job.previous?.configuration === configuration &&
+        previousVariables &&
+        job.previous.environment !== job.environment
+      )
+        job.changedEnvironment = names.filter((_, i) => previousVariables[i] !== job.variables[i]);
+      if (!o.rebuildIndex && job.previous && job.previous.environment === job.environment)
         this.shared.merge(job.previous.inputs, !!job.plan.selected);
       const fallback = prepare(job);
       if (fallback) {
@@ -301,6 +323,7 @@ export class Session {
     const retained = selectedIds && job.previous?.tests.filter((t) => !selectedIds.has(t.id));
     return {
       reason: p.reason,
+      changedEnvironment: job.changedEnvironment,
       cause: p.cause,
       indexing: job.adapter && !selected(this.options) ? this.indexing : undefined,
       rediscover: p.rediscover,
@@ -387,7 +410,8 @@ export class Session {
   async run(s: Suite, runCommand: Invoke): Promise<SuiteResult> {
     const j = this.jobs.get(s.name)!;
     const safeArgs = j.policy.external || j.policy.retries !== undefined ? j.single! : [];
-    if (!j.seq || !j.adapter) return runCommand(s, safeArgs);
+    if (!j.seq || !j.adapter)
+      return runCommand(s, [...safeArgs, ...suitePaths(s, this.options.file, this.cwd)]);
     // All recognized Vitest invocations need fresh transforms, including
     // filters that bypass graph collection. Never rewrite opaque commands.
     const transforms =
@@ -397,7 +421,7 @@ export class Session {
     const invoke: Invoke = (target, args) => runCommand(target, [...args, ...transforms]);
     const adapter = j.adapter;
     if (selected(this.options)) {
-      const result = await invoke(s, safeArgs);
+      const result = await invoke(s, [...safeArgs, ...suitePaths(s, this.options.file, this.cwd)]);
       let checks: Check[];
       try {
         checks = checkSchema.array().parse(adapter.read(result, this.cwd));
@@ -433,6 +457,7 @@ export class Session {
     const state: Index = {
       environment: j.environment,
       configuration: j.configuration,
+      variables: j.variables,
       vitest: j.plan.selected ? j.previous?.vitest : undefined,
       missingViteGraph: j.plan.selected ? j.previous?.missingViteGraph : undefined,
       unresolvedRead: j.plan.selected ? j.previous?.unresolvedRead : undefined,
@@ -474,7 +499,10 @@ export class Session {
       const result = await invoke(observed, [
         ...args,
         ...(retry ? j.single! : safeArgs),
-        ...(graph && j.policy.unit !== 'command' ? graphOptions(explicitJson) : []),
+        ...(tests ? [] : suitePaths(s)),
+        ...(graph && j.policy.unit !== 'command'
+          ? graphOptions(explicitJson && !command.command.includes('--reporter=testfold/vitest'))
+          : []),
       ]);
       attemptsFiles.push(result.resultFile);
       results.push(result);
@@ -691,6 +719,7 @@ export class Session {
     const failures = ran.filter((t) => t.status === 'failed');
     return {
       ...first,
+      processes: results.flatMap((r) => r.processes ?? []),
       selection,
       passed: ran.length - failures.length,
       failed: failures.length,
@@ -748,6 +777,8 @@ export class Session {
           result.selection.notCached = 'Project input changed during execution: ' + changed;
         else if (results.exitCode > 1)
           result.selection.notCached = 'Run ended with an infrastructure error or timeout';
+        else if (j.duplicate)
+          result.selection.notCached = 'Duplicate test identity in ' + j.duplicate;
         else if (!state) result.selection.notCached = 'No verified test inventory';
         else if (state.incomplete) result.selection.notCached = 'Incomplete coverage';
       }

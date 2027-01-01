@@ -1,0 +1,251 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { join, resolve } from 'node:path';
+import { defineConfig, parseArgs, selectSuites } from 'testfold';
+
+const parent = resolve('agent_temp_files_local');
+mkdirSync(parent, { recursive: true });
+const root = mkdtempSync(join(parent, 'defaults-'));
+const cli = resolve('dist/cli/index.js');
+const write = (file, data) => writeFileSync(join(root, file), data);
+let env = {};
+function run(code, ...args) {
+  const result = spawnSync(process.execPath, [cli, ...args], {
+    cwd: root,
+    encoding: 'utf8',
+    timeout: 45000,
+    env: { ...process.env, TESTFOLD_KEEP: '1', TESTFOLD_CI_PROFILE: '', ...env },
+  });
+  assert.equal(result.status, code, args.join(' ') + '\n' + result.stdout + result.stderr);
+  assert(!result.stdout.includes('sensitive-value') && !result.stderr.includes('sensitive-value'));
+  const run = result.stderr.split('\n').find((l) => l.startsWith('TESTFOLD_RUN:'));
+  if (!run) return result;
+  const { runDir } = JSON.parse(run.slice(13));
+  const summary = JSON.parse(readFileSync(join(runDir, 'summary.json'), 'utf8'));
+  assert.equal(summary.exitCode, code);
+  return { ...result, runDir, suites: summary.suites };
+}
+try {
+  mkdirSync(join(root, 'node_modules'));
+  symlinkSync(resolve('.'), join(root, 'node_modules/testfold'), 'dir');
+  symlinkSync(resolve('node_modules/.bin'), join(root, 'node_modules/.bin'), 'dir');
+  const manifest = (test) =>
+    write(
+      'package.json',
+      JSON.stringify({
+        scripts: { test },
+        devDependencies: { vitest: '5', jest: '30', '@playwright/test': '1' },
+      }),
+    );
+  manifest('npm run prepare && jest');
+  assert.match(run(2, '--plan').stderr, /Cannot infer/);
+  manifest('jest --runInBand');
+  write('rate.js', 'module.exports=1');
+  write('tax.js', "module.exports=require('./rate')");
+  write(
+    'tax.test.js',
+    "const n=require('./tax');describe('order',()=>test('tax',()=>expect(n).toBeGreaterThan(0)))",
+  );
+  write('other.test.js', "test('other',()=>{})");
+  assert.match(run(0, '--plan').stdout, /Cold index/);
+  assert(!existsSync(join(root, 'test-results')));
+  const reference = run(0, '--full').suites[0].selection;
+  assert.equal(reference.executed, 2);
+  env.JOB_LABEL = 'unrelated';
+  assert.equal(run(0).suites[0].selection.reused, 2);
+  write('rate.js', 'module.exports=-1');
+  const failed = run(1, '--explain').suites[0];
+  assert.equal(failed.processes[0].exitCode, 1);
+  assert.equal(failed.selection.results[0].file, 'tax.test.js');
+  assert.equal(failed.selection.reused, 1);
+  write('rate.js', 'module.exports=1');
+  assert.equal(run(0, '--failed').suites[0].selection.executed, 1);
+  write(
+    'test-runner.config.ts',
+    `import type {Config} from 'testfold';
+ export default {artifactsDir:'./test-results',suites:[{name:'unit', type:'jest',command:'jest --runInBand --json --outputFile "$TESTFOLD_RESULT_FILE"',resultFile:'unit.json'}]} satisfies Config;`,
+  );
+  assert.match(run(0, '--dry-run').stdout, /unit \(jest\)/);
+  rmSync(join(root, 'test-runner.config.ts'));
+  rmSync(join(root, 'tax.test.js'));
+  rmSync(join(root, 'other.test.js'));
+  manifest('playwright test');
+  write('browser.spec.js', "const {test}=require('@playwright/test');test('project',async()=>{})");
+  assert.equal(run(0).suites[0].selection.executed, 1);
+  assert.equal(run(0).suites[0].selection.reused, 1);
+  rmSync(join(root, 'browser.spec.js'));
+  manifest('node --test');
+  write('other.test.js', "const {test}=require('node:test');test('other',()=>{})");
+  assert.equal(run(0).suites[0].selection.executed, 1);
+  assert.equal(run(0).suites[0].selection.reused, 1);
+  write('neighbor.test.js', "require('node:test').test('neighbor',()=>{})");
+  const match = run(0, '-g', '^other$').suites[0];
+  assert.equal(match.passed, 1);
+  assert.deepEqual(
+    match.selection.results.map((t) => t.file),
+    ['other.test.js'],
+  );
+  run(2, '-g', 'nothing-matches');
+  write('empty.test.js', 'void 0');
+  run(2, '--full');
+  rmSync(join(root, 'empty.test.js'));
+  write(
+    'other.test.js',
+    "const {test}=require('node:test');test('other',()=>{throw Error('broken')})",
+  );
+  assert(run(1).suites[0].selection.results.some((t) => t.status === 'failed'));
+  assert.equal(run(1, '-g', '^other$').suites[0].failed, 1);
+  rmSync(join(root, 'neighbor.test.js'));
+  manifest('vitest run');
+  const source = "import {test,expect} from 'vitest';test('case',()=>expect(1).toBe(1))";
+  write('other.test.js', source);
+  assert.equal(run(0).suites[0].selection.executed, 1);
+  assert.equal(run(0).suites[0].selection.reused, 1);
+  write('score.ts', 'export const score = Number(process.env.TESTFOLD_FIXTURE_SCORE ?? 1)');
+  write(
+    'other.test.js',
+    "import {score} from './score';" + source.replace('expect(1)', 'expect(score)'),
+  );
+  run(0, '--full');
+  env.JOB_LABEL = 'another-irrelevant-id';
+  assert.equal(run(0).suites[0].selection.reused, 1);
+  env.TESTFOLD_FIXTURE_SCORE = '2';
+  assert.match(run(0, '--plan').stderr, /TESTFOLD_FIXTURE_SCORE/);
+  const byEnv = run(1).suites[0].selection;
+  assert.deepEqual(byEnv.results, run(1, '--full').suites[0].selection.results);
+  delete env.TESTFOLD_FIXTURE_SCORE;
+  assert.equal(run(0).suites[0].selection.executed, 1);
+  write(
+    'score.ts',
+    "const key='TESTFOLD_FIXTURE_SCORE'; export const score=Number(process.env[key] ?? 1)",
+  );
+  run(0, '--full');
+  assert.match(run(0, '--plan').stderr, /Dynamic environment access.*score.ts/);
+  write(
+    'score.ts',
+    'const {env}=process; export const score=Number(env.TESTFOLD_FIXTURE_SCORE ?? 1)',
+  );
+  run(0, '--full');
+  env.TESTFOLD_FIXTURE_SCORE = '2';
+  assert.equal(run(1).suites[0].selection.reason, 'Dynamic environment access');
+  delete env.TESTFOLD_FIXTURE_SCORE;
+  rmSync(join(root, 'score.ts'));
+  write('other.test.js', source.replace('toBe(1)', 'toBe(2)'));
+  run(1);
+  write('other.test.js', source);
+  write('second.test.js', source.replace("'case'", "'other'"));
+  const spec = {
+    parallel: false,
+    groups: { fast: ['one', 'two'] },
+    suites: [
+      {
+        type: 'vitest',
+        name: 'one',
+        files: ['other.test.js'],
+        incremental: { environment: ['MODE'] },
+      },
+      { type: 'vitest', name: 'two', files: ['second.test.js'] },
+    ],
+  };
+  const args = parseArgs(['fast', '-f', 'second.test.js']);
+  assert.deepEqual(
+    selectSuites(defineConfig(spec), args.suites, args.file).map((s) => s.name),
+    ['two'],
+  );
+  const configure = () =>
+    write(
+      'test-runner.config.mjs',
+      `import {appendFileSync} from 'node:fs';
+ export default {...${JSON.stringify(spec)},hooks:{
+  async beforeSnapshot({suites,groups}){appendFileSync('../${root.split('/').pop()}.calls',JSON.stringify({suites,groups})+'\\n')}
+ }}`,
+    );
+  configure();
+  for (const flags of [
+    ['fast', 'absent', '--plan'],
+    ['absent', '--dry-run'],
+    ['fast', '--file', ''],
+    ['--bad-option'],
+  ])
+    run(2, ...flags);
+  run(0, 'fast', '--dry-run');
+  run(0, 'fast', '--plan');
+  assert(!existsSync(root + '.calls'));
+  let r = run(0, 'fast', '--full');
+  assert.deepEqual(
+    r.suites.map((s) => s.selection.executed),
+    [1, 1],
+  );
+  assert.deepEqual(JSON.parse(readFileSync(root + '.calls', 'utf8')), {
+    suites: ['one', 'two'],
+    groups: ['fast'],
+  });
+  assert.deepEqual(
+    run(0, 'fast').suites.map((s) => s.selection.reused),
+    [1, 1],
+  );
+  assert.deepEqual(
+    run(0, 'fast', '-f', 'other.test.js:1').suites.map((s) => s.name),
+    ['one'],
+  );
+  assert.deepEqual(
+    run(0, 'fast', '--', 'second.test.js').suites.map((s) => s.name),
+    ['two'],
+  );
+  run(2, 'fast', '-f', 'other.test.js', '-f', 'absent');
+  const grouped = run(0, 'fast', '-g', '^case$').suites;
+  assert.equal(grouped[0].passed, 1);
+  assert.equal(grouped[1].filteredOut, true);
+  run(2, 'fast', '-g', 'no-matches');
+  write('other.test.js', source.replace('toBe(1)', 'toBe(2)'));
+  run(1, 'fast', '-g', '^case$');
+  write('other.test.js', source);
+  write('second.test.js', "throw Error('broken setup')");
+  run(2, 'fast', '-g', '^case$');
+  write('second.test.js', source.replace("'case'", "'other'"));
+  env.MODE = 'sensitive-value';
+  const plan = run(0, 'fast', '--plan');
+  assert.match(plan.stderr, /Declared environment changed.*MODE/);
+  assert.deepEqual(
+    run(0, 'fast').suites.map((s) => s.selection.executed),
+    [1, 0],
+  );
+  env.TESTFOLD_CI_PROJECT = 'fixture';
+  env.TESTFOLD_CI_PROFILE = 'test';
+  r = run(0, 'fast');
+  const history = JSON.parse(
+    r.stderr
+      .split('\n')
+      .find((l) => l.startsWith('TESTFOLD_HISTORY:'))
+      .slice('TESTFOLD_HISTORY:'.length),
+  );
+  assert(!readFileSync(history.file, 'utf8').includes('sensitive-value'));
+  copyFileSync(history.file, join(root, 'test-results/baseline.json'));
+  assert.deepEqual(
+    run(0, 'fast').suites.map((s) => s.selection.executed),
+    [1, 1],
+  );
+  env.TESTFOLD_CI_RESTORED = 'true';
+  assert.deepEqual(
+    run(0, 'fast').suites.map((s) => s.selection.reused),
+    [1, 1],
+  );
+  env = {};
+  spec.suites[0].files.push('missing.test.js');
+  configure();
+  assert.match(run(2, 'one', '--full').stdout, /Missing files: missing.test.js/);
+  console.log('Direct engines, groups, inventory, CLI guards and trusted history passed');
+} finally {
+  rmSync(root, { recursive: true, force: true });
+  rmSync(root + '.calls', { force: true });
+}

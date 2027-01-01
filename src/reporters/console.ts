@@ -44,9 +44,12 @@ export class ConsoleReporter implements Reporter {
       : `${colors.red}✗${colors.reset}`;
 
     const time = `${(result.duration / 1000).toFixed(1)}s`;
-    const stats = result.success
-      ? `${colors.green}${result.passed} passed${colors.reset}`
-      : `${colors.green}${result.passed} passed${colors.reset}, ${colors.red}${result.failed} failed${colors.reset}`;
+    const stats =
+      result.filteredOut && result.success
+        ? 'filtered out'
+        : result.success
+          ? `${colors.green}${result.passed} passed${colors.reset}`
+          : `${colors.green}${result.passed} passed${colors.reset}, ${colors.red}${result.failed} failed${colors.reset}`;
 
     console.log(`${icon} ${suite.name}: ${stats} (${time})`);
 
@@ -62,7 +65,10 @@ export class ConsoleReporter implements Reporter {
           ', flaky ' +
           flaky.length +
           ' · ' +
-          reason,
+          reason +
+          (result.selection.changedEnvironment?.length
+            ? ' · ' + result.selection.changedEnvironment.join(', ')
+            : ''),
       );
     }
     // Show error snippet for failures with hierarchy

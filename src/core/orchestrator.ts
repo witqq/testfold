@@ -2,7 +2,7 @@
  * Test Orchestrator - coordinates suite execution
  */
 
-import { dirname, join } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import type { ValidatedConfig } from '../config/schema.js';
 import type {
   Suite,
@@ -15,6 +15,7 @@ import type {
 import { ExitCode } from '../config/types.js';
 import type { Reporter } from '../reporters/types.js';
 import type { ParseResult } from '../parsers/types.js';
+import { nodeParser } from '../parsers/node.js';
 import { JestParser } from '../parsers/jest.js';
 import { PlaywrightParser } from '../parsers/playwright.js';
 import { CustomParserLoader } from '../parsers/custom.js';
@@ -43,6 +44,7 @@ export interface OrchestratorOptions {
   envFileVars?: Record<string, string>;
   /** Grep pattern to filter tests by name */
   grep?: string;
+  grepGroups?: string[][];
   /** Grep-invert pattern to exclude tests by name */
   grepInvert?: string;
   /** Filter by one or more test file paths */
@@ -60,6 +62,7 @@ export class Orchestrator {
   private passThrough: string[];
   private envFileVars: Record<string, string>;
   private grep?: string;
+  private grepGroups: string[][];
   private grepInvert?: string;
   private file?: string | string[];
 
@@ -73,6 +76,7 @@ export class Orchestrator {
     this.passThrough = options.passThrough ?? [];
     this.envFileVars = options.envFileVars ?? {};
     this.grep = options.grep;
+    this.grepGroups = options.grepGroups ?? [];
     this.grepInvert = options.grepInvert;
     this.file = options.file;
   }
@@ -109,7 +113,7 @@ export class Orchestrator {
     // With --file filters, suite results are reported only after every suite has
     // finished, because an unmatched filter can be judged only across all of them.
     const fileFilters = normalizeFileFilters(this.file);
-    const notifyPerSuite = fileFilters.length === 0;
+    const notifyPerSuite = fileFilters.length === 0 && !this.grepGroups.length;
 
     // Execute suites
     const results = this.config.parallel
@@ -117,7 +121,20 @@ export class Orchestrator {
       : await this.runSequential(suitesToRun, notifyPerSuite);
 
     if (!notifyPerSuite) {
-      this.applyFileFilterCoverage(fileFilters, suitesToRun, results);
+      if (fileFilters.length) this.applyFileFilterCoverage(fileFilters, suitesToRun, results);
+      for (const group of this.grepGroups) {
+        const members = results.filter((r) => group.includes(r.name.toLowerCase()));
+        if (members.length && members.every((r) => r.filteredOut && r.success)) {
+          const target = members[0]!;
+          target.success = false;
+          target.errorCategory = 'infra_error';
+          target.failures.push({
+            testName: 'Unmatched name filter',
+            filePath: '',
+            error: 'No test matched --grep in ' + members.map((r) => r.name).join(', '),
+          });
+        }
+      }
       results.forEach((result, index) => {
         const suite = suitesToRun[index];
         if (!suite) return;
@@ -292,6 +309,34 @@ export class Orchestrator {
 
     const execute = (target: Suite, args: string[]) => this.runCommand(target, args);
     const result = this.session ? await this.session.run(suite, execute) : await execute(suite, []);
+    if (
+      suite.files &&
+      result.errorCategory !== 'timeout' &&
+      result.errorCategory !== 'infra_error'
+    ) {
+      const expected = new Set(result.selection?.tests?.map((t) => t.file) ?? suite.files);
+      const actual = new Set(
+        result.testFiles?.map((f) =>
+          relative(this.cwd, resolve(this.cwd, f)).replaceAll('\\', '/'),
+        ),
+      );
+      const missing = [...expected].filter((file) => !actual.has(file));
+      const extra = [...actual].filter((file) => !expected.has(file));
+      if (missing.length || extra.length) {
+        result.success = false;
+        result.errorCategory = 'infra_error';
+        result.failures.push({
+          testName: 'Test inventory',
+          filePath: missing[0] ?? extra[0]!,
+          error:
+            'Missing files: ' +
+            (missing.join(', ') || 'none') +
+            '. Unexpected files: ' +
+            (extra.join(', ') || 'none'),
+        });
+        this.session?.invalidate(suite);
+      }
+    }
     this.completed.push(result);
     // Run after hook and check guard result
     if (this.config.hooks?.afterSuite) {
@@ -387,7 +432,7 @@ export class Orchestrator {
       testsDir: this.config.testsDir,
       grep: this.grep,
       grepInvert: this.grepInvert,
-      file: this.file,
+      file: suite.files ? undefined : this.file,
       onOutput: progress.onOutput,
     });
 
@@ -493,7 +538,24 @@ export class Orchestrator {
       errorCategory = errorCategory === 'timeout' ? 'timeout' : 'infra_error';
       completionErrors.push('Parser reported unsuccessful framework completion');
     }
-    if (parseResult.passed + parseResult.failed === 0 && parseResult.success) {
+    // Scope an explicit group grep across its members. Never excuse an empty
+    // file, an actual skipped match, a bad exit or failed lifecycle evidence.
+    const grouped =
+      this.grep && this.grepGroups.some((group) => group.includes(suite.name.toLowerCase()));
+    const pattern = grouped ? new RegExp(this.grep!, 'i') : undefined;
+    const filteredOut =
+      !!pattern &&
+      errorCategory === 'none' &&
+      parseResult.success &&
+      !parseResult.failures.length &&
+      !parseResult.passed &&
+      !parseResult.failed &&
+      ((suite.type === 'node' && parseResult.filteredOut === true) ||
+        ((suite.type === 'jest' || suite.type === 'vitest') &&
+          parseResult.skipped > 0 &&
+          parseResult.testResults?.length === parseResult.skipped &&
+          parseResult.testResults.every((t) => t.status === 'skipped' && !pattern.test(t.name))));
+    if (!filteredOut && parseResult.passed + parseResult.failed === 0 && parseResult.success) {
       errorCategory = errorCategory === 'timeout' ? 'timeout' : 'infra_error';
       completionErrors.push('Framework reported no executed assertions');
     }
@@ -502,16 +564,20 @@ export class Orchestrator {
     }
     const result: SuiteResult = {
       name: suite.name,
+      ...(filteredOut ? { filteredOut: true } : {}),
       passed: parseResult.passed,
       failed: parseResult.failed,
       skipped: parseResult.skipped,
       duration: parseResult.duration || execResult.duration,
+      processes: [
+        { exitCode: execResult.exitCode, signal: execResult.signal, timedOut: execResult.timedOut },
+      ],
       success:
         execResult.exitCode === 0 &&
         !execResult.signal &&
         parseResult.failed === 0 &&
         parseResult.success &&
-        parseResult.passed > 0 &&
+        (parseResult.passed > 0 || filteredOut) &&
         errorCategory === 'none',
       failures: [
         ...parseResult.failures,
@@ -554,11 +620,13 @@ export class Orchestrator {
 
   private getParser(suite: Suite) {
     switch (suite.type) {
+      case 'node':
+        return nodeParser;
       case 'vitest':
       case 'jest':
         return new JestParser(
           usesVitest(suite),
-          normalizeFileFilters(this.file).length > 0,
+          normalizeFileFilters(this.file).length > 0 || this.grepGroups.length > 0,
           !!suite.incremental && suite.incremental.unit === 'command',
         );
       case 'playwright':

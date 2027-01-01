@@ -50,7 +50,7 @@ export interface Policy {
   /** Shared project inputs of this suite, including reachable imports. */
   inputs?: string[];
   /** Inherited environment variables that affect this suite, including setup and children. */
-  environment?: string[];
+  environment?: string[] | 'auto';
   /** Certified unrelated files. Observed dependencies always take precedence. */
   independent?: string[];
   independentProjects?: boolean;
@@ -317,6 +317,7 @@ function framework(command: string) {
     const token = tokens.shift()!;
     if (name === 'jest' && ['--runInBand', '--json', '--verbose', '--silent'].includes(token))
       continue;
+    if (name === 'vitest' && token === '--reporter=testfold/vitest') continue;
     if (name !== 'jest' && token === '--reporter=json') continue;
     if (
       (name === 'playwright' && /^--retries=\d+$/.test(token)) ||
@@ -387,7 +388,8 @@ export function engine(s: Suite): Engine | undefined {
   if (s.incremental === false) return;
   if (s.incremental?.adapter) return s.incremental.adapter;
   let adapter: Engine;
-  if (s.incremental?.unit === 'command') adapter = commandEngine(s.type === 'vitest');
+  if (s.type === 'node') adapter = commandEngine(false);
+  else if (s.incremental?.unit === 'command') adapter = commandEngine(s.type === 'vitest');
   else {
     const name = framework(s.command);
     if (!name || (name !== s.type && !(s.type === 'jest' && name === 'vitest'))) return;
