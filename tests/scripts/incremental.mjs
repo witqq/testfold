@@ -30,7 +30,11 @@ const suite = {
   command:
     'node ../../node_modules/jest/bin/jest.js --runInBand --json --outputFile "$TESTFOLD_RESULT_FILE"',
   resultFile: 'tests.json',
-  incremental: { retrySafe: true, rules: [{ input: 'rule.txt', tests: 'b.test.cjs' }] },
+  incremental: {
+    environment: ['TESTFOLD_EXAMPLE'],
+    retrySafe: true,
+    rules: [{ input: 'rule.txt', tests: 'b.test.cjs' }],
+  },
 };
 const config = { artifactsDir: 'results', reporters: ['json'], suites: [suite] };
 write('test-runner.config.mjs', 'export default ' + JSON.stringify(config));

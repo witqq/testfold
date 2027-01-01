@@ -384,6 +384,7 @@ export interface Index {
   unresolvedRead?: string;
   inputs: Inputs;
   environment: string;
+  configuration: string;
   tests: Check[];
   reads: Record<string, string[]>;
   hits: Record<string, string[]>;
@@ -408,13 +409,15 @@ export const full = (reason: string, cause?: Plan['cause']): Plan => ({
 export function choose(
   state: Index | undefined,
   inputs: Inputs,
-  environment: string,
+  current: Pick<Index, 'environment' | 'configuration'>,
   policy: Policy,
   isolatedTests?: string,
   runnerConfig?: string,
 ): Plan {
   if (!state) return full('Cold index');
-  if (state.environment !== environment) return full('Environment or config changed');
+  if (state.configuration !== current.configuration)
+    return full('Configuration or runtime changed');
+  if (state.environment !== current.environment) return full('Declared environment changed');
   if (
     inputs.unknown.includes('*') ||
     state.inputs.unknown.includes('*') ||

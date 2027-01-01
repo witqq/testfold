@@ -1,4 +1,4 @@
-import { portableEnvironment, restore, publish } from './portable.js';
+import { restore, publish } from './portable.js';
 import { mkdirSync, readFileSync, existsSync, writeFileSync } from 'node:fs';
 import { relative, resolve, join, dirname, basename } from 'node:path';
 import { hostname } from 'node:os';
@@ -36,6 +36,7 @@ type Job = {
   commands?: Prepared[];
   family: string;
   environment: string;
+  configuration: string;
   plan: Plan;
   previous?: Index;
   policy: Policy;
@@ -160,9 +161,11 @@ export class Session {
       throw Error('Use --failed without explicit test filters or a forced full run');
     const portable = o.portable;
     const baseline = portable ? (portable.restore === false ? {} : restore(this.root)) : undefined;
-    const environment = portable
-      ? portableEnvironment(portable)
-      : Object.entries(process.env).sort();
+    if (
+      portable &&
+      (!portable.project.trim() || !portable.profile.trim() || !Array.isArray(portable.environment))
+    )
+      throw Error('Declare portable project, profile and environment');
     for (const s of suites) {
       const policy = s.incremental || {};
       const family = hash([
@@ -187,8 +190,8 @@ export class Session {
         this.config.hooks ||
         policy.adapter ||
         Object.values(s.environments ?? {}).some((env) => env.urlExtractor);
-      const fingerprint = hash([
-        'config-v14-project-inputs',
+      const configuration = hash([
+        'config-v15-declared-environment',
         callbacks && !portable ? this.instance : undefined,
         extra,
         s,
@@ -199,19 +202,30 @@ export class Session {
         o.parallel,
         o.failFast,
         readFileSync(new URL('../../package.json', import.meta.url), 'utf8'),
-        environment,
         process.version,
         process.platform,
         process.arch,
+      ]);
+      const keys = new Set([...(portable?.environment ?? []), ...(policy.environment ?? [])]);
+      const environment = hash([
+        configuration,
+        [...keys].sort().map((key) => [key, process.env[key]]),
       ]);
       const adapter = engine(s);
       const job: Job = {
         family,
         scope,
-        environment: fingerprint,
+        configuration,
+        environment,
         policy,
         adapter,
-        plan: full('Unindexed command or explicit filters'),
+        plan: full(
+          selected(o)
+            ? 'Explicit filters'
+            : s.incremental === false
+              ? 'Incremental selection disabled'
+              : 'Unindexed command',
+        ),
       };
       job.single = adapter?.singleAttempt?.(s);
       if (
@@ -264,14 +278,14 @@ export class Session {
             : choose(
                 job.previous,
                 this.inputs,
-                fingerprint,
+                job,
                 policy,
                 portable?.isolatedTests,
                 o.configPath
                   ? relative(this.cwd, resolve(this.cwd, o.configPath)).replaceAll('\\', '/')
                   : undefined,
               );
-      if (!o.rebuildIndex && job.previous && job.previous.environment === fingerprint)
+      if (!o.rebuildIndex && job.previous && job.previous.environment === environment)
         this.shared.merge(job.previous.inputs, !!job.plan.selected);
       const fallback = prepare(job);
       if (fallback) {
@@ -418,6 +432,7 @@ export class Session {
     const pending = new Set(j.plan.selected?.map((t) => t.id));
     const state: Index = {
       environment: j.environment,
+      configuration: j.configuration,
       vitest: j.plan.selected ? j.previous?.vitest : undefined,
       missingViteGraph: j.plan.selected ? j.previous?.missingViteGraph : undefined,
       unresolvedRead: j.plan.selected ? j.previous?.unresolvedRead : undefined,
@@ -703,9 +718,14 @@ export class Session {
   finish(results: AggregatedResults) {
     if (!this.history) return;
     if (this.inputs) this.shared.apply(this.inputs);
-    const stable =
-      this.inputs &&
-      hash(this.inputs.files) === hash(snapshot(this.cwd, this.root, undefined, this.inputs).files);
+    const before = this.inputs?.files;
+    const after = before && snapshot(this.cwd, this.root, undefined, this.inputs).files;
+    const changed =
+      before &&
+      after &&
+      (Object.keys(before).find((f) => before[f] !== after[f]) ??
+        Object.keys(after).find((f) => !Object.hasOwn(before, f)));
+    const stable = before && changed === undefined;
     if (!stable && this.partial)
       throw Error('Project inputs changed during partial execution. Run again.');
     for (const [name, j] of this.jobs) {
@@ -722,6 +742,14 @@ export class Session {
           for (const [id, files] of Object.entries(hits)) {
             state.hits[id] = [...new Set(files.flatMap((f) => readInputs(f, state.inputs.files)))];
           }
+      }
+      if (result.selection && !selected(this.options)) {
+        if (changed)
+          result.selection.notCached = 'Project input changed during execution: ' + changed;
+        else if (results.exitCode > 1)
+          result.selection.notCached = 'Run ended with an infrastructure error or timeout';
+        else if (!state) result.selection.notCached = 'No verified test inventory';
+        else if (state.incomplete) result.selection.notCached = 'Incomplete coverage';
       }
       if (!state) j.next = undefined;
       this.history.save(j.seq, state || undefined, results.exitCode, j.duplicate);

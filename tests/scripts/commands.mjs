@@ -29,6 +29,7 @@ const suite = (name) => ({
   parser: './parser.mjs',
   incremental: {
     unit: 'command',
+    ...(name === 'a' && { environment: ['TESTFOLD_FIXTURE_FEATURE_MODE'] }),
     inputs: ['run.mjs', 'parser.mjs', name + '.txt', 'bootstrap.mjs'],
     independent: ['**/*.txt', '*.test.ts', '*.json'],
     rules: [{ input: 'rule.txt', tests: 'run.mjs' }],
@@ -121,8 +122,9 @@ try {
  if(extra.length)throw Error('unexpected extra arguments');
  appendFileSync('out/log',name+' ');
  const changed=${JSON.stringify(data)}.some(file=>readFileSync(file,'utf8')!=='ok');
- const mode=changed || process.env.CODEX_TESTFOLD_INPUT==='private-canary'?'fail':readFileSync('out/mode','utf8');
+ const mode=changed || (name==='a' && process.env.TESTFOLD_FIXTURE_FEATURE_MODE==='private-canary')?'fail':readFileSync('out/mode','utf8');
  readFileSync('read.txt');
+ if(mode==='mutate'&&name==='a')writeFileSync('a.txt','mutated');
  if(mode==='slow'&&name==='a')await new Promise(r=>setTimeout(r,10000));
  writeFileSync(process.env.TESTFOLD_RESULT_FILE,JSON.stringify({name,mode}));
  if(name==='a'&&mode==='fail')process.exitCode=1;`,
@@ -156,10 +158,17 @@ try {
     write(file, 'ok');
     assert.equal(cli(0, ['--failed']).log, both);
   }
-  process.env.CODEX_TESTFOLD_INPUT = 'private-canary';
-  assert.equal(cli(1).log, both);
-  delete process.env.CODEX_TESTFOLD_INPUT;
-  assert.equal(cli(0).log, both);
+  process.env.TESTFOLD_FIXTURE_FEATURE_MODE = '';
+  assert.equal(cli(0).log, 'a guard-b start');
+  process.env.TESTFOLD_FIXTURE_FEATURE_MODE = 'private-canary';
+  const envPlan = cli(0, ['--plan']);
+  assert.equal(envPlan[0].reason, 'Declared environment changed');
+  assert.equal(envPlan[1].reused, 2);
+  const changed = cli(1, ['--explain']);
+  assert.equal(changed.log, 'a guard-b start');
+  assert.deepEqual(changed.byName.a.results, cli(1, ['--full']).byName.a.results);
+  delete process.env.TESTFOLD_FIXTURE_FEATURE_MODE;
+  assert.equal(cli(0).log, 'a guard-b start');
   write('other.test.ts', '// unrelated');
   const plan = cli(0, ['--plan'], 'deny');
   assert(plan.length === 2 && plan.every((p) => p.beforeReuse && p.reused === 2));
@@ -211,13 +220,16 @@ try {
     cli(0, ['--full'], mode);
     assert.equal(cli(0).log, both);
   }
+  const unstable = cli(0, ['--full'], 'mutate');
+  assert.match(unstable.byName.a.notCached, /changed during execution: a\.txt/);
+  assert.equal(cli(0).log, both);
   cli(null, ['--full'], 'stop');
   assert.equal(cli(0, ['--failed']).log, both);
   process.env.TESTFOLD_COMMAND_PROFILE = 'private-canary';
-  assert.equal(cli(0).log, both);
+  assert.equal(cli(0).log, cached);
   assert(!read('out/.incremental/v1.sqlite').includes('private-canary'));
   delete process.env.TESTFOLD_COMMAND_PROFILE;
-  assert.equal(cli(0).log, both);
+  assert.equal(cli(0).log, cached);
   config.suites[0].command = 'node ./run.mjs a';
   configure();
   assert.equal(cli(0).log, both);
@@ -247,6 +259,13 @@ try {
   assert.equal(moved.exitCode, 0);
   assert.equal(moved.suites.length, 2);
   assert(moved.suites.every((s) => s.selection.reused === 2));
+  process.env.TESTFOLD_FIXTURE_FEATURE_MODE = 'private-canary';
+  const migrated = await new TestRunner(config, copy).run(undefined, { portable });
+  assert.equal(migrated.exitCode, 1);
+  assert.equal(migrated.suites[0].selection.reason, 'Declared environment changed');
+  assert.equal(migrated.suites[1].selection.reused, 2);
+  assert(!readFileSync(join(migrated.runDir, 'portable.json'), 'utf8').includes('private-canary'));
+  delete process.env.TESTFOLD_FIXTURE_FEATURE_MODE;
   // A preset remains shared even when an independent glob matches its name.
   write('tsconfig.json', '{"extends":"./mapping.json"}');
   write('mapping.json', '{"compilerOptions":{"paths":{"@x/*":["src/*"]}}}');

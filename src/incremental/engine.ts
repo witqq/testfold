@@ -49,6 +49,8 @@ export interface Policy {
   nativeRetriesDisabled?: boolean;
   /** Shared project inputs of this suite, including reachable imports. */
   inputs?: string[];
+  /** Inherited environment variables that affect this suite, including setup and children. */
+  environment?: string[];
   /** Certified unrelated files. Observed dependencies always take precedence. */
   independent?: string[];
   independentProjects?: boolean;

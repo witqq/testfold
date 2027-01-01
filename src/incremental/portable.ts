@@ -13,21 +13,6 @@ export interface PortableHistory {
   /** Explicit certification of isolated test modules, without other consumers. */
   isolatedTests?: string;
 }
-export function portableEnvironment(p: PortableHistory) {
-  if (!p.project.trim() || !p.profile.trim() || !Array.isArray(p.environment))
-    throw Error('Declare portable project, profile and environment');
-  const keys = new Set([
-    'NODE_ENV',
-    'NODE_OPTIONS',
-    'TZ',
-    'LANG',
-    'LC_ALL',
-    'CI',
-    'TEST_BASE_URL',
-    ...p.environment,
-  ]);
-  return [...keys].sort().map((k) => [k, process.env[k]]);
-}
 const path = z
   .string()
   .min(1)
@@ -40,6 +25,7 @@ const schema = z.object({
     .optional(),
   missingViteGraph: z.boolean().optional(),
   environment: digest,
+  configuration: digest,
   inputs: z.object({
     files: z.record(path, digest),
     edges,
