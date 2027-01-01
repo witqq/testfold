@@ -2,6 +2,12 @@
 
 Notable changes to Testfold are documented here. The project follows Semantic Versioning.
 
+## 0.10.2 — 2027-01-01
+
+- Track direct environment reads through static ES imports of `node:process` and `process`. Dynamic keys and escaped objects still require execution.
+- Preserve unique results and attempts when test names collide, including with `--file`. Inspect each repeated case in `selection.ambiguous`. Duplicate IDs prevent reuse.
+- Keep observations with `incremental: false` for recognized framework reports and custom commands that return complete `testResults`.
+
 ## 0.10.1 — 2027-01-01
 
 - Run locally installed Jest, Vitest and Playwright binaries when invoking `./node_modules/.bin/testfold` directly, without modifying PATH.
