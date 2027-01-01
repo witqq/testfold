@@ -193,6 +193,8 @@ try {
     ['jest', "require('@jest/globals').jest[method](mod)"],
     ['jest', 'promisify'],
     ['jest', 'conditional'],
+    ['jest', 'fluent'],
+    ['vitest', 'fluent'],
     ['vitest', '(await vi.importActual(mod))'],
     ['vitest', '(await vi[method](mod))'],
     ['vitest', '(await ((api)=>api[method](mod))(vi))'],
@@ -202,14 +204,18 @@ try {
     const api = "require('@jest/globals').jest[method]";
     const args = `process.execPath,['-p','process.env.${variable} || String(0)']`;
     const body =
-      load === 'promisify'
-        ? `const run=require('node:util').promisify(${api}(mod).execFile);
+      load === 'fluent'
+        ? `const api=${vitest ? 'vi.clearAllMocks()' : 'jest.resetModules()'};
+           if((await api[method]('node:process')).env.${variable})
+             expect((await api[method](mod)).execFileSync(${args}).toString().trim()).toBe('0')`
+        : load === 'promisify'
+          ? `const run=require('node:util').promisify(${api}(mod).execFile);
          expect((await run(${args})).stdout.trim()).toBe('0')`
-        : load === 'conditional'
-          ? `const api=require('@jest/globals').jest;
+          : load === 'conditional'
+            ? `const api=require('@jest/globals').jest;
            if(api[method]('node:process').env.${variable})
              expect(api[method](mod).execFileSync(${args}).toString().trim()).toBe('0')`
-          : `expect(${load}.execFileSync(${args}).toString().trim()).toBe('0')`;
+            : `expect(${load}.execFileSync(${args}).toString().trim()).toBe('0')`;
     write('package.json', JSON.stringify({ type: vitest ? 'module' : 'commonjs' }));
     write(
       'static.test.js',
@@ -231,7 +237,7 @@ try {
     const recorded = [lastIndex(), lastIndex(1)].some((index) =>
       index.children?.['case.test.js']?.includes('case.test.js'),
     );
-    assert.equal(recorded, load !== 'conditional', load);
+    assert.equal(recorded, load !== 'conditional' && load !== 'fluent', load);
     const [child, independent] = run(0, ['--plan']);
     assert.equal(child.cause.file, 'case.test.js');
     assert.equal(independent.reused, 1);

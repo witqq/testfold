@@ -6,6 +6,8 @@ type Compiler = typeof import('typescript');
 const evaluators = new Set(['eval', 'Function', 'Worker']);
 const globals = new Set(['global', 'globalThis']);
 const moduleLoader = 'getBuiltinModule';
+// These return a mock or a declaration, not the framework controller.
+const factories = new Set(['fn', 'spyOn', 'test', 'it', 'describe', 'expect']);
 export const environmentNames = new Set([
   'process',
   'require',
@@ -177,8 +179,21 @@ function readEnvironment(
       if (evaluators.has(n.text) || loaders.has(n.text)) envReads[file] = null;
       const key = property(parent, target);
       // A callback can invoke any loader on an escaped framework object.
-      if (frameworkObjects.has(n.text) && (key === undefined || frameworkObjects.has(key)))
-        envReads[file] = null;
+      if (frameworkObjects.has(n.text)) {
+        // Fluent methods can hand the controller to arbitrary code. Do not
+        // assume a returned value is harmless because no child ran yet.
+        const call = parent.parent;
+        if (
+          key === undefined ||
+          frameworkObjects.has(key) ||
+          (!factories.has(key) &&
+            (!call ||
+              !ts.isCallExpression(call) ||
+              call.expression !== parent ||
+              !ts.isExpressionStatement(call.parent)))
+        )
+          envReads[file] = null;
+      }
       if (
         globals.has(n.text) &&
         (key === undefined ||
