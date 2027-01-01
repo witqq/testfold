@@ -139,7 +139,7 @@ Automatic discovery and presets use `incremental.environment: 'auto'`. The exist
 
 After a full run, supported Jest, Vitest and Node presets use the suite's test inventory, configuration, setup, imports, observed reads and declared inputs to decide which environment reads matter. A change to a variable read only by an unrelated module can leave the suite cached. The scanner still checks the working tree for new files and changed dependencies. A missing or uncertain dependency graph widens the analysis to the project. Playwright and opaque commands retain project-wide analysis in automatic mode.
 
-Use `--plan` to see why a suite will run. A computed key, passing the process or its environment to other code, evaluating generated code or importing a child process API can require the full suite. When the dependency graph is incomplete, `cause.dependency` can point to the module that prevented narrowing. Verify a change with `--full` before relying on reuse.
+Use `--plan` to see why a suite will run. A computed key, passing the process or its environment to other code, referencing a code evaluator such as `eval` (even indirectly), following a global self-reference such as `globalThis.global` or importing a child process API can require the full suite. When the dependency graph is incomplete, `cause.dependency` can point to the module that prevented narrowing. Verify a change with `--full` before relying on reuse.
 
 If `selection.notCached` or the next plan says `Incomplete read journal`, Testfold could not verify all filesystem observations. Check for interrupted workers or cleanup of the run directory while tests are running. The next run repeats the suite. A complete run restores the evidence needed for reuse.
 

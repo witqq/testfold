@@ -1,5 +1,5 @@
 import { nodeTestCommand } from '../config/defaults.js';
-import { environmentScan } from './environment.js';
+import { environmentNames, environmentScan } from './environment.js';
 import { execFileSync } from 'node:child_process';
 import { readFileSync, readdirSync, lstatSync, existsSync } from 'node:fs';
 import { relative, resolve, join, sep, matchesGlob } from 'node:path';
@@ -337,11 +337,7 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
     function visit(n: Node) {
       if (ts.isImportClause(n)) return;
       if (
-        (ts.isIdentifier(n) &&
-          (processImport ||
-            n.text === 'process' ||
-            n.text === 'globalThis' ||
-            n.text === 'global')) ||
+        (ts.isIdentifier(n) && (processImport || environmentNames.has(n.text))) ||
         (ts.isPropertyAccessExpression(n) &&
           (n.name.text === 'env' || n.name.text === 'process')) ||
         (ts.isElementAccessExpression(n) &&
@@ -351,8 +347,6 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
         environmentNodes.push(n);
       if ((ts.isCallExpression(n) || ts.isNewExpression(n)) && ts.isIdentifier(n.expression)) {
         const callee = n.expression.text;
-        if (callee === 'eval' || callee === 'Function' || callee === 'Worker')
-          envReads[file] = null;
         if (callee === 'createRequire') opaque.add(file);
       }
       if (

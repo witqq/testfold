@@ -3,6 +3,10 @@ import type { Inputs } from './inputs.js';
 
 type Compiler = typeof import('typescript');
 
+const evaluators = new Set(['eval', 'Function', 'Worker']);
+const globals = new Set(['global', 'globalThis']);
+export const environmentNames = new Set(['process', ...globals, ...evaluators]);
+
 // Bind small groups of independent modules against their existing syntax
 // trees. Scripts must be bound alone so globals cannot cross file boundaries.
 export function environmentScan(ts: Compiler, envReads: NonNullable<Inputs['envReads']>) {
@@ -107,7 +111,7 @@ function readEnvironment(
     const base = unwrap(node.expression);
     return (
       ts.isIdentifier(base) &&
-      ['globalThis', 'global'].includes(base.text) &&
+      globals.has(base.text) &&
       !localBinding(base) &&
       property(node, node.expression) === 'process'
     );
@@ -150,16 +154,15 @@ function readEnvironment(
       !(ts.isPropertyAccessExpression(parent) && parent.name === n) &&
       !(ts.isPropertyAssignment(parent) && parent.name === n) &&
       !(ts.isBindingElement(parent) && parent.propertyName === n);
-    // Passing the global object can also pass the real process into a
-    // destructured parameter. A literal member other than process is harmless.
-    if (
-      reference &&
-      ts.isIdentifier(n) &&
-      (n.text === 'global' || n.text === 'globalThis') &&
-      property(parent, target) === undefined &&
-      !localBinding(n)
-    )
-      envReads[file] = null;
+    // A reference can escape before invocation, e.g. (0, eval)(source).
+    // Global self-references can also expose process through another alias.
+    if (reference && ts.isIdentifier(n) && environmentNames.has(n.text) && !localBinding(n)) {
+      if (evaluators.has(n.text)) envReads[file] = null;
+      if (globals.has(n.text)) {
+        const key = property(parent, target);
+        if (key === undefined || globals.has(key) || evaluators.has(key)) envReads[file] = null;
+      }
+    }
     if (reference && processObject(n)) {
       // An escaped process or namespace default can hide arbitrary reads.
       const key = property(parent, target);

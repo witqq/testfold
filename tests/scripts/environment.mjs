@@ -41,7 +41,9 @@ function rejectsLikeFull() {
   const env = { [variable]: bad };
   const actual = run(1, [], env)[0];
   assert.equal(actual.reused, 0);
-  assert.deepEqual(actual.results, run(1, ['--full'], env)[0].results);
+  const reference = run(1, ['--full'], env)[0];
+  assert.deepEqual(actual.results, reference.results);
+  assert.deepEqual(actual.attempts, reference.attempts);
 }
 try {
   mkdirSync(join(cwd, 'node_modules'));
@@ -106,6 +108,11 @@ try {
     `((process)=>process.env.${variable})(process)`,
     `(({process})=>process.env.${variable})(globalThis)`,
     `eval('process.env.${variable}')`,
+    `(0,eval)('process.env.${variable}')`,
+    `globalThis['eval']('process.env.${variable}')`,
+    `(new (Function)('return process.env.${variable}'))()`,
+    `globalThis.global.process.env.${variable}`,
+    `((process)=>process.env.${variable})(global.global.process)`,
     `require('node:child_process').execFileSync(process.execPath,['-p','process.env.${variable}||String(0)']).toString().trim()!=='0'||undefined`,
   ]) {
     write('bootstrap.js', 'global.value=' + expr);
