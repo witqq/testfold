@@ -426,6 +426,14 @@ export function choose(
         (f) => inputs.files[f] !== before.files[f],
       ),
     );
+  const command = policy.unit === 'command';
+  if (
+    command &&
+    (state.pending.length ||
+      state.pendingFiles?.length ||
+      state.tests.some((t) => t.status !== 'passed'))
+  )
+    return full('Failed, skipped or unfinished command');
   const vite = state.vitest;
   for (const f of inputs.base) dirty.add(f);
   const rediscover = new Set<string>(state.pendingFiles);
@@ -466,6 +474,9 @@ export function choose(
     } else {
       for (const graph of vite ? [] : [inputs, before]) {
         if (!graph.unknown.includes('shared-config')) continue;
+        // A command opts into declaring all its inputs. Stable resolver
+        // settings cannot by themselves invalidate an unrelated edit.
+        if (command && !Object.values(graph.settings ?? {}).includes('invalid JSON')) continue;
         const file = Object.keys(graph.settings ?? {}).find((f) => /\.jsonc?$/i.test(f));
         return full(
           'Shared setup or custom resolution',
@@ -541,7 +552,7 @@ export function choose(
         (f) =>
           (vite
             ? !runnerConfig && f.startsWith('test-runner.config.')
-            : globalInput.test(f) || !traversed.has(f)) &&
+            : globalInput.test(f) || (!command && !traversed.has(f))) &&
           source.test(f) &&
           !tests.has(f) &&
           !/(test|spec)\.[cm]?[jt]sx?$/.test(f),
@@ -583,7 +594,7 @@ export function choose(
         if (dep) return full('Unresolved suite input', { file: dep });
       }
       const setting = [...unresolved].find((x) => x.startsWith('settings:'));
-      if (setting) {
+      if (setting && !command) {
         const file = setting.slice('settings:'.length);
         return full('Shared framework settings', {
           file,
@@ -645,6 +656,7 @@ export function choose(
         }
         if (!matched.length || matched.some((t) => t.status === 'skipped'))
           return full('Unknown impact: ' + file, { file });
+        if (command) return full('Command dependency changed', { file });
         for (const t of matched) {
           chosen.add(t.id);
           if (

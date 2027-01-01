@@ -359,6 +359,71 @@ beforeEach(({task})=>{appendFileSync('out/calls',task.name+'\\n')})`,
   assert.equal(incomplete.exitCode, 0);
   assert(!existsSync(join(incomplete.runDir, 'portable.json')));
 
+  // Whole-command Vitest groups keep their configured reporter and discovery.
+  write(
+    'vitest.config.ts',
+    `import Attempts from '../../dist/incremental/vitest.js';
+    export default {test:{reporters:[new Attempts(),['json',{outputFile:process.env.TESTFOLD_RESULT_FILE}]]}}`,
+  );
+  // The reporter is outside the project until copied into the fixture.
+  for (const f of ['vitest.js', 'vite.js']) cpSync(resolve('dist/incremental', f), join(cwd, f));
+  write('elsewhere.txt', 'one');
+  const group = {
+    ...implicit,
+    incremental: {
+      unit: 'command',
+      inputs: ['shared.ts'],
+      independent: ['elsewhere.txt', 'one.ts'],
+    },
+  };
+  write(
+    'test-runner.config.mjs',
+    'export default ' + JSON.stringify({ ...config, suites: [group] }),
+  );
+  cli('--full');
+  assert.equal(cli('--plan').reason, 'Incomplete Vitest dependency graph');
+  write(
+    'vitest.config.ts',
+    read('vitest.config.ts').replace('../../dist/incremental/vitest.js', './vitest.js'),
+  );
+  const grouped = cli('--full');
+  write('elsewhere.txt', 'two');
+  const reuse = cli();
+  assert.equal(reuse.reused, 3, JSON.stringify(reuse));
+  write('one.ts', 'export const value=1 // group');
+  assert.deepEqual(Object.keys(cli().attempts).sort(), Object.keys(grouped.attempts).sort());
+  const guarded = [];
+  let allowed = true;
+  const guardedRunner = new TestRunner(
+    {
+      ...config,
+      suites: [implicit],
+      hooks: {
+        async beforeReuse(s) {
+          guarded.push(s.name);
+          return { ok: allowed };
+        },
+      },
+    },
+    cwd,
+  );
+  const runGuard = (options) => guardedRunner.run(undefined, options);
+  assert.equal((await runGuard({ full: true })).exitCode, 0);
+  write('one.ts', 'export const value=1 // guarded');
+  const partial = await runGuard();
+  assert.equal(partial.exitCode, 0);
+  assert.equal(partial.suites[0].selection.executed, 1);
+  assert.equal(partial.suites[0].selection.reusedIds.length, 2);
+  allowed = false;
+  write('one.ts', 'export const value=1 // rejected');
+  const rejected = await runGuard();
+  assert.equal(rejected.exitCode, 2);
+  assert(!rejected.suites[0].selection?.reusedIds?.length);
+  const resumed = await runGuard({ failed: true });
+  assert.equal(resumed.suites[0].selection.executed, 3);
+  assert.equal(resumed.exitCode, 0);
+  assert.deepEqual(guarded, ['math', 'math']);
+
   // Changing the input of a Testfold hook affects even tests with no direct import.
   write('vitest.config.ts', 'export default {}');
   write('settings.mjs', "export const mode='ok'");

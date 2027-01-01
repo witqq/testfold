@@ -25,6 +25,9 @@ npm run test:integration
 # Real adapters, incremental selection, interruption and retries after build
 npm run test:selection
 
+# Whole commands, independent inputs, guard failures and portable history
+npm run test:commands
+
 # Complete local release gate
 npm run verify
 ```

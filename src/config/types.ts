@@ -68,6 +68,7 @@ export interface RunContext {
 export interface HooksConfig {
   beforeAll?: (run: RunContext) => Promise<void>;
   afterAll?: (results: AggregatedResults) => Promise<void>;
+  beforeReuse?: (suite: Suite) => Promise<void | GuardResult>;
   beforeSuite?: (suite: Suite) => Promise<void | GuardResult>;
   afterSuite?: (suite: Suite, result: SuiteResult) => Promise<void | GuardResult>;
 }
@@ -124,6 +125,7 @@ export interface SuiteResult {
     indexing?: { durationMs: number; entries: number };
     executed: number;
     reused: number;
+    beforeReuse?: boolean;
     skipped: number;
     flaky: string[];
     attempts: Record<string, string[]>;

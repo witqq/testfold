@@ -30,53 +30,78 @@ const inputPattern = z
       !(p.includes('*') && /[?{}()[\]]/.test(p)),
     'Use a project-relative path or a simple * or ** glob without other glob syntax',
   );
-export const SuiteSchema = z.object({
-  name: filename,
-  type: z.enum(['jest', 'vitest', 'playwright', 'custom']),
-  incremental: z
-    .union([
-      z.literal(false),
-      z
-        .object({
-          inputs: z.array(inputPattern).optional(),
-          independent: z.array(inputPattern).optional(),
-          independentProjects: z.boolean().optional(),
-          nativeRetriesDisabled: z.boolean().optional(),
-          retries: z.number().int().min(0).max(5).optional(),
-          retrySafe: z.boolean().optional(),
-          external: z.boolean().optional(),
-          coverage: z.boolean().optional(),
-          groupByFile: z.boolean().optional(),
-          rules: z.array(z.object({ input: z.string(), tests: z.string() })).optional(),
-          adapter: z
-            .custom<import('../incremental/engine.js').Engine>(
-              (x) =>
-                !!x &&
-                typeof x === 'object' &&
-                'read' in x &&
-                typeof x.read === 'function' &&
-                'select' in x &&
-                typeof x.select === 'function',
-            )
-            .optional(),
-        })
-        .strict(),
-    ])
-    .optional(),
-  command: z.string().min(1),
-  resultFile: filename,
-  logFile: filename.optional(),
-  timeout: z.number().positive().optional(),
-  workers: z.number().int().positive().optional(),
-  env: z.record(z.string(), z.string()).optional(),
-  environments: z.record(z.string(), SuiteEnvironmentSchema).optional(),
-  parser: z.string().optional(),
-});
+export const SuiteSchema = z
+  .object({
+    name: filename,
+    type: z.enum(['jest', 'vitest', 'playwright', 'custom']),
+    incremental: z
+      .union([
+        z.literal(false),
+        z
+          .object({
+            unit: z.literal('command').optional(),
+            inputs: z.array(inputPattern).optional(),
+            independent: z.array(inputPattern).optional(),
+            independentProjects: z.boolean().optional(),
+            nativeRetriesDisabled: z.boolean().optional(),
+            retries: z.number().int().min(0).max(5).optional(),
+            retrySafe: z.boolean().optional(),
+            external: z.boolean().optional(),
+            coverage: z.boolean().optional(),
+            groupByFile: z.boolean().optional(),
+            rules: z.array(z.object({ input: z.string(), tests: z.string() })).optional(),
+            adapter: z
+              .custom<import('../incremental/engine.js').Engine>(
+                (x) =>
+                  !!x &&
+                  typeof x === 'object' &&
+                  'read' in x &&
+                  typeof x.read === 'function' &&
+                  'select' in x &&
+                  typeof x.select === 'function',
+              )
+              .optional(),
+          })
+          .strict(),
+      ])
+      .optional(),
+    command: z.string().min(1),
+    resultFile: filename,
+    logFile: filename.optional(),
+    timeout: z.number().positive().optional(),
+    workers: z.number().int().positive().optional(),
+    env: z.record(z.string(), z.string()).optional(),
+    environments: z.record(z.string(), SuiteEnvironmentSchema).optional(),
+    parser: z.string().optional(),
+  })
+  .superRefine((suite, ctx) => {
+    const p = suite.incremental;
+    if (!p || p.unit !== 'command') return;
+    if (
+      !p.inputs?.length ||
+      !['custom', 'vitest'].includes(suite.type) ||
+      p.adapter ||
+      p.external ||
+      p.coverage ||
+      p.retries !== undefined ||
+      p.retrySafe ||
+      p.nativeRetriesDisabled ||
+      p.independentProjects ||
+      p.groupByFile
+    )
+      ctx.addIssue({
+        code: 'custom',
+        path: ['incremental'],
+        message:
+          'Command units require custom or vitest with inputs and no adapter, retries, external effects, grouping or coverage options',
+      });
+  });
 
 export const HooksSchema = z
   .object({
     beforeAll: z.function({ input: [z.any()], output: z.promise(z.void()) }).optional(),
     afterAll: z.function({ input: [z.any()], output: z.promise(z.void()) }).optional(),
+    beforeReuse: z.function({ input: [z.any()], output: z.promise(z.any()) }).optional(),
     beforeSuite: z.function({ input: [z.any()], output: z.promise(z.any()) }).optional(),
     afterSuite: z.function({ input: [z.any(), z.any()], output: z.promise(z.any()) }).optional(),
   })

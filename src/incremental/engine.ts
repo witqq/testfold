@@ -43,6 +43,8 @@ export interface Engine {
   ): string[] | undefined;
 }
 export interface Policy {
+  /** Index one complete invocation. Never append test selectors. */
+  unit?: 'command';
   /** Project guarantees no test or framework config overrides retry flags. */
   nativeRetriesDisabled?: boolean;
   /** Shared project inputs of this suite, including reachable imports. */
@@ -356,13 +358,42 @@ export class DuplicateIdentity extends Error {
   }
 }
 
+function commandEngine(vitest: boolean): Engine {
+  return {
+    select: () => undefined,
+    read(result, cwd) {
+      if (vitest) return unit(true).read(result, cwd);
+      return (result.testResults ?? []).map((t) => {
+        const file = relative(cwd, resolve(cwd, t.file)).replaceAll('\\', '/');
+        if (!file || file.startsWith('../') || !t.name?.trim())
+          throw Error('Missing command identity');
+        return {
+          id: hash([file, t.name]),
+          file,
+          titles: [t.name],
+          status: t.status,
+          duration: t.duration,
+          known: false,
+          attempts: t.status === 'skipped' ? [] : [t.status],
+        };
+      });
+    },
+  };
+}
+
 export function engine(s: Suite): Engine | undefined {
   if (s.incremental === false) return;
   if (s.incremental?.adapter) return s.incremental.adapter;
-  const name = framework(s.command);
-  if (!name || (name !== s.type && !(s.type === 'jest' && name === 'vitest'))) return;
-  const adapter =
-    name === 'playwright' ? browser(!!s.incremental?.independentProjects) : unit(name === 'vitest');
+  let adapter: Engine;
+  if (s.incremental?.unit === 'command') adapter = commandEngine(s.type === 'vitest');
+  else {
+    const name = framework(s.command);
+    if (!name || (name !== s.type && !(s.type === 'jest' && name === 'vitest'))) return;
+    adapter =
+      name === 'playwright'
+        ? browser(!!s.incremental?.independentProjects)
+        : unit(name === 'vitest');
+  }
   return {
     ...adapter,
     read(result, cwd) {

@@ -1,0 +1,203 @@
+import { performance } from 'node:perf_hooks';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { TestRunner } from 'testfold';
+
+const parent = resolve('agent_temp_files_local');
+mkdirSync(parent, { recursive: true });
+const cwd = mkdtempSync(join(parent, 'commands-'));
+const copy = mkdtempSync(join(parent, 'portable-commands-'));
+const write = (file, text) => writeFileSync(join(cwd, file), text);
+const read = (file) => readFileSync(join(cwd, file), 'utf8');
+const suite = (name) => ({
+  name,
+  type: 'custom',
+  command: 'node run.mjs ' + name,
+  resultFile: name + '.json',
+  parser: './parser.mjs',
+  incremental: {
+    unit: 'command',
+    inputs: ['run.mjs', 'parser.mjs', name + '.txt', 'bootstrap.mjs'],
+    independent: ['**/*.txt', '*.test.ts', '*.json'],
+    rules: [{ input: 'rule.txt', tests: 'run.mjs' }],
+  },
+});
+const config = { artifactsDir: 'out', reporters: ['json'], suites: ['a', 'b'].map(suite) };
+function configure() {
+  write(
+    'test-runner.config.mjs',
+    `import {appendFileSync,readFileSync} from 'node:fs';
+ const action=()=>readFileSync('out/mode','utf8');
+ export default {...${JSON.stringify(config)},hooks:{
+ async beforeAll(){appendFileSync('out/log','start ')},
+ async beforeReuse(s){
+ appendFileSync('out/log','guard-'+s.name+' ');
+ if(action()==='throw')throw Error('private-canary');
+ return {ok:action()!=='deny'}
+ },
+ async afterSuite(){if(action()==='stop')process.kill(process.pid,'SIGKILL')}
+ }}`,
+  );
+}
+function cli(expected, flags = [], mode = '') {
+  write('out/log', '');
+  write('out/mode', mode);
+  const start = performance.now();
+  const child = spawnSync(process.execPath, [resolve('dist/cli/index.js'), ...flags], {
+    cwd,
+    timeout: 30000,
+    encoding: 'utf8',
+    env: { ...process.env, TESTFOLD_KEEP: '1' },
+  });
+  const log = read('out/log').trim().split(/\s+/).filter(Boolean).sort().join(' ');
+  console.log(
+    'commands',
+    Math.round(performance.now() - start),
+    'ms',
+    flags.join(' '),
+    mode,
+    child.status,
+    log,
+  );
+  if (mode === 'stop') {
+    assert.equal(child.signal, 'SIGKILL');
+    return;
+  }
+  assert.equal(child.status, expected, child.stdout + child.stderr);
+  assert(!child.stderr.includes('private-canary'));
+  if (flags.includes('--plan')) {
+    assert.equal(log, '');
+    return child.stdout
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line));
+  }
+  const run = JSON.parse(
+    child.stderr
+      .split('\n')
+      .find((l) => l.startsWith('TESTFOLD_RUN:'))
+      .slice(13),
+  );
+  const summary = JSON.parse(readFileSync(join(run.runDir, 'summary.json'), 'utf8'));
+  assert.equal(summary.exitCode, expected);
+  return { log, byName: Object.fromEntries(summary.suites.map((s) => [s.name, s.selection])) };
+}
+try {
+  mkdirSync(join(cwd, 'out'));
+  write('package.json', '{"type":"module","private":true}');
+  write('tsconfig.json', '{"compilerOptions":{"paths":{"@app/*":["src/*"]}}}');
+  for (const f of [
+    'a.txt',
+    'b.txt',
+    'rule.txt',
+    'other.test.ts',
+    'unknown.dat',
+    'leaf.json',
+    'read.txt',
+  ])
+    write(f, '{}');
+  write('bootstrap.mjs', "import leaf from './leaf.json' with {type:'json'};export default leaf");
+  write(
+    'run.mjs',
+    `import {readFileSync,writeFileSync,appendFileSync} from 'node:fs';
+ const [name,...extra]=process.argv.slice(2);
+ if(extra.length)throw Error('unexpected extra arguments');
+ appendFileSync('out/log',name+' ');
+ const mode=readFileSync('out/mode','utf8');
+ readFileSync('read.txt');
+ if(mode==='slow'&&name==='a')await new Promise(r=>setTimeout(r,10000));
+ writeFileSync(process.env.TESTFOLD_RESULT_FILE,JSON.stringify({name,mode}));
+ if(name==='a'&&mode==='fail')process.exitCode=1;`,
+  );
+  write(
+    'parser.mjs',
+    `import {readFileSync} from 'node:fs';
+ export default {async parse(file){
+ const {name,mode}=JSON.parse(readFileSync(file));
+ const fail=name==='a'&&mode==='fail', skip=mode==='skip';
+ const item=(key,status)=>({name:key,file:'run.mjs',duration:1,status});
+ return {success:!fail,duration:2,passed:fail||skip?1:2,failed:fail?1:0,skipped:skip?1:0,
+ failures:fail?[{testName:name,filePath:'run.mjs',error:'failure'}]:[],
+ testResults:[item(name,fail?'failed':'passed'),...mode==='partial'?[]:[item(mode==='duplicate'?name:name+' 2',skip?'skipped':'passed')]]};
+ }}`,
+  );
+  configure();
+  const both = 'a b start',
+    cached = 'guard-a guard-b';
+  const cold = cli(0);
+  assert.equal(cold.log, both);
+  assert.equal(cold.byName.a.results.length, 2);
+  write('other.test.ts', '// unrelated');
+  const plan = cli(0, ['--plan'], 'deny');
+  assert(plan.length === 2 && plan.every((p) => p.beforeReuse && p.reused === 2));
+  const hit = cli(0, ['--explain']);
+  assert.equal(hit.log, cached);
+  assert.deepEqual(
+    hit.byName.a.reusedIds,
+    cold.byName.a.results.map((t) => t.id),
+  );
+  write('a.txt', 'edit');
+  assert.equal(cli(0).log, 'a guard-b start');
+  for (const f of ['read.txt', 'leaf.json', 'rule.txt', 'unknown.dat', 'tsconfig.json']) {
+    write(f, '{} ');
+    assert.equal(cli(0).log, both, f);
+  }
+  for (const mode of ['deny', 'throw']) {
+    const failed = cli(2, [], mode);
+    assert.equal(failed.log, cached);
+    assert(!failed.byName.a?.reusedIds?.length);
+    assert.equal(cli(0, ['--failed']).log, both);
+  }
+  const red = cli(1, ['--full'], 'fail');
+  assert.equal(red.byName.a.results[0].status, 'failed');
+  assert.equal(cli(0, ['--failed']).log, 'a guard-b start');
+  cli(1, ['--full'], 'fail');
+  write('b.txt', 'also changed');
+  assert.equal(cli(0, ['--failed']).log, both);
+  const reference = cli(0, ['--full']);
+  assert.deepEqual(reference.byName.a.results, cold.byName.a.results);
+  for (const mode of ['partial', 'duplicate', 'skip']) {
+    cli(0, ['--full'], mode);
+    assert.equal(cli(0).log, both);
+  }
+  cli(null, ['--full'], 'stop');
+  assert.equal(cli(0, ['--failed']).log, both);
+  process.env.TESTFOLD_COMMAND_PROFILE = 'private-canary';
+  assert.equal(cli(0).log, both);
+  assert(!read('out/.incremental/v1.sqlite').includes('private-canary'));
+  delete process.env.TESTFOLD_COMMAND_PROFILE;
+  assert.equal(cli(0).log, both);
+  config.suites[0].command = 'node ./run.mjs a';
+  configure();
+  assert.equal(cli(0).log, both);
+  config.suites[0].timeout = 2000;
+  configure();
+  cli(3, ['--full'], 'slow');
+  assert.equal(cli(0, ['--failed']).log, both);
+  delete config.suites[0].timeout;
+  write('out/mode', '');
+  const portable = { project: 'command', profile: 'test', environment: [] };
+  const baseline = await new TestRunner(config, cwd).run(undefined, { portable });
+  assert.equal(baseline.exitCode, 0);
+  cpSync(cwd, copy, { recursive: true, filter: (file) => file !== join(cwd, 'out') });
+  mkdirSync(join(copy, 'out'));
+  for (const f of ['mode', 'log']) writeFileSync(join(copy, 'out', f), '');
+  writeFileSync(
+    join(copy, 'out/baseline.json'),
+    readFileSync(join(baseline.runDir, 'portable.json')),
+  );
+  writeFileSync(join(copy, 'other.test.ts'), '// elsewhere');
+  const moved = await new TestRunner(config, copy).run(undefined, { portable });
+  assert.equal(moved.exitCode, 0);
+  assert.equal(moved.suites.length, 2);
+  assert(moved.suites.every((s) => s.selection.reused === 2));
+  for (const bad of [{ inputs: [] }, { external: true }, { retries: 1 }, { coverage: true }]) {
+    const s = suite('bad');
+    Object.assign(s.incremental, bad);
+    assert.throws(() => new TestRunner({ ...config, suites: [s] }, cwd), /Command units/);
+  }
+} finally {
+  for (const dir of [cwd, copy]) rmSync(dir, { recursive: true });
+}

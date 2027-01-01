@@ -298,6 +298,7 @@ export class Session {
       indexing: job.adapter && !selected(this.options) ? this.indexing : undefined,
       rediscover: p.rediscover,
       reused: p.reused,
+      beforeReuse: p.reused && this.config.hooks?.beforeReuse ? true : undefined,
       skipped: p.skipped,
       selected: p.selected?.map((t) => t.id),
       tests: p.selected?.map(identity),
@@ -310,6 +311,9 @@ export class Session {
   }
   invalidate(s: Suite) {
     this.jobs.get(s.name)!.next = undefined;
+  }
+  reuses(s: Suite) {
+    return this.jobs.get(s.name)!.plan.reused > 0;
   }
   active(s: Suite) {
     return this.jobs.get(s.name)!.plan.selected?.length !== 0;
@@ -345,7 +349,11 @@ export class Session {
       const j = this.jobs.get(s.name)!;
       if (!this.active(s)) {
         // Publish newly observed shared inputs to reused suites as well.
-        if (j.previous && this.inputs && suites.some((x) => this.active(x))) {
+        if (
+          j.previous &&
+          this.inputs &&
+          (this.config.hooks?.beforeReuse || suites.some((x) => this.active(x)))
+        ) {
           j.seq = this.history!.begin(j.family, run, j.plan.reason);
           j.next = { ...j.previous, inputs: this.inputs };
         }
@@ -451,7 +459,7 @@ export class Session {
       const result = await invoke(observed, [
         ...args,
         ...(retry ? j.single! : safeArgs),
-        ...(graph ? graphOptions(this.cwd, explicitJson) : []),
+        ...(graph && j.policy.unit !== 'command' ? graphOptions(this.cwd, explicitJson) : []),
       ]);
       attemptsFiles.push(result.resultFile);
       results.push(result);
@@ -475,7 +483,11 @@ export class Session {
       incorporateReads(observed.env.TESTFOLD_READ_EVENTS, state, checks);
       if (
         graph &&
-        (explicitJson || state.vitest || checks.some((t) => t.vitestReporter) || existsSync(graph))
+        (j.policy.unit === 'command' ||
+          explicitJson ||
+          state.vitest ||
+          checks.some((t) => t.vitestReporter) ||
+          existsSync(graph))
       )
         incorporateGraph(graph, state, checks);
       for (const t of checks) {
