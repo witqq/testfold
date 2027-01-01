@@ -73,12 +73,7 @@ function walk(
     for (const entry of entries) {
       const path = join(dir, entry.name),
         file = relative(cwd, path).replaceAll('\\', '/');
-      if (
-        path === artifacts ||
-        ['.git', 'node_modules'].includes(entry.name) ||
-        ['agent_temp_files_local', 'moira-ws', '.agent-status', 'claude-temp-files'].includes(file)
-      )
-        continue;
+      if (path === artifacts || entry.name === '.git' || entry.name === 'node_modules') continue;
       if (entry.isDirectory()) {
         directory?.(file);
         scan(path);

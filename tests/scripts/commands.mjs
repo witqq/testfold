@@ -108,6 +108,11 @@ try {
     'read.txt',
   ])
     write(f, '{}');
+  // Local workspace conventions are valid application input names elsewhere.
+  const folders = ['agent_temp_files_local', 'moira-ws', 'claude-temp-files'];
+  for (const folder of folders) mkdirSync(join(cwd, folder));
+  const data = [...folders.map((folder) => folder + '/value.txt'), '.agent-status'];
+  for (const file of data) write(file, 'ok');
   write('bootstrap.mjs', "import leaf from './leaf.json' with {type:'json'};export default leaf");
   write(
     'run.mjs',
@@ -115,7 +120,8 @@ try {
  const [name,...extra]=process.argv.slice(2);
  if(extra.length)throw Error('unexpected extra arguments');
  appendFileSync('out/log',name+' ');
- const mode=readFileSync('out/mode','utf8');
+ const changed=${JSON.stringify(data)}.some(file=>readFileSync(file,'utf8')!=='ok');
+ const mode=changed || process.env.CODEX_TESTFOLD_INPUT==='private-canary'?'fail':readFileSync('out/mode','utf8');
  readFileSync('read.txt');
  if(mode==='slow'&&name==='a')await new Promise(r=>setTimeout(r,10000));
  writeFileSync(process.env.TESTFOLD_RESULT_FILE,JSON.stringify({name,mode}));
@@ -140,6 +146,20 @@ try {
   const cold = cli(0);
   assert.equal(cold.log, both);
   assert.equal(cold.byName.a.results.length, 2);
+  write('out/scratch.txt', 'not an input');
+  assert.equal(cli(0).log, cached);
+  for (const file of data) {
+    write(file, 'red');
+    const red = cli(1, ['--explain']);
+    assert.equal(red.log, both);
+    assert.deepEqual(red.byName.a.results, cli(1, ['--full']).byName.a.results);
+    write(file, 'ok');
+    assert.equal(cli(0, ['--failed']).log, both);
+  }
+  process.env.CODEX_TESTFOLD_INPUT = 'private-canary';
+  assert.equal(cli(1).log, both);
+  delete process.env.CODEX_TESTFOLD_INPUT;
+  assert.equal(cli(0).log, both);
   write('other.test.ts', '// unrelated');
   const plan = cli(0, ['--plan'], 'deny');
   assert(plan.length === 2 && plan.every((p) => p.beforeReuse && p.reused === 2));

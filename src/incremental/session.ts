@@ -162,14 +162,7 @@ export class Session {
     const baseline = portable ? (portable.restore === false ? {} : restore(this.root)) : undefined;
     const environment = portable
       ? portableEnvironment(portable)
-      : Object.entries(process.env)
-          .filter(
-            ([k]) =>
-              !/^(_|SHLVL|OLDPWD|npm_config_argv|npm_lifecycle_script|TESTFOLD_KEEP|CODEX_.*|TERM_SESSION_ID)$/.test(
-                k,
-              ),
-          )
-          .sort();
+      : Object.entries(process.env).sort();
     for (const s of suites) {
       const policy = s.incremental || {};
       const family = hash([
@@ -195,7 +188,7 @@ export class Session {
         policy.adapter ||
         Object.values(s.environments ?? {}).some((env) => env.urlExtractor);
       const fingerprint = hash([
-        'config-v13-command-resolution',
+        'config-v14-project-inputs',
         callbacks && !portable ? this.instance : undefined,
         extra,
         s,

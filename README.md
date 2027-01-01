@@ -93,7 +93,7 @@ Replace shell pipelines, environment prefixes and script wrappers with direct co
 
 Start disposable services in `beforeSuite` and drain them in `afterSuite`. An entirely cached run skips setup and teardown. Use `beforeReuse` for checks required to accept a cached result. A guard that expects every file on each run must use the current `result.testFiles` and `result.selection` for partial runs. Preserve a failed result if the engine returned different IDs. Compare full inventory only on a forced, unfiltered run. See [Guard Hooks](#guard-hooks).
 
-Testfold scans working files including uncommitted additions and deletions. Keep generated files under `artifactsDir`. Put source, lockfiles and build inputs inside the project root. Use rules such as `incremental: { rules: [{ input: 'schema/**', tests: 'tests/api/**' }] }` to add dependencies missing from imports. The scan excludes Git internals, installed package trees except selected install metadata, and artifact directories. Rebuild after local dependency patches. If external services, time, ignored inputs or runtime discovery can change outcomes without a tracked change, use `incremental: false` or run unfiltered with `--full`. Review [Retries and interrupted runs](#retries-and-interrupted-runs) before enabling retries or running external actions.
+Testfold scans working files including uncommitted additions and deletions. Keep disposable outputs under `artifactsDir`. Keep generated inputs that affect future tests in the scanned tree. Put source, lockfiles and build inputs inside the project root. Use rules such as `incremental: { rules: [{ input: 'schema/**', tests: 'tests/api/**' }] }` to add dependencies missing from imports. The scan excludes Git internals, installed package trees except selected install metadata, and artifact directories. Rebuild after local dependency patches. If external services, time, ignored inputs or runtime discovery can change outcomes without a tracked change, use `incremental: false` or run unfiltered with `--full`. Review [Retries and interrupted runs](#retries-and-interrupted-runs) before enabling retries or running external actions.
 
 A failed `afterSuite` check is an infrastructure failure (exit 2), even alongside failed assertions. A timeout still takes priority (3). If your guard only mirrors an existing assertion failure, remove that redundant check or return `{ ok: false, confirmsTestFailure: true }` for that case alone to retain exit 1. Never use this flag for cleanup, missing tests or other independent errors.
 
@@ -277,6 +277,10 @@ testfold --dry-run                    # Preview commands without executing
 Testfold uses the configured parallel setting unless you pass `--parallel` or `--no-parallel`. If both are present, serial execution wins. Arguments after `--` belong to the test engine. Check the effective setting with `--dry-run`.
 
 ### Incremental runs
+
+When upgrading from 0.9.0 or earlier, expect one fresh run. Local history now accounts for all process environment variables and files previously skipped by workspace name. Even a change to a shell variable can trigger a run. [Portable history](#share-history-between-ci-runners) keeps its explicit environment contract.
+
+Large local workspaces increase scan time. Git ignore rules do not exclude inputs. Put disposable output in the configured artifact tree or outside the project. Use a private directory per invocation for concurrent writers. Keep inputs stable while tests run. If an input changes during partial execution, repeat the run on a stable tree.
 
 `--affected` names the default incremental selection explicitly. You can omit it. A normal run already includes failed and unfinished work. Use `--failed` to request recovery with its additional safeguards for filters and external actions.
 
