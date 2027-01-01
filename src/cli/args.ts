@@ -42,6 +42,13 @@ export function parseArgs(argv: string[]): ParsedArgs {
   const passThrough = separatorIndex === -1 ? [] : argv.slice(separatorIndex + 1);
 
   const args = minimist(cliArgs, {
+    unknown: (arg) => {
+      if (arg.startsWith('-'))
+        throw Error(
+          'Unknown Testfold option ' + arg.split('=')[0] + '. Pass framework options after --.',
+        );
+      return true;
+    },
     string: ['base', 'acknowledge', 'config', 'env', 'reporter', 'grep', 'grep-invert', 'file'],
     boolean: [
       'full',
@@ -67,6 +74,12 @@ export function parseArgs(argv: string[]): ParsedArgs {
     },
   });
 
+  for (const key of ['file', 'grep', 'grep-invert', 'config', 'env', 'reporter', 'acknowledge']) {
+    if (args[key] !== undefined && [args[key]].flat().some((v) => !v.trim()))
+      throw Error('Missing value for --' + key);
+  }
+  if (args.file && [args.file].flat().some((value) => value.startsWith('-')))
+    throw Error('Invalid --file filter');
   return {
     full: args.full,
     failed: args.failed,
@@ -76,7 +89,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
     base: args.base,
     rebuildIndex: args['rebuild-index'],
     acknowledge: args.acknowledge,
-    suites: args._ as string[],
+    suites: args._.map(String),
     config: args.config,
     env: args.env,
     parallel: cliArgs.includes('--no-parallel')

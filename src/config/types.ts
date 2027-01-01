@@ -20,11 +20,13 @@ export interface SuiteEnvironment {
 }
 
 export interface Suite {
+  /** Exact project-relative inventory for a partition of a test project. */
+  files?: string[];
   /** Display name for the suite */
   name: string;
 
   /** Parser type: jest, playwright, or custom */
-  type: 'jest' | 'vitest' | 'playwright' | 'custom';
+  type: 'jest' | 'vitest' | 'playwright' | 'node' | 'custom';
   incremental?: false | import('../incremental/engine.js').Policy;
 
   /** Command to run the tests */
@@ -66,6 +68,12 @@ export interface RunContext {
 }
 
 export interface HooksConfig {
+  /** Generate inputs once before selection. Never called by previews. */
+  beforeSnapshot?: (selection: {
+    suites: string[];
+    groups: string[];
+    env?: string;
+  }) => Promise<void>;
   beforeAll?: (run: RunContext) => Promise<void>;
   afterAll?: (results: AggregatedResults) => Promise<void>;
   beforeReuse?: (suite: Suite) => Promise<void | GuardResult>;
@@ -82,6 +90,7 @@ export interface Config {
 
   /** Test suites configuration */
   suites: Suite[];
+  groups?: Record<string, string[]>;
 
   /** Run suites in parallel (default: true) */
   parallel?: boolean;
@@ -119,6 +128,7 @@ export interface TestResult {
 export interface SuiteResult {
   selection?: {
     reason: string;
+    changedEnvironment?: string[];
     /** Why a completed run cannot supply reusable results. */
     notCached?: string;
     /** Project-relative cause of an expanded selection, when known. */
@@ -159,6 +169,8 @@ export interface SuiteResult {
   failures: FailureDetail[];
   logFile: string;
   resultFile: string;
+  /** Framework exits in execution order, including retries. */
+  processes?: { exitCode: number | null; signal?: NodeJS.Signals | null; timedOut?: boolean }[];
   /** Individual test results for timing analysis */
   testResults?: TestResult[];
   /** Named assertions reported by a custom parser without a complete test inventory. */

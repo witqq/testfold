@@ -19,6 +19,7 @@
       "types": "./dist/instrumentation/playwright.d.ts",
       "default": "./dist/instrumentation/playwright.js"
     },
+    "./node": "./dist/parsers/node.js",
     "./server": {
       "types": "./dist/instrumentation/server.d.ts",
       "import": "./dist/instrumentation/server.js",
@@ -50,7 +51,8 @@
     "verify": "npm run build && npm run lint && npm test -- --full && npm run test:integration && npm run test:selection && npm run check:workflows && node scripts/check-package.mjs",
     "prepack": "npm run build",
     "test:commands": "node tests/scripts/commands.mjs",
-    "test:selection": "node tests/scripts/commands.mjs && node tests/scripts/engines.mjs && node tests/scripts/incremental.mjs && node tests/scripts/reads.mjs && node tests/scripts/vitest-selection.mjs && node tests/scripts/retry.mjs",
+    "test:defaults": "node tests/scripts/defaults.mjs",
+    "test:selection": "node tests/scripts/defaults.mjs && node tests/scripts/commands.mjs && node tests/scripts/engines.mjs && node tests/scripts/incremental.mjs && node tests/scripts/reads.mjs && node tests/scripts/vitest-selection.mjs && node tests/scripts/retry.mjs",
     "test:incremental": "npm run build && node tests/scripts/incremental.mjs",
     "test:docker": "npm run build && node tests/scripts/docker-e2e.mjs",
     "test:vitest-selection": "node tests/scripts/vitest-selection.mjs",

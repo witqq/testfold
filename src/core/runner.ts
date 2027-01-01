@@ -5,6 +5,7 @@
 import { resolve } from 'node:path';
 import type { Config, AggregatedResults, RunContext } from '../config/types.js';
 import { ConfigSchema, type ValidatedConfig } from '../config/schema.js';
+import { selectSuites } from '../config/defaults.js';
 import { loadConfig, resolveConfigPath } from '../config/loader.js';
 import { loadEnvFile } from '../config/env-loader.js';
 import { Orchestrator } from './orchestrator.js';
@@ -108,16 +109,18 @@ export class TestRunner {
       envFileVars = envResult.env;
     }
 
-    // Determine which suites will run
-    const suitesToRun =
-      suiteNames && suiteNames.length > 0
-        ? this.config.suites.filter(
-            (s) => suiteNames.includes(s.name) || suiteNames.includes(s.name.toLowerCase()),
-          )
-        : this.config.suites;
-
-    if (!suitesToRun.length) throw new Error(`No matching suites found: ${suiteNames?.join(', ')}`);
+    const files = [options.file ?? []].flat();
+    if (files.some((f) => !f.trim() || f.startsWith('-'))) throw Error('Invalid --file filter');
+    const suitesToRun = selectSuites(this.config, suiteNames, files, cwd);
     const verifyLoad = cliLoads.get(this);
+    if (!options.plan && this.config.hooks?.beforeSnapshot) {
+      verifyLoad?.verify(resolve(cwd, this.config.artifactsDir));
+      await this.config.hooks.beforeSnapshot({
+        suites: suitesToRun.map((s) => s.name),
+        groups: suiteNames?.filter((name) => Object.hasOwn(this.config.groups ?? {}, name)) ?? [],
+        env: options.env,
+      });
+    }
     const session = new Session(
       this.config,
       resolve(cwd),
@@ -130,10 +133,27 @@ export class TestRunner {
     );
     try {
       await session.plan(suitesToRun);
-      verifyLoad?.verify(resolve(cwd, this.config.artifactsDir));
-      if (options.plan || options.explain)
-        for (const s of suitesToRun)
-          console.log(JSON.stringify({ suite: s.name, ...session.report(s) }));
+      if (options.plan || !this.config.hooks?.beforeSnapshot)
+        verifyLoad?.verify(resolve(cwd, this.config.artifactsDir));
+      if (options.plan || options.explain) {
+        for (const s of suitesToRun) {
+          const report = session.report(s);
+          const scope = report.selected
+            ? report.selected.length
+              ? 'selected ' + report.selected.length
+              : 'reuse'
+            : 'run';
+          const why = [
+            report.reason,
+            report.cause?.file,
+            report.cause?.dependency,
+            report.cause?.setting,
+            report.changedEnvironment?.join(', '),
+          ].filter(Boolean);
+          console.error([s.name, scope, 'reused ' + report.reused, ...why].join(' · '));
+          if (!process.stdout.isTTY) console.log(JSON.stringify({ suite: s.name, ...report }));
+        }
+      }
       if (options.plan)
         return {
           runId: '',

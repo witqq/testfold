@@ -3,12 +3,20 @@
  */
 
 import { existsSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { basename, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ConfigSchema, type ValidatedConfig } from './schema.js';
-import type { Config } from './types.js';
+import { discover, defineConfig, type ProjectConfig } from './defaults.js';
+export { defineConfig };
 
-const CONFIG_FILES = ['test-runner.config.ts', 'test-runner.config.js', 'test-runner.config.mjs'];
+const CONFIG_FILES = [
+  'test-runner.config.ts',
+  'test-runner.config.js',
+  'test-runner.config.mjs',
+  'test-runner.config.cjs',
+  'test-runner.config.mts',
+  'test-runner.config.cts',
+];
 
 export function resolveConfigPath(configPath?: string): string {
   const cwd = process.cwd();
@@ -30,28 +38,34 @@ export function resolveConfigPath(configPath?: string): string {
     }
   }
 
+  const manifest = resolve(cwd, 'package.json');
+  if (existsSync(manifest)) return manifest;
   throw new Error(`No config file found. Create one of: ${CONFIG_FILES.join(', ')}`);
 }
 
 export async function loadConfig(configPath?: string): Promise<ValidatedConfig> {
   const path = resolveConfigPath(configPath);
+  if (basename(path) === 'package.json') return ConfigSchema.parse(discover(path));
   const fileUrl = pathToFileURL(path).href;
 
   // Native Node ESM cannot import .ts files. Use tsx's scoped importer only for
   // TypeScript configs; JavaScript configs stay on the native import path.
   const module = (
-    path.endsWith('.ts')
+    /\.[cm]?ts$/.test(path)
       ? await (await import('tsx/esm/api')).tsImport(fileUrl, import.meta.url)
       : await import(fileUrl)
-  ) as { default?: Config };
+  ) as { default?: ProjectConfig & { __esModule?: boolean; default?: ProjectConfig } };
 
-  const config = module.default;
+  // tsx wraps an ESM default once more in a CommonJS package.
+  const config = module.default?.__esModule ? module.default.default : module.default;
   if (!config) {
     throw new Error(`Config file must have a default export: ${path}`);
   }
 
   // Validate with Zod
-  const result = ConfigSchema.safeParse(config);
+  const result = ConfigSchema.safeParse(
+    Array.isArray(config.suites) ? defineConfig(config) : config,
+  );
   if (!result.success) {
     const errors = result.error.issues
       .map((e) => `  - ${e.path.join('.')}: ${e.message}`)
@@ -60,11 +74,4 @@ export async function loadConfig(configPath?: string): Promise<ValidatedConfig> 
   }
 
   return result.data;
-}
-
-/**
- * Helper to create typed config
- */
-export function defineConfig(config: Config): Config {
-  return config;
 }

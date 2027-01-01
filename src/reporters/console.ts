@@ -62,7 +62,10 @@ export class ConsoleReporter implements Reporter {
           ', flaky ' +
           flaky.length +
           ' · ' +
-          reason,
+          reason +
+          (result.selection.changedEnvironment?.length
+            ? ' · ' + result.selection.changedEnvironment.join(', ')
+            : ''),
       );
     }
     // Show error snippet for failures with hierarchy

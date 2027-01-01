@@ -91,7 +91,8 @@ export function buildFilterArgs(
   const args: string[] = [];
 
   if (options.grep) {
-    if (suiteType === 'jest' || suiteType === 'vitest') {
+    if (suiteType === 'node') args.push(`--test-name-pattern=${options.grep}`);
+    else if (suiteType === 'jest' || suiteType === 'vitest') {
       args.push(`--testNamePattern=${options.grep}`);
     } else if (suiteType === 'playwright') {
       args.push(`--grep=${options.grep}`);
@@ -102,7 +103,8 @@ export function buildFilterArgs(
   }
 
   if (options.grepInvert) {
-    if (suiteType === 'playwright') {
+    if (suiteType === 'node') args.push(`--test-skip-pattern=${options.grepInvert}`);
+    else if (suiteType === 'playwright') {
       args.push(`--grep-invert=${options.grepInvert}`);
     } else {
       // Jest and custom: pass as-is (Jest doesn't have native grep-invert)

@@ -59,3 +59,7 @@ export {
 
 export type { Engine, Check, Policy } from './incremental/engine.js';
 export { engine as resolveEngine } from './incremental/engine.js';
+
+export type { ProjectConfig } from './config/defaults.js';
+export { parseArgs, type ParsedArgs } from './cli/args.js';
+export { selectSuites } from './config/defaults.js';

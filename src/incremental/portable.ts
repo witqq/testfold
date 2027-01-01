@@ -26,6 +26,7 @@ const schema = z.object({
   missingViteGraph: z.boolean().optional(),
   environment: digest,
   configuration: digest,
+  variables: z.array(digest).optional(),
   inputs: z.object({
     files: z.record(path, digest),
     edges,

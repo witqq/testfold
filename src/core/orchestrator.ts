@@ -2,7 +2,7 @@
  * Test Orchestrator - coordinates suite execution
  */
 
-import { dirname, join } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import type { ValidatedConfig } from '../config/schema.js';
 import type {
   Suite,
@@ -15,6 +15,7 @@ import type {
 import { ExitCode } from '../config/types.js';
 import type { Reporter } from '../reporters/types.js';
 import type { ParseResult } from '../parsers/types.js';
+import { nodeParser } from '../parsers/node.js';
 import { JestParser } from '../parsers/jest.js';
 import { PlaywrightParser } from '../parsers/playwright.js';
 import { CustomParserLoader } from '../parsers/custom.js';
@@ -292,6 +293,34 @@ export class Orchestrator {
 
     const execute = (target: Suite, args: string[]) => this.runCommand(target, args);
     const result = this.session ? await this.session.run(suite, execute) : await execute(suite, []);
+    if (
+      suite.files &&
+      result.errorCategory !== 'timeout' &&
+      result.errorCategory !== 'infra_error'
+    ) {
+      const expected = new Set(result.selection?.tests?.map((t) => t.file) ?? suite.files);
+      const actual = new Set(
+        result.testFiles?.map((f) =>
+          relative(this.cwd, resolve(this.cwd, f)).replaceAll('\\', '/'),
+        ),
+      );
+      const missing = [...expected].filter((file) => !actual.has(file));
+      const extra = [...actual].filter((file) => !expected.has(file));
+      if (missing.length || extra.length) {
+        result.success = false;
+        result.errorCategory = 'infra_error';
+        result.failures.push({
+          testName: 'Test inventory',
+          filePath: missing[0] ?? extra[0]!,
+          error:
+            'Missing files: ' +
+            (missing.join(', ') || 'none') +
+            '. Unexpected files: ' +
+            (extra.join(', ') || 'none'),
+        });
+        this.session?.invalidate(suite);
+      }
+    }
     this.completed.push(result);
     // Run after hook and check guard result
     if (this.config.hooks?.afterSuite) {
@@ -387,7 +416,7 @@ export class Orchestrator {
       testsDir: this.config.testsDir,
       grep: this.grep,
       grepInvert: this.grepInvert,
-      file: this.file,
+      file: suite.files ? undefined : this.file,
       onOutput: progress.onOutput,
     });
 
@@ -506,6 +535,9 @@ export class Orchestrator {
       failed: parseResult.failed,
       skipped: parseResult.skipped,
       duration: parseResult.duration || execResult.duration,
+      processes: [
+        { exitCode: execResult.exitCode, signal: execResult.signal, timedOut: execResult.timedOut },
+      ],
       success:
         execResult.exitCode === 0 &&
         !execResult.signal &&
@@ -554,6 +586,8 @@ export class Orchestrator {
 
   private getParser(suite: Suite) {
     switch (suite.type) {
+      case 'node':
+        return nodeParser;
       case 'vitest':
       case 'jest':
         return new JestParser(

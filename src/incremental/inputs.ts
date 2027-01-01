@@ -385,6 +385,7 @@ export interface Index {
   inputs: Inputs;
   environment: string;
   configuration: string;
+  variables?: string[];
   tests: Check[];
   reads: Record<string, string[]>;
   hits: Record<string, string[]>;

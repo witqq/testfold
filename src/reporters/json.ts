@@ -46,6 +46,9 @@ export class JsonReporter implements Reporter {
       suites: results.suites.map((s) => ({
         name: s.name,
         selection: s.selection,
+        errorCategory: s.errorCategory,
+        processes: s.processes,
+        testFiles: s.testFiles,
         passed: s.passed,
         failed: s.failed,
         skipped: s.skipped,

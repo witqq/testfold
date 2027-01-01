@@ -33,7 +33,13 @@ const inputPattern = z
 export const SuiteSchema = z
   .object({
     name: filename,
-    type: z.enum(['jest', 'vitest', 'playwright', 'custom']),
+    files: z
+      .array(
+        inputPattern.refine((f) => !f.startsWith('-') && !f.includes('*') && !/[\r\n]/.test(f)),
+      )
+      .min(1)
+      .optional(),
+    type: z.enum(['jest', 'vitest', 'playwright', 'node', 'custom']),
     incremental: z
       .union([
         z.literal(false),
@@ -83,6 +89,16 @@ export const SuiteSchema = z
     parser: z.string().optional(),
   })
   .superRefine((suite, ctx) => {
+    if (
+      suite.files &&
+      (!['vitest', 'node', 'jest'].includes(suite.type) ||
+        new Set(suite.files).size !== suite.files.length)
+    )
+      ctx.addIssue({
+        code: 'custom',
+        path: ['files'],
+        message: 'Use unique project-relative test files with Jest, Vitest or Node',
+      });
     const p = suite.incremental;
     if (!p || p.unit !== 'command') return;
     if (
@@ -107,6 +123,18 @@ export const SuiteSchema = z
 
 export const HooksSchema = z
   .object({
+    beforeSnapshot: z
+      .function({
+        input: [
+          z.object({
+            suites: z.array(z.string()),
+            groups: z.array(z.string()),
+            env: z.string().optional(),
+          }),
+        ],
+        output: z.promise(z.void()),
+      })
+      .optional(),
     beforeAll: z.function({ input: [z.any()], output: z.promise(z.void()) }).optional(),
     afterAll: z.function({ input: [z.any()], output: z.promise(z.void()) }).optional(),
     beforeReuse: z.function({ input: [z.any()], output: z.promise(z.any()) }).optional(),
@@ -115,23 +143,36 @@ export const HooksSchema = z
   })
   .optional();
 
-export const ConfigSchema = z.object({
-  artifactsDir: z.string().min(1),
-  /** Base directory for resolving path prefixes (defaults to './tests') */
-  testsDir: z.string().optional().default('./tests'),
-  suites: z
-    .array(SuiteSchema)
-    .min(1)
-    .refine(
-      (suites) =>
-        new Set(suites.map((s) => s.name.normalize().toLowerCase().replace(/\s+/g, '-'))).size ===
-        suites.length,
-      'Suite names must be unique after filename normalization',
-    ),
-  parallel: z.boolean().optional().default(true),
-  failFast: z.boolean().optional().default(false),
-  reporters: z.array(z.string()).optional().default(['console', 'json', 'markdown-failures']),
-  hooks: HooksSchema,
-});
+export const ConfigSchema = z
+  .object({
+    artifactsDir: z.string().min(1),
+    /** Base directory for resolving path prefixes (defaults to './tests') */
+    testsDir: z.string().optional().default('./tests'),
+    suites: z
+      .array(SuiteSchema)
+      .min(1)
+      .refine(
+        (suites) =>
+          new Set(suites.map((s) => s.name.normalize().toLowerCase().replace(/\s+/g, '-'))).size ===
+          suites.length,
+        'Suite names must be unique after filename normalization',
+      ),
+    groups: z.record(filename, z.array(filename).min(1)).optional(),
+    parallel: z.boolean().optional().default(true),
+    failFast: z.boolean().optional().default(false),
+    reporters: z.array(z.string()).optional().default(['console', 'json', 'markdown-failures']),
+    hooks: HooksSchema,
+  })
+  .superRefine((config, ctx) => {
+    const names = new Set(config.suites.map((s) => s.name.toLowerCase()));
+    for (const [group, members] of Object.entries(config.groups ?? {})) {
+      if (names.has(group.toLowerCase()) || members.some((m) => !names.has(m.toLowerCase())))
+        ctx.addIssue({
+          code: 'custom',
+          path: ['groups', group],
+          message: 'Use a distinct group name and existing suite names',
+        });
+    }
+  });
 
 export type ValidatedConfig = z.infer<typeof ConfigSchema>;
