@@ -340,6 +340,10 @@ The suite hook receives the private coverage directory on filtered runs and for 
 
 The package gate also runs the installed CLI with a Vitest configuration importing `testfold/vitest` and a Testfold config importing the package root. Keep each public subpath resolvable from the dependency scanner. Check an indirect source change against a forced full inventory. The framework packages for these consumer checks come from the checkout.
 
+## Automatic environment selection
+
+After building, run `npm run test:environment`. The CLI fixture checks parameter shadowing, an imported process alias, a new edge to an existing module, unowned filesystem reads, Jest setup, evaluation, subprocesses and two Vitest suites in a single invocation. Compare the assertion IDs, statuses and exit codes after changing the input with the same input under `--full`. Test both the first repeat and the first run after an inventory change.
+
 ## Vitest selection
 
 After building, run `npm run test:vitest-selection`. The CLI fixture checks actual calls against the plan and a forced run, including nested names, setup, computed aliases, an inherited paths change, unknown reads and missing project evidence. The portable fixture gives the same file different roles in two concurrent suites. Compare IDs in each suite with its own full report. The absence of a known consumer still requires a full run.

@@ -328,7 +328,7 @@ export class Session {
       function fingerprint(target: Pick<Index, 'variables' | 'environment'>, state?: Index) {
         const scope =
           automatic && (runnerConfig || !callbacks)
-            ? environmentScope(state, inputs, s.command, policy, runnerConfig)
+            ? environmentScope(state, inputs, s, policy, runnerConfig)
             : undefined;
         const keys = new Set(required);
         let dynamic: Plan['cause'];
@@ -359,18 +359,17 @@ export class Session {
       job.plan =
         o.full || o.rebuildIndex || policy.external
           ? full('Forced full run')
-          : dynamic
-            ? full('Dynamic environment access', dynamic)
-            : duplicate && Object.hasOwn(this.inputs.files, duplicate)
-              ? full('Duplicate test identity in previous report', { file: duplicate })
-              : choose(
-                  job.previous,
-                  this.inputs,
-                  job,
-                  policy,
-                  portable?.isolatedTests,
-                  runnerConfig,
-                );
+          : duplicate && Object.hasOwn(this.inputs.files, duplicate)
+            ? full('Duplicate test identity in previous report', { file: duplicate })
+            : choose(
+                job.previous,
+                this.inputs,
+                job,
+                policy,
+                portable?.isolatedTests,
+                runnerConfig,
+                dynamic,
+              );
       const previousVariables = job.previous?.variables;
       if (
         job.previous?.configuration === configuration &&

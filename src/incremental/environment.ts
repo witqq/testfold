@@ -1,9 +1,53 @@
-import type { Node, SourceFile } from 'typescript';
+import type { Node, SourceFile, TypeChecker, Identifier } from 'typescript';
 import type { Inputs } from './inputs.js';
 
-export function environmentReader(
-  ts: typeof import('typescript'),
+type Compiler = typeof import('typescript');
+
+// Bind small groups of independent modules against their existing syntax
+// trees. Scripts must be bound alone so globals cannot cross file boundaries.
+export function environmentScan(ts: Compiler, envReads: NonNullable<Inputs['envReads']>) {
+  const files = new Map<string, SourceFile>();
+  const work: Array<(checker: TypeChecker) => void> = [];
+  let characters = 0;
+  function flush() {
+    if (!files.size) return;
+    const options = {
+      allowJs: true,
+      noLib: true,
+      noResolve: true,
+      types: [],
+      target: ts.ScriptTarget.Latest,
+    };
+    const checker = ts
+      .createProgram([...files.keys()], options, {
+        ...ts.createCompilerHost(options),
+        getSourceFile: (name) => files.get(name),
+        fileExists: (name) => files.has(name),
+        readFile: () => undefined,
+      })
+      .getTypeChecker();
+    for (const check of work) check(checker);
+    files.clear();
+    work.length = 0;
+    characters = 0;
+  }
+  function add(ast: SourceFile, file: string, nodes: Node[]) {
+    if (!nodes.length || ast.isDeclarationFile || envReads[file] === null) return;
+    const script = !ts.isExternalModule(ast);
+    if (script) flush();
+    files.set(ast.fileName, ast);
+    characters += ast.text.length;
+    work.push((checker) => readEnvironment(ts, ast, nodes, checker, envReads, file));
+    if (script || files.size >= 32 || characters >= 1024 * 1024) flush();
+  }
+  return { add, flush };
+}
+
+function readEnvironment(
+  ts: Compiler,
   ast: SourceFile,
+  nodes: Node[],
+  checker: TypeChecker,
   envReads: NonNullable<Inputs['envReads']>,
   file: string,
 ) {
@@ -52,33 +96,17 @@ export function environmentReader(
       property(node, node.expression) === 'process'
     );
   }
-  let checker: import('typescript').TypeChecker | undefined;
-  function localBinding(node: import('typescript').Identifier) {
-    // Bind only this syntax tree. Never resolve imports, types or project
-    // plugins when deciding whether a name denotes a local value.
-    if (!checker) {
-      const options = {
-        allowJs: true,
-        noLib: true,
-        noResolve: true,
-        types: [],
-        target: ts.ScriptTarget.Latest,
-      };
-      const host = ts.createCompilerHost(options);
-      checker = ts
-        .createProgram([ast.fileName], options, {
-          ...host,
-          getSourceFile: (name) => (name === ast.fileName ? ast : undefined),
-          fileExists: (name) => name === ast.fileName,
-          readFile: () => undefined,
-        })
-        .getTypeChecker();
-    }
+  function localBinding(node: Identifier) {
     const symbol = ts.isShorthandPropertyAssignment(node.parent)
       ? checker.getShorthandAssignmentValueSymbol(node.parent)
       : checker.getSymbolAtLocation(node);
     const decl = symbol?.valueDeclaration;
-    if (!decl || ts.getCombinedModifierFlags(decl) & ts.ModifierFlags.Ambient) return false;
+    if (
+      !decl ||
+      decl.getSourceFile() !== ast ||
+      ts.getCombinedModifierFlags(decl) & ts.ModifierFlags.Ambient
+    )
+      return false;
     return (
       ts.isParameter(decl) ||
       ts.isBindingElement(decl) ||
@@ -89,9 +117,15 @@ export function environmentReader(
       ts.isPropertyDeclaration(decl)
     );
   }
-  return function visit(n: Node, parent?: Node) {
+  for (const n of nodes) {
+    const parent = n.parent;
+    if (!parent) {
+      envReads[file] = null;
+      return;
+    }
     const reference =
-      parent &&
+      !ts.isTypeOfExpression(parent) &&
+      !ts.isTypeNode(parent) &&
       !(ts.isPropertyAccessExpression(parent) && parent.name === n) &&
       !(ts.isPropertyAssignment(parent) && parent.name === n) &&
       !(ts.isBindingElement(parent) && parent.propertyName === n);
@@ -111,13 +145,12 @@ export function environmentReader(
       if (!key || key === 'default' || key === 'getBuiltinModule') envReads[file] = null;
     }
     if (
-      parent &&
-      ((reference && ts.isIdentifier(n) && environments.has(n.text) && !localBinding(n)) ||
-        ((ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n)) &&
-          property(n, n.expression) === 'env' &&
-          (processObject(n.expression) ||
-            (ts.isMetaProperty(n.expression) &&
-              n.expression.keywordToken === ts.SyntaxKind.ImportKeyword))))
+      (reference && ts.isIdentifier(n) && environments.has(n.text) && !localBinding(n)) ||
+      ((ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n)) &&
+        property(n, n.expression) === 'env' &&
+        (processObject(n.expression) ||
+          (ts.isMetaProperty(n.expression) &&
+            n.expression.keywordToken === ts.SyntaxKind.ImportKeyword)))
     ) {
       const names = new Set(envReads[file] ?? []);
       const name = property(parent, n);
@@ -132,5 +165,5 @@ export function environmentReader(
       } else envReads[file] = null;
       if (envReads[file] !== null) envReads[file] = [...names];
     }
-  };
+  }
 }

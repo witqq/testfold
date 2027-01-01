@@ -1,0 +1,154 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+const parent = resolve('agent_temp_files_local');
+mkdirSync(parent, { recursive: true });
+const cwd = mkdtempSync(join(parent, 'environment-'));
+const write = (file, text) => writeFileSync(join(cwd, file), text);
+const variable = 'TESTFOLD_FIXTURE_ENVIRONMENT';
+const bad = 'fixture-sensitive-value';
+function run(code, args = [], env = {}) {
+  const child = spawnSync(process.execPath, [resolve('dist/cli/index.js'), ...args], {
+    cwd,
+    env: {
+      ...process.env,
+      TESTFOLD_KEEP: '1',
+      TESTFOLD_CI_PROFILE: '',
+      [variable]: undefined,
+      ...env,
+    },
+    encoding: 'utf8',
+    timeout: 45000,
+  });
+  assert.equal(child.status, code, child.stderr + child.stdout);
+  if (args.includes('--plan')) {
+    assert(!(child.stderr + child.stdout).includes(bad));
+    return child.stdout
+      .trim()
+      .split('\n')
+      .map((row) => JSON.parse(row));
+  }
+  const line = child.stderr.split('\n').find((line) => line.startsWith('TESTFOLD_RUN:'));
+  const { runDir } = JSON.parse(line.slice(13));
+  const summary = JSON.parse(readFileSync(join(runDir, 'summary.json')));
+  assert.equal(summary.exitCode, code);
+  return summary.suites.map((s) => s.selection);
+}
+const plan = (env = {}) => run(0, ['--plan'], env)[0];
+const full = () => run(0, ['--full'])[0];
+function rejectsLikeFull() {
+  const env = { [variable]: bad };
+  const actual = run(1, [], env)[0];
+  assert.equal(actual.reused, 0);
+  assert.deepEqual(actual.results, run(1, ['--full'], env)[0].results);
+}
+try {
+  mkdirSync(join(cwd, 'node_modules'));
+  symlinkSync(resolve('node_modules/.bin'), join(cwd, 'node_modules/.bin'), 'dir');
+  symlinkSync(resolve('.'), join(cwd, 'node_modules/testfold'), 'dir');
+  write(
+    'package.json',
+    JSON.stringify({ scripts: { test: 'jest --runInBand' }, devDependencies: { jest: '30' } }),
+  );
+  const fixture = `
+   function count(process){ return process.blocks.length }
+   const read=({process})=>process.blocks.length;
+   const data={process:{blocks:[1]}};
+   test('local',()=>{
+     expect(typeof process).toBe('object');
+     expect(typeof globalThis).toBe('object');
+     expect(count(data.process)+read(data)).toBe(2)
+   });`;
+  write('case.test.js', fixture);
+  full();
+  assert.equal(run(0)[0].reused, 1);
+  write('other.js', `const name='${variable}';module.exports=process.env[name]`);
+  write('unused.js', 'module.exports=process.env.TESTFOLD_UNRELATED');
+  full();
+  assert.equal(run(0, [], { TESTFOLD_UNRELATED: bad })[0].reused, 1);
+  // A read with no test frame is still a dependency.
+  write('jest.config.cjs', `module.exports={setupFiles:['<rootDir>/bootstrap.js']}`);
+  write('bootstrap.js', "require('node:fs').readFileSync('other.js')");
+  full();
+  assert.equal(plan().cause.file, 'other.js');
+  write('bootstrap.js', `global.value=process.env.${variable}`);
+  write('case.test.js', fixture + `test('value',()=>expect(global.value).toBeUndefined())`);
+  full();
+  assert.equal(plan().reused, 2);
+  assert.deepEqual(plan({ [variable]: bad }).changedEnvironment, [variable]);
+  rejectsLikeFull();
+  // An existing but previously unrelated input becomes reachable on a new edge.
+  write('bootstrap.js', "global.value=require('./other')");
+  assert.equal(plan().reused, 0);
+  full();
+  assert.equal(plan().cause.file, 'other.js');
+  rejectsLikeFull();
+  write('other.js', 'module.exports=1');
+  for (const expr of [
+    `((process)=>process.env.${variable})(process)`,
+    `(({process})=>process.env.${variable})(globalThis)`,
+    `eval('process.env.${variable}')`,
+    `require('node:child_process').execFileSync(process.execPath,['-p','process.env.${variable}||String(0)']).toString().trim()!=='0'||undefined`,
+  ]) {
+    write('bootstrap.js', 'global.value=' + expr);
+    full();
+    assert.equal(plan().cause.file, 'bootstrap.js');
+    rejectsLikeFull();
+  }
+  write('bootstrap.js', 'global.value=undefined');
+  write('other.js', `module.exports=process.env[global.name]`);
+  write('case.test.js', fixture + `if(global.choose)require(global.path)`);
+  full();
+  const unresolved = plan();
+  assert.equal(unresolved.reused, 0);
+  assert.equal(unresolved.cause.dependency, 'case.test.js');
+  write('case.test.js', fixture);
+  full();
+  assert.equal(plan().reused, 1);
+  write('fresh.test.js', `test('fresh',()=>expect(process.env.${variable}).toBeUndefined())`);
+  rejectsLikeFull();
+  rmSync(join(cwd, 'fresh.test.js'));
+  assert.equal(plan().reused, 0);
+  rmSync(join(cwd, 'other.js'));
+  if (process.platform !== 'win32') {
+    symlinkSync('unused.js', join(cwd, 'alias'));
+    full();
+    assert.deepEqual(plan().cause, { file: 'alias', setting: 'current snapshot' });
+    rmSync(join(cwd, 'alias'));
+    assert.deepEqual(plan().cause, { file: 'alias', setting: 'previous snapshot' });
+  }
+  // Separate file inventories in one CLI invocation must not share the environment scope.
+  write('package.json', '{"type":"module"}');
+  rmSync(join(cwd, 'jest.config.cjs'));
+  write(
+    'test-runner.config.mjs',
+    `export default {suites:['a','b'].map(name=>({name,type:'vitest',files:[name+'.test.js']}))}`,
+  );
+  write(
+    'helper.js',
+    `import runtime from 'node:process';
+ export const local=(runtime)=>runtime.blocks;
+ export const value=runtime.env.${variable}`,
+  );
+  write(
+    'a.test.js',
+    `import {test,expect} from 'vitest';import {local,value} from './helper.js';
+ test('static',()=>{expect(local({blocks:2})).toBe(2);expect(value).toBeUndefined()})`,
+  );
+  write(
+    'b.test.js',
+    `import {test} from 'vitest';const key='${variable}';test('dynamic',()=>void process.env[key])`,
+  );
+  full();
+  const [a, b] = run(0);
+  assert.equal(a.reused, 1);
+  assert.equal(b.executed, 1);
+  assert.equal(b.reason, 'Dynamic environment access');
+  rejectsLikeFull();
+  console.log(
+    'Environment scopes, setup, shadowing, dynamic code, new files and isolated suites passed',
+  );
+} finally {
+  rmSync(cwd, { recursive: true, force: true });
+}
