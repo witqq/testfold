@@ -11,15 +11,29 @@ export default async function* report(events: AsyncIterable<TestEvent>) {
   let infrastructure = false;
   let summary;
   let registered = 0;
+  const files = new Set<string>();
+  const empty = new Set<string>();
+  const filtered = process.execArgv.some((arg) => /^--test-(name|skip)-pattern(?:=|$)/.test(arg));
+  let synthetic = 0;
   for await (const event of events) {
     if (event.type === 'test:summary') {
-      if (event.data.file) registered += event.data.counts.tests;
-      else summary = event.data;
+      if (event.data.file) {
+        files.add(event.data.file);
+        registered += event.data.counts.tests;
+        if (filtered && event.data.success && event.data.counts.tests === 0)
+          empty.add(event.data.file);
+      } else summary = event.data;
     }
     if (event.type === 'test:start') parents[event.data.nesting] = event.data.name;
     if (event.type !== 'test:pass' && event.type !== 'test:fail') continue;
     const t = event.data;
     const file = t.file ?? '';
+    // A filtered file with zero matches reports its own summary before the
+    // parent emits a synthetic file pass. Never discard errors or real tests.
+    if (event.type === 'test:pass' && t.nesting === 0 && empty.delete(file)) {
+      synthetic++;
+      continue;
+    }
     const name = [...parents.slice(0, t.nesting), t.name].join(' > ');
     const error =
       'error' in t.details ? (t.details.error as Error & { failureType?: string }) : undefined;
@@ -39,7 +53,11 @@ export default async function* report(events: AsyncIterable<TestEvent>) {
   if (!summary) throw Error('Missing final Node test summary');
   // Node emits a synthetic pass for an empty file or a pattern with no matches.
   // Only individual file summaries count registered tests.
-  if (summary.counts.tests !== tests.length || registered !== tests.length) {
+  if (
+    summary.counts.tests !== tests.length + synthetic ||
+    registered !== tests.length ||
+    !tests.length
+  ) {
     yield JSON.stringify({
       success: false,
       passed: 0,
@@ -60,13 +78,14 @@ export default async function* report(events: AsyncIterable<TestEvent>) {
   const { passed, skipped, todo, cancelled } = summary.counts;
   const failed = tests.filter((t) => t.status === 'failed').length;
   const result: ParseResult = {
-    passed,
+    passed: passed - synthetic,
     failed,
     skipped: skipped + todo,
     duration: summary.duration_ms,
     success: summary.success,
     failures,
     testResults: tests,
+    testFiles: [...files],
     errorCategory: infrastructure || cancelled ? 'infra_error' : failed ? 'test_failure' : 'none',
   };
   yield JSON.stringify(result);

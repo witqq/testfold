@@ -210,19 +210,13 @@ export class Session {
         process.platform,
         process.arch,
       ]);
-      const keys = new Set([...(portable?.environment ?? []), ...(policy.environment ?? [])]);
-      const names = [...keys].sort();
-      const variables = names.map((key) =>
-        hash([configuration, key, Object.hasOwn(process.env, key) ? process.env[key] : null]),
-      );
-      const environment = hash([configuration, variables]);
       const adapter = engine(s);
       const job: Job = {
         family,
         scope,
         configuration,
-        variables,
-        environment,
+        variables: [],
+        environment: configuration,
         policy,
         adapter,
         plan: full(
@@ -276,29 +270,44 @@ export class Session {
           entries: Object.keys(this.inputs.files).length,
         };
       }
+      const keys = new Set(portable?.environment);
+      let dynamic: string | undefined;
+      if (policy.environment === 'auto') {
+        for (const [file, reads] of Object.entries(this.inputs.envReads ?? {})) {
+          if (reads === null) dynamic ??= file;
+          else for (const key of reads) keys.add(key);
+        }
+      } else for (const key of policy.environment ?? []) keys.add(key);
+      const names = [...keys].sort();
+      job.variables = names.map((key) =>
+        hash([configuration, key, Object.hasOwn(process.env, key) ? process.env[key] : null]),
+      );
+      job.environment = hash([configuration, job.variables]);
       job.plan =
         o.full || o.rebuildIndex || policy.external
           ? full('Forced full run')
-          : duplicate && Object.hasOwn(this.inputs.files, duplicate)
-            ? full('Duplicate test identity in previous report', { file: duplicate })
-            : choose(
-                job.previous,
-                this.inputs,
-                job,
-                policy,
-                portable?.isolatedTests,
-                o.configPath
-                  ? relative(this.cwd, resolve(this.cwd, o.configPath)).replaceAll('\\', '/')
-                  : undefined,
-              );
+          : dynamic
+            ? full('Dynamic environment access', { file: dynamic })
+            : duplicate && Object.hasOwn(this.inputs.files, duplicate)
+              ? full('Duplicate test identity in previous report', { file: duplicate })
+              : choose(
+                  job.previous,
+                  this.inputs,
+                  job,
+                  policy,
+                  portable?.isolatedTests,
+                  o.configPath
+                    ? relative(this.cwd, resolve(this.cwd, o.configPath)).replaceAll('\\', '/')
+                    : undefined,
+                );
       const previousVariables = job.previous?.variables;
       if (
         job.previous?.configuration === configuration &&
         previousVariables &&
-        job.previous.environment !== environment
+        job.previous.environment !== job.environment
       )
-        job.changedEnvironment = names.filter((_, i) => previousVariables[i] !== variables[i]);
-      if (!o.rebuildIndex && job.previous && job.previous.environment === environment)
+        job.changedEnvironment = names.filter((_, i) => previousVariables[i] !== job.variables[i]);
+      if (!o.rebuildIndex && job.previous && job.previous.environment === job.environment)
         this.shared.merge(job.previous.inputs, !!job.plan.selected);
       const fallback = prepare(job);
       if (fallback) {

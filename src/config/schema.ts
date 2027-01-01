@@ -54,6 +54,7 @@ export const SuiteSchema = z
                   .regex(/^[^=\x00]+$/)
                   .refine((key) => !!key.trim()),
               )
+              .or(z.literal('auto'))
               .optional(),
             independent: z.array(inputPattern).optional(),
             independentProjects: z.boolean().optional(),

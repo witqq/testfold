@@ -70,6 +70,8 @@ export function defineConfig(config: ProjectConfig): Config {
         ...options,
         name,
         type,
+        incremental:
+          options.incremental === false ? false : { environment: 'auto', ...options.incremental },
         command: command(type, configFile),
         resultFile: 'results.json',
       };
@@ -113,6 +115,7 @@ export function discover(manifest: string): Config {
       {
         type,
         name: type,
+        incremental: { environment: 'auto' },
         command: command(type, match?.[2], !!match?.[1]?.includes('--runInBand')),
         resultFile: 'results.json',
       },

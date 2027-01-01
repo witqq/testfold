@@ -50,7 +50,7 @@ export interface Policy {
   /** Shared project inputs of this suite, including reachable imports. */
   inputs?: string[];
   /** Inherited environment variables that affect this suite, including setup and children. */
-  environment?: string[];
+  environment?: string[] | 'auto';
   /** Certified unrelated files. Observed dependencies always take precedence. */
   independent?: string[];
   independentProjects?: boolean;

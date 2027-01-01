@@ -88,6 +88,13 @@ try {
   write('other.test.js', "const {test}=require('node:test');test('other',()=>{})");
   assert.equal(run(0).suites[0].selection.executed, 1);
   assert.equal(run(0).suites[0].selection.reused, 1);
+  write('neighbor.test.js', "require('node:test').test('neighbor',()=>{})");
+  const match = run(0, '-g', '^other$').suites[0];
+  assert.equal(match.passed, 1);
+  assert.deepEqual(
+    match.selection.results.map((t) => t.file),
+    ['other.test.js'],
+  );
   run(2, '-g', 'nothing-matches');
   write('empty.test.js', 'void 0');
   run(2, '--full');
@@ -96,12 +103,43 @@ try {
     'other.test.js',
     "const {test}=require('node:test');test('other',()=>{throw Error('broken')})",
   );
-  assert.equal(run(1).suites[0].selection.results[0].status, 'failed');
+  assert(run(1).suites[0].selection.results.some((t) => t.status === 'failed'));
+  assert.equal(run(1, '-g', '^other$').suites[0].failed, 1);
+  rmSync(join(root, 'neighbor.test.js'));
   manifest('vitest run');
   const source = "import {test,expect} from 'vitest';test('case',()=>expect(1).toBe(1))";
   write('other.test.js', source);
   assert.equal(run(0).suites[0].selection.executed, 1);
   assert.equal(run(0).suites[0].selection.reused, 1);
+  write('score.ts', 'export const score = Number(process.env.TESTFOLD_FIXTURE_SCORE ?? 1)');
+  write(
+    'other.test.js',
+    "import {score} from './score';" + source.replace('expect(1)', 'expect(score)'),
+  );
+  run(0, '--full');
+  env.JOB_LABEL = 'another-irrelevant-id';
+  assert.equal(run(0).suites[0].selection.reused, 1);
+  env.TESTFOLD_FIXTURE_SCORE = '2';
+  assert.match(run(0, '--plan').stderr, /TESTFOLD_FIXTURE_SCORE/);
+  const byEnv = run(1).suites[0].selection;
+  assert.deepEqual(byEnv.results, run(1, '--full').suites[0].selection.results);
+  delete env.TESTFOLD_FIXTURE_SCORE;
+  assert.equal(run(0).suites[0].selection.executed, 1);
+  write(
+    'score.ts',
+    "const key='TESTFOLD_FIXTURE_SCORE'; export const score=Number(process.env[key] ?? 1)",
+  );
+  run(0, '--full');
+  assert.match(run(0, '--plan').stderr, /Dynamic environment access.*score.ts/);
+  write(
+    'score.ts',
+    'const {env}=process; export const score=Number(env.TESTFOLD_FIXTURE_SCORE ?? 1)',
+  );
+  run(0, '--full');
+  env.TESTFOLD_FIXTURE_SCORE = '2';
+  assert.equal(run(1).suites[0].selection.reason, 'Dynamic environment access');
+  delete env.TESTFOLD_FIXTURE_SCORE;
+  rmSync(join(root, 'score.ts'));
   write('other.test.js', source.replace('toBe(1)', 'toBe(2)'));
   run(1);
   write('other.test.js', source);

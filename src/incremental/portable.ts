@@ -37,6 +37,7 @@ const schema = z.object({
     settings: z.record(path, z.enum(frameworkKeys)).optional(),
     opaque: z.array(path).optional(),
     typeOnly: edges.optional(),
+    envReads: z.record(path, z.array(z.string()).nullable()).optional(),
   }),
   tests: checkSchema.omit({ tokens: true }).extend({ file: path }).array().min(1),
   hits: edges,

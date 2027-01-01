@@ -55,7 +55,7 @@ incremental: {
 }
 ```
 
-- **Environment.** In 0.10.0 an omitted `environment` list is empty. List inherited variables that affect setup, tools, children and assertions. Declare names only. The process still receives its environment. Review [previous CI defaults](README.md#declare-environment-inputs) when upgrading.
+- **Environment.** Presets track visible JS and TS reads automatically. A manual command defaults to an empty list. If you supply a list, include all inherited variables that affect setup, tools, children and assertions. It replaces automatic detection. Declare names only. The process still receives its environment. Review [previous CI defaults](README.md#declare-environment-inputs) when upgrading.
 - **Files.** Use `inputs` for the entire suite and `rules` for specific readers. Include templates and generator inputs when tests consume generated code. Keep reusable input files inside the scanned project. Put disposable logs and reports under `artifactsDir`.
 - **Other suites.** Use [independent paths](README.md#declare-dependencies-between-suites) only after demonstrating there are no shared readers, discovery dependencies or setup effects. Check both directions. A passing run with fewer tests cannot establish independence.
 - **External state.** An unchanged URL does not prove an unchanged database. Use isolated data and [guards](README.md#guard-hooks) for verifiable preconditions. If you cannot establish what changed, keep a full run.

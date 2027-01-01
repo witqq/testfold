@@ -180,7 +180,7 @@ Options:
 Connecting a project:
   Migration guide: ${join(packageRoot, 'MIGRATION.md')}
   Record the original test inventory before changing your test command.
-  Declare inherited inputs in each suite's incremental.environment.
+  Presets track direct JS and TS environment reads. Declare hidden inputs explicitly.
   Try --plan in a project with a direct Jest, Vitest, Playwright or node --test script.
   Presets provide reporting. Use defineConfig({ suites: ['vitest'] }) to choose one.
   For CI set TESTFOLD_CI_PROJECT and TESTFOLD_CI_PROFILE. Restore only a trusted baseline.

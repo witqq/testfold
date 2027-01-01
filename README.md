@@ -135,7 +135,9 @@ A failed `afterSuite` check is an infrastructure failure (exit 2), even alongsid
 
 ### Declare environment inputs
 
-List inherited variables that can affect each suite, including setup, hooks, child processes and tools. Testfold leaves the process environment intact. Only the declared names and their values contribute to the environment fingerprint. Omitting the list is equivalent to an empty list.
+Automatic discovery and presets use `incremental.environment: 'auto'`. The existing JS and TS scan collects names from direct reads such as `process.env.MODE`, `process.env['MODE']`, simple destructuring and `import.meta.env.MODE`. It considers the entire scanned project. A computed key or an escaped environment object can require a full run. The plan identifies the file. Testfold leaves the process environment intact.
+
+Automatic detection cannot see every input, including shell commands, hidden aliases, dependencies outside the project and external services. When needed, list **all** inherited inputs for the suite, including setup, hooks, children and tools. An explicit list replaces automatic detection. Manual commands default to an empty list and can opt into `'auto'`.
 
 ```ts
 incremental: {
@@ -200,7 +202,7 @@ Then change a shared fixture and confirm the whole command runs. Use `--failed` 
 
 ### Explain a full run
 
-Run `npx testfold --plan` for a short decision per suite on stderr without running tests or hooks. Redirect stdout to a file outside the project for newline-delimited JSON. Use `--explain` for the same decisions before execution. A declared variable change lists names in `changedEnvironment` without values. The final JSON report includes `processes` with framework exits, `errorCategory` and available `testFiles`. A verified reuse has no process to inspect. Start with `reason`. When a specific input forced expansion, `cause.file` identifies the project-relative source. Look for `cause.setting` or `cause.dependency` to find the configuration key or the dependency involved. A cold index has no previous input to compare.
+Run `npx testfold --plan` for a short decision per suite on stderr without running tests or hooks. Redirect stdout to a file outside the project for newline-delimited JSON. Use `--explain` for the same decisions before execution. A tracked variable change lists names in `changedEnvironment` without values. The final JSON report includes `processes` with framework exits, `errorCategory` and available `testFiles`. A verified reuse has no process to inspect. Start with `reason`. When a specific input forced expansion, `cause.file` identifies the project-relative source. Look for `cause.setting` or `cause.dependency` to find the configuration key or the dependency involved. A cold index has no previous input to compare.
 
 `indexing.durationMs` measures the planning snapshot, including file hashing and dependency analysis. `indexing.entries` counts indexed paths, including directories. Indexed suites share this cost, so do not add their times together. The measurement excludes CLI startup, config loading, test execution and the final stability check. Explicit filters and unindexed commands can skip the snapshot. The same fields appear in `suite.selection` after execution.
 
