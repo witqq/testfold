@@ -42,10 +42,12 @@ type Job = {
   plan: Plan;
   previous?: Index;
   policy: Policy;
+  reader?: Engine;
   adapter?: Engine;
   scope: string;
   seq?: number;
   duplicate?: string;
+  notCached?: string;
   next?: Index;
   dir?: string;
   single?: string[];
@@ -237,7 +239,6 @@ export class Session {
         process.platform,
         process.arch,
       ]);
-      const adapter = s.incremental === false ? undefined : reportEngine(s);
       const job: Job = {
         family,
         scope,
@@ -245,7 +246,6 @@ export class Session {
         variables: [],
         environment: configuration,
         policy,
-        adapter,
         plan: full(
           selected(o)
             ? 'Explicit filters'
@@ -254,7 +254,12 @@ export class Session {
               : 'Unindexed command',
         ),
       };
-      job.single = adapter?.singleAttempt?.(s);
+      // A readable report need not be a safe inventory for selection or retries.
+      job.reader = reportEngine(s, (reason) => {
+        job.notCached = reason;
+      });
+      if (s.incremental !== false) job.adapter = job.reader;
+      job.single = job.adapter?.singleAttempt?.(s);
       if (
         policy.retries !== undefined &&
         (!job.single ||
@@ -275,7 +280,7 @@ export class Session {
           'External actions require a certified single attempt, without retry or pass-through flags',
         );
       this.jobs.set(s.name, job);
-      if (!adapter || selected(o)) continue;
+      if (!job.adapter || selected(o)) continue;
       this.history ??= new History(this.root, !!o.plan);
       let duplicate: string | undefined;
       job.previous = baseline
@@ -443,7 +448,7 @@ export class Session {
     const j = this.jobs.get(s.name)!;
     const safeArgs = j.policy.external || j.policy.retries !== undefined ? j.single! : [];
     const ambiguous: Ambiguities = [];
-    const adapter = j.adapter ?? reportEngine(s);
+    const adapter = j.reader;
     if (!adapter)
       return runCommand(s, [...safeArgs, ...suitePaths(s, this.options.file, this.cwd)]);
     // All recognized Vitest invocations need fresh transforms, including
@@ -590,7 +595,8 @@ export class Session {
       executed += ambiguous.length
         ? ran.length
         : ran.length || result.testResults?.filter((t) => t.status !== 'skipped').length || 0;
-      for (const t of checks) if (t.attempts.length) (attempts[t.id] ??= []).push(...t.attempts);
+      for (const t of checks)
+        if (t.attempts.length || j.notCached) (attempts[t.id] ??= []).push(...t.attempts);
       const covered = checks.filter(
         (t) =>
           t.status !== 'skipped' ||
@@ -620,6 +626,7 @@ export class Session {
       if (result.errorCategory === 'infra_error' || result.errorCategory === 'timeout')
         return false;
       if (
+        j.notCached ||
         ambiguous.length ||
         (!tests && checks.filter((t) => t.status === 'skipped').length !== result.skipped) ||
         ran.filter((t) => t.status === 'failed').length !== result.failed ||
@@ -745,12 +752,13 @@ export class Session {
     }
     const selection = {
       ...this.report(s),
+      notCached: j.notCached,
       ...collisions(ambiguous),
       attempts,
       attemptsFiles,
       results: [...reported.values()].map(observation),
       executed,
-      flaky: ran.filter((t) => flaky(t, attempts[t.id])).map((t) => t.id),
+      flaky: [...reported.values()].filter((t) => flaky(t, attempts[t.id])).map((t) => t.id),
     };
     if (!ok || initial === results.length) {
       const combined = combine(results, selection);

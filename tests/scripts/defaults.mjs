@@ -155,6 +155,80 @@ try {
   assert.equal(run(0).suites[0].selection.executed, 1);
   assert.equal(run(0).suites[0].selection.reused, 1);
   rmSync(join(root, 'browser.spec.js'));
+  write(
+    'playwright.config.mjs',
+    `export default {projects:[
+    {name:'setup',testMatch:'**/setup.spec.js'},
+    {name:'client',testMatch:'**/client.spec.js',dependencies:['setup'],retries:1}
+  ]}`,
+  );
+  write(
+    'test-runner.config.mjs',
+    "export default {suites:[{type:'playwright',incremental:false}]}",
+  );
+  const pw = "const {test,expect}=require('@playwright/test');";
+  write('setup.spec.js', pw + "test('ready',()=>{})");
+  write(
+    'client.spec.js',
+    pw +
+      `test('ready',({},info)=>expect(info.retry).toBe(1));
+    test.skip('later',()=>{})`,
+  );
+  function projects(code, ...flags) {
+    const suite = run(code, ...flags).suites[0];
+    const raw = JSON.parse(readFileSync(suite.resultFile, 'utf8'));
+    const report = suite.selection;
+    assert.equal(suite.processes.length, 1);
+    assert.equal(suite.processes[0].exitCode, code);
+    assert.equal(report.reused, 0);
+    assert.equal(report.executed, code ? 1 : 2);
+    assert.equal(new Set(report.results.map((t) => t.id)).size, 3);
+    assert.deepEqual(
+      report.results.map((t) => t.project),
+      ['setup', 'client', 'client'],
+    );
+    assert.deepEqual(
+      report.results.map((t) => [t.project, t.file, t.titles, t.status, report.attempts[t.id]]),
+      raw.suites.flatMap((group) =>
+        group.specs.flatMap((spec) =>
+          spec.tests.map((t) => [
+            t.projectName,
+            spec.file,
+            [spec.title],
+            { expected: 'passed', unexpected: 'failed', flaky: 'passed', skipped: 'skipped' }[
+              t.status
+            ],
+            t.results.map((r) => r.status),
+          ]),
+        ),
+      ),
+    );
+    const client = report.results[1].id;
+    assert.deepEqual(report.flaky, code ? [] : [client]);
+    assert.deepEqual(report.attempts[client], code ? [] : ['failed', 'passed']);
+    return report;
+  }
+  const fullProjects = projects(0, '--full');
+  assert.deepEqual(projects(0, '--file', 'client.spec.js').results, fullProjects.results);
+  write('setup.spec.js', pw + "test('ready',()=>{throw Error('setup failed')})");
+  const blocked = projects(1, '--file', 'client.spec.js');
+  assert.deepEqual(
+    blocked.results.map((t) => t.status),
+    ['failed', 'skipped', 'skipped'],
+  );
+  assert.deepEqual(
+    blocked.results.map((t) => t.id),
+    fullProjects.results.map((t) => t.id),
+  );
+  rmSync(join(root, 'test-runner.config.mjs'));
+  write('setup.spec.js', pw + "test('ready',()=>{})");
+  for (let i = 0; i < 2; i++) {
+    const unverified = projects(0);
+    assert.match(unverified.notCached, /independent/);
+    assert.deepEqual(unverified.results, fullProjects.results);
+  }
+  for (const file of ['playwright.config.mjs', 'setup.spec.js', 'client.spec.js'])
+    rmSync(join(root, file));
   manifest('node --test');
   write(
     'direct.mjs',
