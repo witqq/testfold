@@ -220,6 +220,16 @@ try {
       run(0).selection.results.some((t) => t.file === 'A.test.js' && t.status === 'passed'),
     );
   }
+  for (const receiver of ['(import.meta)', 'process']) {
+    const { write, run } = project('vitest');
+    write('A.js', 'export default new URL("./a", import.meta.url).pathname.length === 0');
+    run(0, {}, '--full');
+    assert.equal(run(0).selection.reused, 2);
+    write('A.js', `export default ${receiver}.valueOf().env.VITE_TF_PROBE`);
+    run(0, {}, '--full');
+    const change = { VITE_TF_PROBE: '1' };
+    compareFailure(run(1, change), run(1, change, '--full'));
+  }
   for (const mode of ['manifest', 'setupFiles', 'setupFilesAfterEnv']) {
     const { dir, write, run } = project('jest');
     write('A.js', 'global.fromSetup=process.env.TF_A;module.exports=42');

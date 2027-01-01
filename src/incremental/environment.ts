@@ -227,12 +227,26 @@ function readEnvironment(
         mark(n, 'Indirect execution or global access');
       if (n.text === 'module' && key !== 'exports') mark(n, 'Indirect execution or global access');
     }
-    if (ts.isMetaProperty(n) && importMeta(n) && property(parent, target) === undefined)
-      mark(n, 'Computed or escaped environment');
-    if (reference && processObject(n)) {
-      // An escaped process or namespace default can hide arbitrary reads.
+    const meta = ts.isMetaProperty(n) && importMeta(n);
+    if (meta || (reference && processObject(n))) {
+      // A method receives the object as `this` and can return it to the caller.
+      // Direct fields such as import.meta.url and process.platform are still safe.
       const key = property(parent, target);
-      if (!key || key === 'default' || key === moduleLoader)
+      let member = parent;
+      while (member.parent && transparent(member.parent)) member = member.parent;
+      const call = member.parent;
+      const scalar = meta ? key === 'resolve' : key === 'cwd' || key === 'uptime';
+      if (
+        !key ||
+        key === 'default' ||
+        key === moduleLoader ||
+        key === 'valueOf' ||
+        (!scalar &&
+          call &&
+          ts.isCallExpression(call) &&
+          call.expression === member &&
+          !ts.isExpressionStatement(call.parent))
+      )
         mark(n, 'Indirect execution or global access');
     }
     if (
