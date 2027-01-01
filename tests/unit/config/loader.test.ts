@@ -1,16 +1,18 @@
-import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
 
 describe('loadConfig', () => {
-  const tempRoot = join(process.cwd(), 'claude-temp-files', 'config-loader-test');
+  let tempRoot: string;
 
-  beforeEach(async () => {
-    await rm(tempRoot, { recursive: true, force: true });
-    await mkdir(tempRoot, { recursive: true });
+  beforeAll(async () => {
+    tempRoot = await mkdtemp(
+      join(process.env.TESTFOLD_ARTIFACTS_DIR ?? tmpdir(), 'config-loader-'),
+    );
   });
 
   afterAll(async () => {
@@ -18,6 +20,8 @@ describe('loadConfig', () => {
   });
 
   it('loads a TypeScript config through the published runtime', async () => {
+    // Keep the ESM boundary explicit even when Jest runs outside Testfold.
+    await writeFile(join(tempRoot, 'package.json'), '{"type":"module"}');
     const configPath = join(tempRoot, 'test-runner.config.ts');
     await writeFile(
       configPath,

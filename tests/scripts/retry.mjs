@@ -156,9 +156,9 @@ function interrupt(hook, pending = false) {
   configure(
     { retrySafe: true },
     hook === 'guard'
-      ? "hooks:{afterSuite:async()=>{if(process.env.TESTFOLD_KEEP){process.kill(process.pid,'SIGKILL');return {ok:false}}}}"
+      ? "hooks:{afterSuite:async()=>{if(globalThis.interruptRun){process.kill(process.pid,'SIGKILL');return {ok:false}}}}"
       : hook
-        ? "hooks:{afterAll:async()=>{if(process.env.TESTFOLD_KEEP)process.kill(process.pid,'SIGKILL')}}"
+        ? "hooks:{afterAll:async()=>{if(globalThis.interruptRun)process.kill(process.pid,'SIGKILL')}}"
         : '',
   );
   fresh();
@@ -167,6 +167,7 @@ function interrupt(hook, pending = false) {
   for (const file of ['one.js', 'two.js']) appendFileSync(path(file), '\n// edit');
   const program = `
  import fs from 'node:fs';import cp from 'node:child_process';import {syncBuiltinESMExports} from 'node:module';
+ globalThis.interruptRun=true;
  const original=cp.spawn;let count=0;
  const write=fs.writeFileSync;
  if(!${!!hook}&&!${pending})fs.writeFileSync=(...args)=>{if(String(args[0]).includes('/child-pending-')&&count===1)process.kill(process.pid,'SIGKILL');return write(...args)};
@@ -176,7 +177,6 @@ function interrupt(hook, pending = false) {
   const child = spawnSync(process.execPath, ['--input-type=module', '-e', program], {
     cwd,
     encoding: 'utf8',
-    env: { ...process.env, TESTFOLD_KEEP: '1' },
     timeout: 30000,
   });
   assert.equal(child.signal, 'SIGKILL', child.stderr);
