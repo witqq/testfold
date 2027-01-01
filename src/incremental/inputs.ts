@@ -804,10 +804,6 @@ export function choose(
       const own = [...dirty].find((f) => declared?.has(f));
       if (own) return full('Declared suite input', { file: own });
       const tests = new Set(state.tests.map((t) => t.file));
-      for (const file of state.jestSetup ?? []) {
-        const dependency = [...dirty].find((f) => closure(file).has(f));
-        if (dependency) return full('Jest setup dependency changed', { file, dependency });
-      }
       const roots = state.tests.map((t) => [t.file, ...(state.hits[t.id] ?? [])].map(closure));
       const traversed = new Set<string>();
       for (const members of reach.values()) for (const file of members) traversed.add(file);
@@ -899,6 +895,11 @@ export function choose(
           file,
           setting: inputs.settings?.[file] ?? before.settings?.[file],
         });
+      }
+      // Preserve the configuration diagnostic when Jest also reports the resolved setup.
+      for (const file of state.jestSetup ?? []) {
+        const dependency = [...dirty].find((f) => closure(file).has(f));
+        if (dependency) return full('Jest setup dependency changed', { file, dependency });
       }
       for (const file of globals) {
         if (!globalInput.test(file)) continue;
