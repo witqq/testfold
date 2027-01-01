@@ -2,6 +2,14 @@
 
 Notable changes to Testfold are documented here. The project follows Semantic Versioning.
 
+## 0.10.0 — 2027-01-01
+
+- **Migration required.** Declare inherited variables that affect each suite in `incremental.environment`. An omitted list is empty. Portable runs add the names in `portable.environment`. Review the previously automatic CI inputs `CI`, `NODE_ENV`, `NODE_OPTIONS`, `TZ`, `LANG`, `LC_ALL` and `TEST_BASE_URL`. Missing declarations can hide failures. See [Declare environment inputs](README.md#declare-environment-inputs).
+- Keep the full process environment available to tests. Changes to unrelated invocation IDs alone no longer invalidate local results. Expect one fresh run after upgrading.
+- Include working files regardless of workspace naming conventions. Keep disposable outputs under `artifactsDir` or outside the project.
+- Distinguish changed environment inputs from configuration changes in selection reports. Check `selection.notCached` for the first input changed during execution.
+- Share the same parallel override between command previews and execution.
+
 ## 0.9.0 — 2027-01-01
 
 - Declare shared suite inputs and explicitly independent paths. Known configuration, readers, rules and inventory changes take priority. Unresolved dependencies still trigger broad selection.

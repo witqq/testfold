@@ -1,6 +1,6 @@
 {
   "name": "testfold",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "packageManager": "npm@11.19.1",
   "description": "Unified test runner with incremental Jest, Vitest and Playwright support, parallel execution, and detailed failure reporting",
   "type": "module",
