@@ -187,6 +187,25 @@ try {
   assert.equal(plan().reused, 1);
   assert.deepEqual(plan({ [variable]: bad }).changedEnvironment, [variable]);
   rejectsLikeFull();
+  for (const [binding, expr] of [
+    ["{getBuiltinModule as load} from 'node:process'", "load('process').env"],
+    ["{getBuiltinModule} from 'process'", "getBuiltinModule('node:process').env"],
+    ["{getBuiltinModule as load} from 'process'", "((process)=>process.env)(load('process'))"],
+    [
+      "{getBuiltinModule as load} from 'node:process'",
+      `JSON.parse(load('node:child_process').execFileSync(process.execPath,['-p','JSON.stringify({${variable}:process.env.${variable}})']))`,
+    ],
+  ]) {
+    write(
+      'helper.ts',
+      `import ${binding};
+      export const local = (v) => v.blocks;
+      export const value = ${expr}.${variable};`,
+    );
+    full();
+    assert.equal(plan().cause.file, 'helper.ts');
+    rejectsLikeFull();
+  }
   console.log(
     'Environment scopes, setup, shadowing, dynamic code, new files and isolated suites passed',
   );

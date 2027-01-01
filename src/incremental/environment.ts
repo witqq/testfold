@@ -5,6 +5,7 @@ type Compiler = typeof import('typescript');
 
 const evaluators = new Set(['eval', 'Function', 'Worker']);
 const globals = new Set(['global', 'globalThis']);
+const moduleLoader = 'getBuiltinModule';
 export const environmentNames = new Set(['process', ...globals, ...evaluators]);
 
 // Bind small groups of independent modules against their existing syntax
@@ -58,6 +59,7 @@ function readEnvironment(
   // Imports are hoisted. Resolve their local names before visiting any reads.
   const processes = new Set(['process']);
   const environments = new Set<string>();
+  const loaders = new Set<string>();
   for (const statement of ast.statements) {
     if (
       !ts.isImportDeclaration(statement) ||
@@ -77,6 +79,7 @@ function readEnvironment(
         const key = (part.propertyName ?? part.name).text;
         if (key === 'env') environments.add(part.name.text);
         if (key === 'default') processes.add(part.name.text);
+        if (key === moduleLoader) loaders.add(part.name.text);
       }
   }
   function property(node: Node | undefined, target: Node) {
@@ -156,8 +159,13 @@ function readEnvironment(
       !(ts.isBindingElement(parent) && parent.propertyName === n);
     // A reference can escape before invocation, e.g. (0, eval)(source).
     // Global self-references can also expose process through another alias.
-    if (reference && ts.isIdentifier(n) && environmentNames.has(n.text) && !localBinding(n)) {
-      if (evaluators.has(n.text)) envReads[file] = null;
+    if (
+      reference &&
+      ts.isIdentifier(n) &&
+      (globals.has(n.text) || evaluators.has(n.text) || loaders.has(n.text)) &&
+      !localBinding(n)
+    ) {
+      if (evaluators.has(n.text) || loaders.has(n.text)) envReads[file] = null;
       if (globals.has(n.text)) {
         const key = property(parent, target);
         if (key === undefined || globals.has(key) || evaluators.has(key)) envReads[file] = null;
@@ -166,7 +174,7 @@ function readEnvironment(
     if (reference && processObject(n)) {
       // An escaped process or namespace default can hide arbitrary reads.
       const key = property(parent, target);
-      if (!key || key === 'default' || key === 'getBuiltinModule') envReads[file] = null;
+      if (!key || key === 'default' || key === moduleLoader) envReads[file] = null;
     }
     if (
       (reference && ts.isIdentifier(n) && environments.has(n.text) && !localBinding(n)) ||
