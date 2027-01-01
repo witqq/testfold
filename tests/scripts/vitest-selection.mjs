@@ -121,8 +121,16 @@ beforeEach(({task})=>{appendFileSync('out/calls',task.name+'\\n')})`,
   const three = read('three.test.ts');
   const isolated = { ...config, suites: [{ ...config.suites[0] }] };
   isolated.suites[0].incremental = {
-    inputs: ['bootstrap.ts'],
-    independent: ['foreign.test.ts', 'one.ts', 'fixture.json', '*.yaml', 'leaf.ts'],
+    inputs: ['bootstrap.ts', '[id].json'],
+    independent: [
+      '[id].json',
+      '[key].txt',
+      'foreign.test.ts',
+      'one.ts',
+      'fixture.json',
+      '*.yaml',
+      'leaf.ts',
+    ],
     rules: [{ input: 'rule.yaml', tests: 'three.test.ts' }],
   };
   write('test-runner.config.mjs', 'export default ' + JSON.stringify(isolated));
@@ -131,6 +139,7 @@ beforeEach(({task})=>{appendFileSync('out/calls',task.name+'\\n')})`,
   write('leaf.ts', 'export default 1');
   write('rule.yaml', 'value: 1');
   write('unknown.txt', 'a');
+  for (const file of ['[id].json', '[key].txt', 'k.txt']) write(file, '{}');
   write('fixture.json', '{}');
   write('foreign.test.ts', header + "test('foreign',()=>{})");
   write(
@@ -139,6 +148,14 @@ beforeEach(({task})=>{appendFileSync('out/calls',task.name+'\\n')})`,
       "test.each([1,2])('case %i',async()=>{(await import('node:fs')).readFileSync('fixture.json')});test.skip('pending',()=>{})",
   );
   const full = cli('--full');
+  write('[id].json', '{"new":true}');
+  assert.equal(cli('--plan').reason, 'Declared suite input');
+  write('[id].json', '{}');
+  write('k.txt', 'changed');
+  assert.equal(cli('--plan').reused, 0);
+  write('k.txt', '{}');
+  write('[key].txt', 'edited');
+  assert.equal(cli('--plan').reused, 4);
   const passed = full.results.filter((t) => t.status === 'passed');
   assert.equal(passed.length, 4);
   assert.equal(full.results.length, 5);
@@ -157,11 +174,10 @@ beforeEach(({task})=>{appendFileSync('out/calls',task.name+'\\n')})`,
   const mixed = cli();
   assert.deepEqual(mixed.calls, ['reader', 'unit']);
   const oracle = cli('--full');
-  for (const test of mixed.results)
-    assert.deepEqual(
-      test,
-      oracle.results.find((t) => t.id === test.id),
-    );
+  const expected = oracle.results.filter((t) => ['one.test.ts', 'two.test.ts'].includes(t.file));
+  assert.equal(expected.length, 2);
+  const byId = (a, b) => a.id.localeCompare(b.id);
+  assert.deepEqual(mixed.results.sort(byId), expected.sort(byId));
   // A skipped reader cannot prove independence. Remove it for exact selection.
   write('rule.yaml', 'value: 2');
   assert.equal(cli('--plan').reused, 0);
@@ -182,7 +198,16 @@ beforeEach(({task})=>{appendFileSync('out/calls',task.name+'\\n')})`,
   rmSync(join(cwd, 'added.yaml'));
   rmSync(join(cwd, 'rule.yaml'));
   assert.equal(cli('--plan').reused, 0);
-  for (const f of ['foreign.test.ts', 'leaf.ts', 'bootstrap.ts', 'fixture.json', 'unknown.txt'])
+  for (const f of [
+    '[id].json',
+    '[key].txt',
+    'k.txt',
+    'foreign.test.ts',
+    'leaf.ts',
+    'bootstrap.ts',
+    'fixture.json',
+    'unknown.txt',
+  ])
     rmSync(join(cwd, f));
   write('vitest.config.ts', aliases);
   write('test-runner.config.mjs', 'export default ' + JSON.stringify(config));

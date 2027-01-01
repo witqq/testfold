@@ -99,7 +99,7 @@ A failed `afterSuite` check is an infrastructure failure (exit 2), even alongsid
 
 ### Declare dependencies between suites
 
-Set these options on each indexed suite. Use positive project-relative paths or globs with forward slashes. Verify that the files are inside the scan and that changes in both directions match an unfiltered `--full` run.
+Set these options on each indexed suite. For `inputs` and `independent`, use project-relative paths with forward slashes and no `./` prefix. Paths without a star are literal. For example, `fixtures/[id].json` matches that exact filename. Use `*` and `**` for simple globs. Do not combine them with brackets, braces, parentheses or question marks. Verify that the files are inside the scan and that changes in both directions match an unfiltered `--full` run.
 
 ```ts
 incremental: {

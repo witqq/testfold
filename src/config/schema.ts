@@ -23,8 +23,12 @@ const filename = z
 const inputPattern = z
   .string()
   .refine(
-    (p) => !!p.trim() && !/^(?:[!/]|[a-z]:)|[\\\0]/i.test(p) && !p.split('/').includes('..'),
-    'Expected a positive project-relative path or glob',
+    (p) =>
+      !!p.trim() &&
+      !/^(?:[!/]|[a-z]:)|[\\\0]/i.test(p) &&
+      !p.split('/').some((part) => !part || part === '.' || part === '..') &&
+      !(p.includes('*') && /[?{}()[\]]/.test(p)),
+    'Use a project-relative path or a simple * or ** glob without other glob syntax',
   );
 export const SuiteSchema = z.object({
   name: filename,

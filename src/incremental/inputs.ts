@@ -44,6 +44,16 @@ const source = /\.[cm]?[jt]sx?$/i;
 const protectedInput =
   /(^|\/)(?:\.env|.*config\b|.*lock\b|package\.json|Dockerfile|compose\.|.*setup\b|.*teardown\b|.*\.d\.ts$)/i;
 const globalInput = new RegExp(protectedInput.source + '|\\.(?:test|spec)\\.', 'i');
+// Brackets and parentheses are common in literal route filenames.
+// Only a star opts new declarations into pattern matching.
+function declaredMatch(file: string, pattern: string) {
+  return pattern.includes('*') ? matchesGlob(file, pattern) : file === pattern;
+}
+
+function ruleMatches(file: string, pattern: string) {
+  return file === pattern || matchesGlob(file, pattern);
+}
+
 function walk(
   cwd: string,
   artifacts: string | undefined,
@@ -444,7 +454,7 @@ export function choose(
           ![before, inputs].some((g) => Object.values(g.edges).some((list) => list.includes(f))) &&
           !state.reads[f]?.some((reader) => reader && reader !== f) &&
           !state.tests.some((t) => t.file !== f && state.hits[t.id]?.includes(f)) &&
-          !policy.rules?.some((r) => matchesGlob(f, r.input)),
+          !policy.rules?.some((r) => ruleMatches(f, r.input)),
       )
     ) {
       for (const t of state.tests)
@@ -488,7 +498,7 @@ export function choose(
         ? expand(
             new Set(
               Object.keys(inputs.files).filter((f) =>
-                policy.inputs!.some((pattern) => matchesGlob(f, pattern)),
+                policy.inputs!.some((pattern) => declaredMatch(f, pattern)),
               ),
             ),
           )
@@ -602,8 +612,8 @@ export function choose(
         const independent =
           !protectedInput.test(file) &&
           !tests.has(file) &&
-          !policy.rules?.some((rule) => matchesGlob(file, rule.input)) &&
-          policy.independent?.some((pattern) => matchesGlob(file, pattern));
+          !policy.rules?.some((rule) => ruleMatches(file, rule.input)) &&
+          policy.independent?.some((pattern) => declaredMatch(file, pattern));
         if (
           !Object.hasOwn(before.files, file) ||
           !Object.hasOwn(inputs.files, file) ||
@@ -626,7 +636,7 @@ export function choose(
             runtime.has(i) ||
             roots[i]!.some((s) => s.has(file)) ||
             policy.rules?.some(
-              (rule) => matchesGlob(file, rule.input) && matchesGlob(t.file, rule.tests),
+              (rule) => ruleMatches(file, rule.input) && ruleMatches(t.file, rule.tests),
             ),
         );
         if (!matched.length && independent) {
@@ -641,7 +651,7 @@ export function choose(
             (readers.length > 0 && runtime.has(state.tests.indexOf(t))) ||
             closure(t.file).has(file) ||
             policy.rules?.some(
-              (rule) => matchesGlob(file, rule.input) && matchesGlob(t.file, rule.tests),
+              (rule) => ruleMatches(file, rule.input) && ruleMatches(t.file, rule.tests),
             )
           )
             rediscover.add(t.file);
