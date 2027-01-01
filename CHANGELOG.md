@@ -2,6 +2,10 @@
 
 Notable changes to Testfold are documented here. The project follows Semantic Versioning.
 
+## 0.10.3 — 2027-01-01
+
+- Preserve project names, test IDs, results, skips and native attempts for dependent Playwright projects, including with `incremental: false` and `--file`. Testfold leaves dependency execution to Playwright. Unverified project independence still prevents reuse and targeted retries.
+
 ## 0.10.2 — 2027-01-01
 
 - Track direct environment reads through static ES imports of `node:process` and `process`. Dynamic keys and escaped objects still require execution.
