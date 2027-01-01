@@ -2,6 +2,11 @@
 
 Notable changes to Testfold are documented here. The project follows Semantic Versioning.
 
+## 0.10.5 — 2027-01-01
+
+- Forward CLI `SIGINT` and `SIGTERM` to active POSIX command groups and wait for shutdown and teardown. Cancellation prevents further commands and automatic retries in the run.
+- Record interrupted execution as unsuccessful and preserve safe checkpoints for resuming unfinished work. Embedded runners can use a per-run `AbortSignal`.
+
 ## 0.10.4 — 2027-01-01
 
 - Preserve the entire argument list after `--` when it contains a flag. Previously, Testfold could replace a value such as `--grep mobile` with a matching filename, silently omitting tests and hiding failures.
