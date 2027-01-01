@@ -14,7 +14,7 @@ import {
   type Engine,
   type Policy,
 } from './engine.js';
-import { graphOptions, incorporateGraph } from './vite.js';
+import { graphOptions, incorporateGraph, transformOptions } from './vite.js';
 import {
   choose,
   snapshot,
@@ -377,10 +377,17 @@ export class Session {
       j.seq = this.history!.begin(j.family, run, j.plan.reason);
     }
   }
-  async run(s: Suite, invoke: Invoke): Promise<SuiteResult> {
+  async run(s: Suite, runCommand: Invoke): Promise<SuiteResult> {
     const j = this.jobs.get(s.name)!;
     const safeArgs = j.policy.external || j.policy.retries !== undefined ? j.single! : [];
-    if (!j.seq || !j.adapter) return invoke(s, safeArgs);
+    if (!j.seq || !j.adapter) return runCommand(s, safeArgs);
+    // All recognized Vitest invocations need fresh transforms, including
+    // filters that bypass graph collection. Never rewrite opaque commands.
+    const transforms =
+      !j.policy.adapter && j.policy.unit !== 'command' && usesVitest(s)
+        ? transformOptions(this.cwd)
+        : [];
+    const invoke: Invoke = (target, args) => runCommand(target, [...args, ...transforms]);
     const adapter = j.adapter;
     if (selected(this.options)) {
       const result = await invoke(s, safeArgs);
@@ -459,7 +466,7 @@ export class Session {
       const result = await invoke(observed, [
         ...args,
         ...(retry ? j.single! : safeArgs),
-        ...(graph && j.policy.unit !== 'command' ? graphOptions(this.cwd, explicitJson) : []),
+        ...(graph && j.policy.unit !== 'command' ? graphOptions(explicitJson) : []),
       ]);
       attemptsFiles.push(result.resultFile);
       results.push(result);

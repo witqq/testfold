@@ -427,6 +427,23 @@ beforeEach(({task})=>{appendFileSync('out/calls',task.name+'\\n')})`,
   write('vitest.config.ts', reports.replace('reporters:', 'fsModuleCache:true,reporters:'));
   cli('--full', 2);
   assert.equal(cli('--plan').reused, 0);
+  // Explicit filters bypass graph capture but must still resolve fresh aliases.
+  write('vitest.config.ts', reports);
+  write(
+    'test-runner.config.mjs',
+    'export default ' + JSON.stringify({ ...config, suites: [implicit] }),
+  );
+  const filtered = (code, ...args) =>
+    cli('--explain', code, ...args).results.find((t) => t.id === failedId);
+  const file = ['--file', 'one.test.ts'];
+  assert.equal(filtered(0, ...file).status, 'passed');
+  write('mapping.json', '{"compilerOptions":{"paths":{"@math/one":["./alternate.ts"]}}}');
+  assert.equal(filtered(1, ...file).status, 'failed');
+  assert.equal(filtered(1, '--grep', 'unit').status, 'failed');
+  assert.equal(filtered(1, '--', 'one.test.ts').status, 'failed');
+  assert.equal(cli('--full', 1).results.find((t) => t.id === failedId).status, 'failed');
+  write('mapping.json', '{"compilerOptions":{"paths":{"@math/one":["./one.ts"]}}}');
+  assert.equal(filtered(0, ...file).status, 'passed');
   write('one.test.ts', plain);
   write('vitest.config.ts', single);
   write('tsconfig.json', originalCompiler);

@@ -160,7 +160,7 @@ Within each suite, compare `selection.results` from execution with the full refe
 
 Use the [Vitest reporter configuration](#migrate-a-project) and a local Vitest installation. An existing `vitest run --reporter=json --outputFile="$TESTFOLD_RESULT_FILE"` command also records dependencies, including when the suite type is `jest`. Keep the configured `testfold/vitest` reporter for assertion and retry evidence. A CLI reporter flag replaces configured reporters.
 
-Run the suite once with `--full`. Testfold records how Vite resolved the imports, including aliases generated from TypeScript paths. For recognized local Vitest 5 commands it disables the persistent transform cache so a changed compiler preset cannot leave stale targets in use. Use stable, unique test names within each file and parent suite. Include a descriptive case label in parameterized names. A duplicate identity prevents reuse.
+Run the suite once with `--full`. Testfold records how Vite resolved the imports, including aliases generated from TypeScript paths. For recognized local Vitest 5 commands it disables the persistent transform cache even on filtered invocations so a changed compiler preset cannot leave stale targets in use. Use stable, unique test names within each file and parent suite. Include a descriptive case label in parameterized names. A duplicate identity prevents reuse.
 
 Check the next `--plan` without editing anything. Then edit one alias target. Expect the files that use it, including readers through filesystem calls. Changing an active config, inherited compiler settings or a dependency of `setupFiles` can affect every test. A changed test file can be selected for discovery to pick up new cases.
 
