@@ -10,6 +10,7 @@ import { writeFile, mkdir } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { dirname, join, resolve } from 'node:path';
 import type { Suite } from '../config/types.js';
+import { framework } from '../incremental/engine.js';
 import { processExists } from '../utils/files.js';
 import { resolvePathPrefix } from '../utils/path-resolver.js';
 
@@ -152,7 +153,19 @@ function quoteShellArg(value: string, platform: NodeJS.Platform): string {
 // augmented PATH. Resolve only the bare framework executable, leaving the
 // environment and arbitrary shell commands exactly as the project supplied them.
 export function localCommand(suite: Suite, cwd: string) {
-  const command = suite.command.trim();
+  let command = suite.command.trim();
+  // Vitest may resolve a bare reporter from a parent workspace. Keep the
+  // reporter paired with this runner without changing the portable config.
+  if (
+    (suite.type === 'vitest' || suite.type === 'jest') &&
+    command.includes('--reporter=testfold/vitest') &&
+    framework(command) === 'vitest'
+  ) {
+    const reporter = fileURLToPath(new URL('../incremental/vitest.js', import.meta.url));
+    command = command.replace(/--reporter=testfold\/vitest(?=\s|$)/g, () =>
+      quoteShellArg('--reporter=' + reporter, process.platform),
+    );
+  }
   const tool = /^(jest|vitest|playwright)(?=\s|$)/.exec(command)?.[1];
   if (!tool || suite.type === 'custom' || suite.type === 'node') return command;
   const bin = './node_modules/.bin/' + tool + (process.platform === 'win32' ? '.cmd' : '');

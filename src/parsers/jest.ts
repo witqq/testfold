@@ -34,7 +34,14 @@ interface JestAssertionResult {
   status: 'passed' | 'failed' | 'pending';
   duration: number | null;
   failureMessages: string[];
-  meta?: { testfoldVitest?: { directory: string; failed: boolean; freshTransforms?: boolean } };
+  meta?: {
+    testfoldVitest?: {
+      directory: string;
+      failed: boolean;
+      freshTransforms?: boolean;
+      runError?: string;
+    };
+  };
 }
 
 export class JestParser implements Parser {
@@ -92,6 +99,7 @@ export class JestParser implements Parser {
     const testResults: TestResult[] = [];
     let totalDuration = 0;
 
+    let runError: string | undefined;
     let crashedSuites = 0;
     const fileDirectories: Record<string, string[]> = Object.create(null);
 
@@ -138,6 +146,7 @@ export class JestParser implements Parser {
       }
 
       for (const assertion of fileResult.assertionResults) {
+        if (this.vitest) runError ??= assertion.meta?.testfoldVitest?.runError;
         const fullName = [...assertion.ancestorTitles, assertion.title].join(' > ');
 
         testResults.push({
@@ -158,13 +167,14 @@ export class JestParser implements Parser {
       }
     }
 
+    if (runError) failures.unshift({ testName: 'Vitest Run Error', filePath: '', error: runError });
     return {
       passed: data.numPassedTests,
       failed: data.numFailedTests + crashedSuites,
       skipped: data.numPendingTests,
       duration: totalDuration,
-      success: data.success && crashedSuites === 0,
-      ...(crashedSuites > 0 ? { errorCategory: 'infra_error' as const } : {}),
+      success: data.success && crashedSuites === 0 && !runError,
+      ...(crashedSuites > 0 || runError ? { errorCategory: 'infra_error' as const } : {}),
       failures,
       testResults,
       ...(this.vitest ? { fileDirectories } : {}),
