@@ -130,6 +130,20 @@ function readEnvironment(
     node = unwrap(node);
     return ts.isMetaProperty(node) && node.keywordToken === ts.SyntaxKind.ImportKeyword;
   }
+  // A method gets the receiver as an implicit argument. Even an environment
+  // dictionary can expose inherited methods instead of variable values.
+  function exposesReceiver(member: Node, key: string, scalar = false) {
+    if (Object.hasOwn(Object.prototype, key)) return true;
+    while (member.parent && transparent(member.parent)) member = member.parent;
+    const call = member.parent;
+    return (
+      !scalar &&
+      !!call &&
+      ts.isCallExpression(call) &&
+      call.expression === member &&
+      !ts.isExpressionStatement(call.parent)
+    );
+  }
   function processObject(node: Node) {
     node = unwrap(node);
     if (ts.isIdentifier(node)) return processes.has(node.text) && !localBinding(node);
@@ -210,6 +224,7 @@ function readEnvironment(
       if (
         globals.has(n.text) &&
         (key === undefined ||
+          Object.hasOwn(Object.prototype, key) ||
           globals.has(key) ||
           evaluators.has(key) ||
           key === 'require' ||
@@ -229,24 +244,9 @@ function readEnvironment(
     }
     const meta = ts.isMetaProperty(n) && importMeta(n);
     if (meta || (reference && processObject(n))) {
-      // A method receives the object as `this` and can return it to the caller.
-      // Direct fields such as import.meta.url and process.platform are still safe.
       const key = property(parent, target);
-      let member = parent;
-      while (member.parent && transparent(member.parent)) member = member.parent;
-      const call = member.parent;
       const scalar = meta ? key === 'resolve' : key === 'cwd' || key === 'uptime';
-      if (
-        !key ||
-        key === 'default' ||
-        key === moduleLoader ||
-        key === 'valueOf' ||
-        (!scalar &&
-          call &&
-          ts.isCallExpression(call) &&
-          call.expression === member &&
-          !ts.isExpressionStatement(call.parent))
-      )
+      if (!key || key === 'default' || key === moduleLoader || exposesReceiver(parent, key, scalar))
         mark(n, 'Indirect execution or global access');
     }
     if (
@@ -257,12 +257,16 @@ function readEnvironment(
     ) {
       const names = new Set(envReads[file] ?? []);
       const name = property(parent, target);
-      if (name !== undefined) names.add(name);
-      else if (ts.isVariableDeclaration(parent) && ts.isObjectBindingPattern(parent.name)) {
+      if (name !== undefined) {
+        if (exposesReceiver(parent, name)) mark(n, 'Computed or escaped environment');
+        else names.add(name);
+      } else if (ts.isVariableDeclaration(parent) && ts.isObjectBindingPattern(parent.name)) {
         for (const part of parent.name.elements) {
           const key = part.propertyName ?? part.name;
           if (part.dotDotDotToken || !(ts.isIdentifier(key) || ts.isStringLiteralLike(key)))
             mark(n, 'Indirect execution or global access');
+          else if (Object.hasOwn(Object.prototype, key.text))
+            mark(n, 'Computed or escaped environment');
           else names.add(key.text);
         }
       } else mark(n, 'Computed or escaped environment');

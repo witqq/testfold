@@ -225,10 +225,12 @@ try {
     write('A.js', 'export default new URL("./a", import.meta.url).pathname.length === 0');
     run(0, {}, '--full');
     assert.equal(run(0).selection.reused, 2);
-    write('A.js', `export default ${receiver}.valueOf().env.VITE_TF_PROBE`);
-    run(0, {}, '--full');
-    const change = { VITE_TF_PROBE: '1' };
-    compareFailure(run(1, change), run(1, change, '--full'));
+    for (const access of [receiver + '.valueOf().env', receiver + '.env.valueOf()']) {
+      write('A.js', `export default ${access}.VITE_TF_PROBE`);
+      run(0, {}, '--full');
+      const change = { VITE_TF_PROBE: '1' };
+      compareFailure(run(1, change), run(1, change, '--full'));
+    }
   }
   for (const mode of ['manifest', 'setupFiles', 'setupFilesAfterEnv']) {
     const { dir, write, run } = project('jest');
