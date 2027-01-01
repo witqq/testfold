@@ -74,9 +74,11 @@ export class ConsoleReporter implements Reporter {
             : ''),
       );
     }
+    // Show run-level diagnostics once in the consolidated failure list.
+    const localFailures = result.failures.filter((f) => f.filePath);
     // Show error snippet for failures with hierarchy
-    if (!result.success && result.failures.length > 0) {
-      for (const failure of result.failures.slice(0, 3)) {
+    if (!result.success && localFailures.length > 0) {
+      for (const failure of localFailures.slice(0, 3)) {
         // Format hierarchy: "describe1 > describe2 > test" -> indented display
         const hierarchy = this.formatHierarchy(failure.testName);
         console.log(`  ${colors.gray}└─ ${hierarchy}${colors.reset}`);
@@ -85,8 +87,8 @@ export class ConsoleReporter implements Reporter {
           console.log(`     ${colors.red}${errorLine}${colors.reset}`);
         }
       }
-      if (result.failures.length > 3) {
-        console.log(`  ${colors.gray}... and ${result.failures.length - 3} more${colors.reset}`);
+      if (localFailures.length > 3) {
+        console.log(`  ${colors.gray}... and ${localFailures.length - 3} more${colors.reset}`);
       }
     }
   }
@@ -160,7 +162,10 @@ export class ConsoleReporter implements Reporter {
 
     console.log();
     if (reuse.message) console.log(reuse.message);
-    if (totals.passed + totals.failed + totals.skipped > 0)
+    if (
+      (results.success || totals.failed > 0) &&
+      totals.passed + totals.failed + totals.skipped > 0
+    )
       console.log(
         `${colors.gray}Pass Rate: ${results.passRate.toFixed(1)}% | Total: ${totals.passed + totals.failed + totals.skipped}${colors.reset}`,
       );
@@ -190,12 +195,16 @@ export class ConsoleReporter implements Reporter {
    */
   private printAgentInstructions(results: AggregatedResults): void {
     const failedSuites = results.suites.filter((s) => !s.success);
-    const totalFailures = results.totals.failed;
+    const totalFailures = failedSuites.reduce(
+      (sum, suite) => sum + Math.max(suite.failed, suite.failures.length),
+      0,
+    );
 
     // Collect top error patterns (deduplicated first lines)
     const errorPatterns = new Map<string, number>();
     for (const suite of failedSuites) {
       for (const f of suite.failures) {
+        if (!f.filePath) continue;
         const pattern = f.error?.split('\n')[0]?.slice(0, 80) ?? 'Unknown error';
         errorPatterns.set(pattern, (errorPatterns.get(pattern) ?? 0) + 1);
       }

@@ -556,7 +556,12 @@ export class Orchestrator {
       (parseResult.failed === 0 || execResult.exitCode !== 1)
     ) {
       errorCategory = 'infra_error';
-      completionErrors.push(`Framework process exited with code ${execResult.exitCode}`);
+      if (usesVitest(suite)) {
+        const diagnostic = `Vitest exited with code ${execResult.exitCode}. See ${logFile}`;
+        const runFailure = parseResult.failures.find((f) => !f.filePath);
+        if (runFailure) runFailure.error += '\n' + diagnostic;
+        else completionErrors.push(diagnostic);
+      } else completionErrors.push(`Framework process exited with code ${execResult.exitCode}`);
     }
     if (parseResult.failed === 0 && !parseResult.success && parseResult.failures.length === 0) {
       errorCategory = errorCategory === 'timeout' ? 'timeout' : 'infra_error';

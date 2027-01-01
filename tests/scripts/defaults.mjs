@@ -39,7 +39,7 @@ function run(code, ...args) {
   const { runDir } = JSON.parse(run.slice(13));
   const summary = JSON.parse(readFileSync(join(runDir, 'summary.json'), 'utf8'));
   assert.equal(summary.exitCode, code);
-  return { ...result, runDir, suites: summary.suites };
+  return { ...result, runDir, suites: summary.suites, summary };
 }
 try {
   mkdirSync(join(root, 'node_modules'));
@@ -313,6 +313,57 @@ try {
   write('other.test.js', source);
   assert.equal(run(0).suites[0].selection.executed, 1);
   assert.equal(run(0).suites[0].selection.reused, 1);
+  // Vitest can exit 1 with success:true and every module passing.
+  write(
+    'orphan.test.js',
+    `import {test} from 'vitest';
+    test('orphan',async()=>{
+      Promise.reject(Object.assign(Error('unhandled fixture error'),{privateData:'sensitive-value'}));
+      await new Promise(r=>setTimeout(r,30));
+    })`,
+  );
+  for (const flags of [['--full'], []]) {
+    const unhandled = run(2, ...flags);
+    const suite = unhandled.suites[0];
+    const raw = JSON.parse(readFileSync(suite.resultFile, 'utf8'));
+    assert.equal(suite.processes[0].exitCode, 1);
+    assert.equal(suite.errorCategory, 'infra_error');
+    assert.equal(suite.passed, 2);
+    assert.equal(suite.failed, 0);
+    assert.equal(suite.selection.reused, 0);
+    assert.equal(suite.selection.executed, 2);
+    assert.deepEqual(
+      suite.selection.results.map((t) => t.status),
+      ['passed', 'passed'],
+    );
+    assert(raw.testResults.every((f) => !f.assertionResults[0].meta.testfoldVitest.failed));
+    assert.deepEqual(unhandled.summary.failedTests, ['Vitest Run Error']);
+    assert.match(unhandled.summary.errors[0], /unhandled fixture error/);
+    assert(!JSON.stringify(unhandled.summary).includes('sensitive-value'));
+    assert.equal(unhandled.stdout.split('unhandled fixture error').length, 2);
+    assert.doesNotMatch(unhandled.stdout, /100.0%|Test Suite Crash/);
+    assert.match(unhandled.stdout, /Failures: 1/);
+  }
+  write(
+    'other.test.js',
+    source + ";import {afterAll} from 'vitest';afterAll(()=>{throw Error('teardown failure')})",
+  );
+  const mixedFailure = run(2);
+  assert.deepEqual(mixedFailure.summary.failedTests, ['Vitest Run Error', 'Test Suite Crash']);
+  assert.match(mixedFailure.summary.errors[0], /unhandled fixture error/);
+  assert.match(mixedFailure.summary.errors[1], /teardown failure/);
+  write('other.test.js', source);
+  write(
+    'test-runner.config.mjs',
+    `export default {suites:[{type:'vitest',name:'plain',incremental:false,
+    command:'vitest run --reporter=json --outputFile="$TESTFOLD_RESULT_FILE"',resultFile:'plain.json'}]}`,
+  );
+  const noReporter = run(2);
+  assert.equal(noReporter.summary.errors.length, 1);
+  assert.match(noReporter.summary.errors[0], /Vitest exited with code 1/);
+  assert(noReporter.summary.errors[0].includes(noReporter.suites[0].logFile));
+  rmSync(join(root, 'test-runner.config.mjs'));
+  rmSync(join(root, 'orphan.test.js'));
   write('score.ts', 'export const score = Number(process.env.TESTFOLD_FIXTURE_SCORE ?? 1)');
   write(
     'other.test.js',
