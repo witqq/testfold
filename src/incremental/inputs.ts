@@ -265,12 +265,15 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
       if (!n || !ts.isStringLiteralLike(n)) {
         unknown.push(file);
         opaque.add(file);
+        // The target can execute code outside the scanned tree, including
+        // spawning a child whose environment reads are hidden in a string.
+        if (!erased) envReads[file] = null;
         return;
       }
       const spec = n.text;
       // A native loader or another process can enter project code outside
       // the static module graph, even without a recorded filesystem read.
-      if (!erased && /^(?:node:)?(?:child_process|worker_threads|cluster|vm)$/.test(spec))
+      if (!erased && /^(?:node:)?(?:child_process|worker_threads|cluster|vm|module)$/.test(spec))
         envReads[file] = null;
       if (!erased && /^(?:node:)?module$/.test(spec)) opaque.add(file);
       if (!esmImport && !erased && ['process', 'node:process'].includes(spec))

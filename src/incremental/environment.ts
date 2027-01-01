@@ -6,7 +6,13 @@ type Compiler = typeof import('typescript');
 const evaluators = new Set(['eval', 'Function', 'Worker']);
 const globals = new Set(['global', 'globalThis']);
 const moduleLoader = 'getBuiltinModule';
-export const environmentNames = new Set(['process', ...globals, ...evaluators]);
+export const environmentNames = new Set([
+  'process',
+  'require',
+  'module',
+  ...globals,
+  ...evaluators,
+]);
 
 // Bind small groups of independent modules against their existing syntax
 // trees. Scripts must be bound alone so globals cannot cross file boundaries.
@@ -162,14 +168,29 @@ function readEnvironment(
     if (
       reference &&
       ts.isIdentifier(n) &&
-      (globals.has(n.text) || evaluators.has(n.text) || loaders.has(n.text)) &&
+      (environmentNames.has(n.text) || loaders.has(n.text)) &&
       !localBinding(n)
     ) {
       if (evaluators.has(n.text) || loaders.has(n.text)) envReads[file] = null;
-      if (globals.has(n.text)) {
-        const key = property(parent, target);
-        if (key === undefined || globals.has(key) || evaluators.has(key)) envReads[file] = null;
-      }
+      const key = property(parent, target);
+      if (
+        globals.has(n.text) &&
+        (key === undefined ||
+          globals.has(key) ||
+          evaluators.has(key) ||
+          key === 'require' ||
+          key === 'module')
+      )
+        envReads[file] = null;
+      // Direct require calls are classified with the rest of the import graph.
+      // Passing the loader to a callback loses that proof.
+      if (
+        n.text === 'require' &&
+        !(ts.isCallExpression(parent) && parent.expression === n) &&
+        key !== 'resolve'
+      )
+        envReads[file] = null;
+      if (n.text === 'module' && key !== 'exports') envReads[file] = null;
     }
     if (reference && processObject(n)) {
       // An escaped process or namespace default can hide arbitrary reads.

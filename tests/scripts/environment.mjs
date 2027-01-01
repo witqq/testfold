@@ -122,7 +122,7 @@ try {
   }
   write('bootstrap.js', 'global.value=undefined');
   write('other.js', `module.exports=process.env[global.name]`);
-  write('case.test.js', fixture + `if(global.choose)require(global.path)`);
+  write('case.test.js', fixture + `if(global.choose)require('./missing')`);
   full();
   const unresolved = plan();
   assert.equal(unresolved.reused, 0);
@@ -143,8 +143,31 @@ try {
     assert.deepEqual(plan().cause, { file: 'alias', setting: 'previous snapshot' });
   }
   // Separate file inventories in one CLI invocation must not share the environment scope.
-  write('package.json', '{"type":"module"}');
   rmSync(join(cwd, 'jest.config.cjs'));
+  write('data.json', '42');
+  write('static.test.js', "test('json',()=>expect(require('./data.json')).toBe(42))");
+  write(
+    'test-runner.config.mjs',
+    `export default {suites:['case','static'].map(name=>({name,type:'jest',files:[name+'.test.js']}))}`,
+  );
+  for (const load of [
+    'require(mod)',
+    "require('node:module').createRequire(__filename)(mod)",
+    '((load)=>load(mod))(require)',
+  ]) {
+    write(
+      'case.test.js',
+      `const mod='node:child_process';
+      test('child',()=>expect(${load}.execFileSync(process.execPath,
+        ['-p','process.env.${variable} || String(0)']).toString().trim()).toBe('0'))`,
+    );
+    full();
+    const [child, independent] = run(0, ['--plan']);
+    assert.equal(child.cause.file, 'case.test.js');
+    assert.equal(independent.reused, 1);
+    rejectsLikeFull();
+  }
+  write('package.json', '{"type":"module"}');
   write(
     'test-runner.config.mjs',
     `export default {suites:['a','b'].map(name=>({name,type:'vitest',files:[name+'.test.js']}))}`,
