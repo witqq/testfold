@@ -32,12 +32,23 @@ const schema = z.object({
     edges,
     unknown: z.array(path),
     unsupported: path.optional(),
+    unsupportedEntries: z.array(path).optional(),
+    dynamicSites: z
+      .record(path, z.array(z.object({ line: z.number().int().nonnegative(), kind: z.string() })))
+      .optional(),
     base: z.array(path),
     shared: z.array(path),
     sharedUnknown: z.literal(false),
     sharedChild: z.boolean().optional(),
     settings: z.record(path, z.enum(frameworkKeys)).optional(),
     opaque: z.array(path).optional(),
+    nativeRequests: z.array(path).optional(),
+    requests: z
+      .record(
+        path,
+        z.array(z.object({ id: digest, line: z.number().int().positive(), kind: z.string() })),
+      )
+      .optional(),
     typeOnly: edges.optional(),
     envReads: z.record(path, z.array(z.string()).nullable()).optional(),
   }),
@@ -45,6 +56,8 @@ const schema = z.object({
   hits: edges,
   reads: z.record(path, z.array(z.union([path, z.literal('')]))),
   incomplete: z.boolean(),
+  resolutions: z.record(path, z.record(digest, z.array(path))).optional(),
+  unresolvedReads: z.array(path).optional(),
   incompleteJournal: z.boolean().optional(),
   children: z.record(path, z.array(z.union([path, z.literal('')]))).optional(),
   pending: z.array(z.string()),

@@ -138,8 +138,18 @@ export class TestRunner {
     );
     try {
       await session.plan(suitesToRun);
+      const emitted = new Set<string>();
+      function warn(suite: string, notices?: { message: string }[]) {
+        for (const notice of notices ?? []) {
+          const line = `Testfold warning · ${suite} · ${notice.message}`;
+          if (!emitted.has(line)) console.error(line);
+          emitted.add(line);
+        }
+      }
       if (options.plan || !this.config.hooks?.beforeSnapshot)
         verifyLoad?.verify(resolve(cwd, this.config.artifactsDir));
+      if (!options.plan && !options.explain)
+        for (const s of suitesToRun) warn(s.name, session.notices(s));
       if (options.plan || options.explain) {
         for (const s of suitesToRun) {
           const report = session.report(s, true);
@@ -156,6 +166,23 @@ export class TestRunner {
             report.changedEnvironment?.join(', '),
           ].filter(Boolean);
           console.error([s.name, scope, 'reused ' + report.reused, ...why].join(' · '));
+          for (const cause of report.causes ?? []) {
+            if (cause.reason === report.reason && !cause.file && !cause.setting) continue;
+            const point = cause.file && cause.file + (cause.line ? ':' + cause.line : '');
+            const readers = cause.owners?.length ? ' · ' + cause.owners.join(', ') : '';
+            const shared = cause.sharedBy?.length
+              ? ' · shared via ' + cause.sharedBy.join(', ')
+              : '';
+            console.error(
+              '  ' +
+                [cause.reason, point, cause.setting, cause.dependency, cause.scope]
+                  .filter(Boolean)
+                  .join(' · ') +
+                readers +
+                shared,
+            );
+          }
+          warn(s.name, report.warnings);
           const rows = [
             ...(report.tests ?? []).map((t) => ({ label: 'run', ...t })),
             ...(report.retained ?? []).map((t) => ({
@@ -249,6 +276,7 @@ export class TestRunner {
         if (options.signal?.aborted)
           results = { ...orchestrator.infrastructureFailure(), ...context };
         else session.finish(results);
+        for (const suite of results.suites) warn(suite.name, suite.selection?.warnings);
         await jsonReporter?.onComplete(results);
       } catch (error) {
         const failure = orchestrator?.infrastructureFailure();

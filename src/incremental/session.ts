@@ -30,6 +30,7 @@ import { observeCommand, incorporateReads, readInputs } from './reads.js';
 import { Effects } from './effects.js';
 import { SharedReads } from './shared.js';
 import { History } from './history.js';
+import { refineSelection, warnings } from './diagnostics.js';
 import { collect } from '../instrumentation/collect.js';
 
 type Invoke = (suite: Suite, args: string[]) => Promise<SuiteResult>;
@@ -41,6 +42,8 @@ type Job = {
   configuration: string;
   variables: string[];
   changedEnvironment?: string[];
+  causes?: ReturnType<typeof refineSelection>['causes'];
+  changes?: number;
   bindEnvironment?: (state: Index) => void;
   plan: Plan;
   previous?: Index;
@@ -227,7 +230,7 @@ export class Session {
         policy.adapter ||
         Object.values(s.environments ?? {}).some((env) => env.urlExtractor);
       const configuration = hash([
-        'config-v27-scoped-environment',
+        'config-v33-scoped-environment',
         callbacks && !portable ? this.instance : undefined,
         extra,
         s,
@@ -328,7 +331,7 @@ export class Session {
       );
       function fingerprint(target: Pick<Index, 'variables' | 'environment'>, state?: Index) {
         const scope =
-          automatic && (runnerConfig || !callbacks)
+          runnerConfig || !callbacks
             ? environmentScope(state, inputs, s, policy, runnerConfig)
             : undefined;
         const keys = new Set(required);
@@ -336,13 +339,14 @@ export class Session {
         for (const [file, reads] of entries) {
           const outside = scope && !scope.roots.has(file);
           if (outside && !scope.uncertain) continue;
-          if (reads === null) {
+          if (reads === null || inputs.dynamicSites?.[file]?.length) {
             if (!dynamic || (!outside && dynamic.dependency)) {
               dynamic = outside
                 ? { file, dependency: scope.uncertain, setting: 'incomplete dependency graph' }
                 : { file };
             }
-          } else for (const key of reads) keys.add(key);
+          }
+          for (const key of reads ?? []) keys.add(key);
         }
         const names = [...keys].sort();
         if (automatic && !dynamic) {
@@ -352,15 +356,20 @@ export class Session {
         }
         target.variables = names.map((key) => hashes.get(key)!);
         target.environment = hash([configuration, target.variables]);
-        return { dynamic, names };
+        return { dynamic, names, scope };
       }
-      const { dynamic, names } = fingerprint(
+      const {
+        dynamic,
+        names,
+        scope: ownership,
+      } = fingerprint(
         job,
         job.previous?.configuration === configuration ? job.previous : undefined,
       );
       if (automatic)
         job.bindEnvironment = (state) => {
           fingerprint(state, state);
+          if (job.plan.selected && state.environment !== job.environment) state.incomplete = true;
         };
       job.plan =
         o.full || o.rebuildIndex || policy.external
@@ -385,14 +394,39 @@ export class Session {
         const previousValues = new Set(previousVariables);
         job.changedEnvironment = names.filter((_, i) => !previousValues.has(job.variables[i]!));
       }
-      if (!o.rebuildIndex && job.previous && job.previous.environment === job.environment)
+      const details = refineSelection(job.plan, {
+        inputs,
+        state: job.previous,
+        scope: ownership,
+        automatic,
+        required,
+        policy,
+        runnerConfig,
+        changed: job.changedEnvironment ?? [],
+      });
+      job.plan = details.plan;
+      job.causes = details.causes;
+      job.changes = details.changes;
+      if (
+        !o.rebuildIndex &&
+        job.previous &&
+        (job.plan.selected || job.previous.environment === job.environment)
+      )
         this.shared.merge(job.previous.inputs, !!job.plan.selected);
       const fallback = prepare(job);
       if (fallback) {
         job.plan = fallback;
+        job.causes.push({ reason: fallback.reason, source: 'selection', scope: 'suite' });
         job.commands = undefined;
       }
     }
+  }
+  notices(s: Suite) {
+    const job = this.jobs.get(s.name)!;
+    return (
+      job.causes &&
+      warnings(job.plan, job.causes, job.previous?.tests.length ?? 0, job.changes ?? 0)
+    );
   }
   report(s: Suite, includeNames = false) {
     const job = this.jobs.get(s.name)!;
@@ -403,6 +437,9 @@ export class Session {
       reason: p.reason,
       changedEnvironment: job.changedEnvironment,
       cause: p.cause,
+      causes: job.causes,
+      warnings: this.notices(s),
+      observedReads: includeNames || !p.selected?.length ? job.previous?.reads : undefined,
       indexing: job.adapter && !selected(this.options) ? this.indexing : undefined,
       rediscover: p.rediscover,
       reused: p.reused,
@@ -549,6 +586,7 @@ export class Session {
       missingViteGraph: j.plan.selected ? j.previous?.missingViteGraph : undefined,
       unresolvedRead: j.plan.selected ? j.previous?.unresolvedRead : undefined,
       children: j.plan.selected ? structuredClone(j.previous?.children) : undefined,
+      resolutions: j.plan.selected ? structuredClone(j.previous?.resolutions) : undefined,
       inputs: this.inputs!,
       tests: j.plan.selected ? [...j.previous!.tests] : [],
       hits: j.plan.selected ? { ...j.previous!.hits } : {},
@@ -880,6 +918,18 @@ export class Session {
           result.selection.notCached = state.incompleteJournal
             ? journalFailure
             : 'Incomplete coverage';
+        if (state) result.selection.observedReads = state.reads;
+        if (result.selection.notCached) {
+          const causes = (result.selection.causes ??= []);
+          causes.push({ reason: result.selection.notCached, source: 'history', scope: 'unknown' });
+          result.selection.warnings = warnings(
+            j.plan,
+            causes,
+            j.previous?.tests.length ?? 0,
+            j.changes ?? 0,
+            result.selection.notCached,
+          );
+        }
       }
       if (!state) j.next = undefined;
       this.history.save(j.seq, state || undefined, results.exitCode, j.duplicate);

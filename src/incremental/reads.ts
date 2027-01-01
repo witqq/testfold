@@ -7,7 +7,10 @@ import { z } from 'zod';
 
 const records = z.array(
   z
-    .tuple([z.enum(['file', 'directory', 'copy', 'unknown', 'child', 'jest-module']), z.string()])
+    .tuple([
+      z.enum(['file', 'directory', 'copy', 'unknown', 'child', 'jest-module', 'resolution']),
+      z.string(),
+    ])
     .rest(z.string()),
 );
 
@@ -65,7 +68,30 @@ export function incorporateReads(dir: string, state: Index, checks: { file: stri
         lines.some((line, i) => createHash('sha256').update(line).digest('hex') !== expected[i])
       )
         throw Error('Incomplete read journal');
+      const importers = new Map<string, Set<string>>();
+      const modules = new Set<string>();
       for (const [kind, file, ...frames] of records.parse(lines.map((line) => JSON.parse(line)))) {
+        if (kind === 'resolution') {
+          const [request, target] = frames;
+          if (!request || !target || !/^[a-f0-9]{64}$/.test(request) || frames.length !== 2)
+            throw Error('Invalid resolution event');
+          if (
+            !Object.hasOwn(state.inputs.files, file) ||
+            !Object.hasOwn(state.inputs.files, target)
+          )
+            continue;
+          const graph: NonNullable<Index['resolutions']> = (state.resolutions ??=
+            Object.create(null));
+          const edges = Object.hasOwn(graph, file)
+            ? graph[file]!
+            : (graph[file] = Object.create(null));
+          const paths = (edges[request] ??= []);
+          if (!paths.includes(target)) paths.push(target);
+          const parents = importers.get(target) ?? new Set<string>();
+          parents.add(file);
+          importers.set(target, parents);
+          continue;
+        }
         if (kind === 'child') {
           const source = frames.find((f) => Object.hasOwn(state.inputs.files, f)) ?? '*';
           const owners = frames.filter((f) => tests.has(f));
@@ -78,7 +104,10 @@ export function incorporateReads(dir: string, state: Index, checks: { file: stri
         // evidence. Keep other modules and application reads of the same path.
         if (kind === 'jest-module' && tests.has(file) && !frames.length) continue;
         if (kind === 'unknown') {
-          state.unresolvedRead ??= frames.find((frame) => Object.hasOwn(state.inputs.files, frame));
+          const location = frames.find((frame) => Object.hasOwn(state.inputs.files, frame));
+          state.unresolvedRead ??= location;
+          const unresolved = (state.unresolvedReads ??= []);
+          if (!unresolved.includes(location ?? '*')) unresolved.push(location ?? '*');
           state.incomplete = true;
           continue;
         }
@@ -91,13 +120,21 @@ export function incorporateReads(dir: string, state: Index, checks: { file: stri
           // New or removed paths already force a complete inventory scan.
           if (!Object.hasOwn(state.inputs.files, key) && key !== './') continue;
           const readers = observed.get(key) ?? new Set<string>();
-          if (!callers.length) readers.add('');
+          if (kind === 'jest-module' && !callers.length) modules.add(key);
+          else if (!callers.length) readers.add('');
           else {
             readers.add(frames[0]!);
             for (const test of callers) readers.add(test);
           }
           observed.set(key, readers);
         }
+      }
+      // An async ESM transform can run after the test frame has unwound.
+      // Only link module loads to resolutions from this same worker. Keep
+      // unowned application reads, even if they refer to the same file.
+      for (const file of modules) {
+        const readers = observed.get(file)!;
+        for (const parent of importers.get(file) ?? ['']) readers.add(parent);
       }
     }
     // Store separate edges. Static graph entries may be reused on later scans.

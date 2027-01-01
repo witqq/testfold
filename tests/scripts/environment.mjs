@@ -115,7 +115,9 @@ try {
     fs.appendFileSync(dir+'/'+journal, JSON.stringify(['file','case.test.js'])+'\\n');
   `,
   );
-  assert.equal(full().notCached, 'Incomplete read journal');
+  const damaged = full();
+  assert.equal(damaged.notCached, 'Incomplete read journal');
+  assert.equal(damaged.warnings[0].code, 'incomplete-tracking');
   assert.equal(plan().reason, 'Incomplete read journal');
   write('case.test.js', fixture);
   const recovered = run(0, ['--explain'])[0];

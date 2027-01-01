@@ -350,6 +350,8 @@ Compare importing a build helper with invoking it from configuration and hooks. 
 
 Check a TypeScript type member and a cast of the global object alongside a real environment read. Simulate an event without a matching checksum while an unrelated file uses a dynamic key. Expect `Incomplete read journal` in the result and the next plan, then verify recovery after a complete run.
 
+Run `npm run test:ownership` after building. Check two files in a single suite, then read the same key in setup. Inspect `causes`, `owners`, `sharedBy` and `warnings` in the JSON plan and verify the ordinary stderr warning before execution. Cover Jest CommonJS and ESM resolution, a literal test inventory, a never-loaded import, an explicit type import and a newly reachable reader. After a partial run of A, transfer the history to another checkout, change B and compare its failure and attempts with `--full`. Keep warning text out of the JSON stream.
+
 ## Vitest selection
 
 After building, run `npm run test:vitest-selection`. The CLI fixture checks actual calls against the plan and a forced run, including nested names, setup, computed aliases, an inherited paths change, unknown reads and missing project evidence. The portable fixture gives the same file different roles in two concurrent suites. Compare IDs in each suite with its own full report. The absence of a known consumer still requires a full run.

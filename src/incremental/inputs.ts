@@ -42,6 +42,7 @@ export interface Inputs {
   edges: Record<string, string[]>;
   unknown: string[];
   unsupported?: string;
+  unsupportedEntries?: string[];
   base: string[];
   shared?: string[];
   sharedUnknown?: boolean;
@@ -49,10 +50,13 @@ export interface Inputs {
   settings?: Record<string, FrameworkKey>;
   /** Uncertainty that a transformed ESM graph cannot resolve. */
   opaque?: string[];
+  nativeRequests?: string[];
+  requests?: Record<string, { id: string; line: number; kind: string }[]>;
   /** Erased TypeScript imports, unless the same pair also has a value edge. */
   typeOnly?: Record<string, string[]>;
-  /** Names only. A null entry means a dynamic access or an escaped environment. */
+  /** Names only. Dynamic sites are tracked separately so a computed key cannot hide literal reads. */
   envReads?: Record<string, string[] | null>;
+  dynamicSites?: Record<string, { line: number; kind: string }[]>;
 }
 const compilerConfig = /(^|\/)(?:ts|js)config(?:\.[^/]+)?\.json$/i;
 const source = /\.[cm]?[jt]sx?$/i;
@@ -131,6 +135,7 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
     edges: Inputs['edges'] = Object.create(null),
     unknown: string[] = [];
   let unsupported: string | undefined;
+  const unsupportedEntries: string[] = [];
   walk(
     cwd,
     artifacts,
@@ -138,6 +143,7 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
       if (regular) files[file] = createHash('sha256').update(readFileSync(path)).digest('hex');
       else {
         unsupported ??= file;
+        unsupportedEntries.push(file);
         unknown.push('*');
       }
     },
@@ -232,8 +238,11 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
         .filter(Boolean)
     : [];
   const opaque = new Set<string>();
+  const nativeRequests = new Set<string>();
+  const requests: NonNullable<Inputs['requests']> = Object.create(null);
   const typeOnly: Record<string, string[]> = Object.create(null);
   const envReads: NonNullable<Inputs['envReads']> = Object.create(null);
+  const dynamicSites: NonNullable<Inputs['dynamicSites']> = Object.create(null);
   let scan: ReturnType<typeof environmentScan> | undefined;
   const stable =
     previous?.envReads &&
@@ -254,11 +263,14 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
     ) {
       edges[file] = previous.edges[file];
       if (Object.hasOwn(previous.envReads!, file)) envReads[file] = previous.envReads![file]!;
+      if (previous.dynamicSites?.[file]) dynamicSites[file] = previous.dynamicSites[file]!;
       if (previous.typeOnly[file]) typeOnly[file] = previous.typeOnly[file]!;
       if (previous.unknown.includes(file)) unknown.push(file);
       if (previous.unknown.includes('settings:' + file)) unknown.push('settings:' + file);
       if (previous.settings?.[file]) settings[file] = previous.settings[file]!;
       if (previous.opaque.includes(file)) opaque.add(file);
+      if (previous.nativeRequests?.includes(file)) nativeRequests.add(file);
+      if (previous.requests?.[file]) requests[file] = previous.requests[file]!;
       continue;
     }
     const ts = createRequire(import.meta.url)('typescript') as typeof import('typescript');
@@ -270,6 +282,11 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
       opaque.add(file);
       unknown.push(file);
     }
+    function mark(node: Node | undefined, kind: string) {
+      envReads[file] ??= null;
+      const line = node ? ast.getLineAndCharacterOfPosition(node.getStart(ast)).line + 1 : 0;
+      (dynamicSites[file] ??= []).push({ line, kind });
+    }
     function add(n?: Node, native = false, erased = false, esmImport = false) {
       const targets = erased ? types : imports;
       if (!n || !ts.isStringLiteralLike(n)) {
@@ -277,18 +294,31 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
         opaque.add(file);
         // The target can execute code outside the scanned tree, including
         // spawning a child whose environment reads are hidden in a string.
-        if (!erased) envReads[file] = null;
+        if (!erased) mark(n, 'Unresolved module loader');
         return;
       }
       const spec = n.text;
+      function unresolvedImport() {
+        unknown.push(file);
+        if (native) nativeRequests.add(file);
+        (requests[file] ??= []).push({
+          id: createHash('sha256').update(spec).digest('hex'),
+          line: ast.getLineAndCharacterOfPosition(n!.getStart(ast)).line + 1,
+          kind: erased
+            ? 'Type-only import'
+            : spec.startsWith('.')
+              ? 'Relative import'
+              : 'Bare import',
+        });
+      }
       // A native loader or another process can enter project code outside
       // the static module graph, even without a recorded filesystem read.
       if (!erased && /^(?:node:)?(?:child_process|worker_threads|cluster|vm|module)$/.test(spec))
-        envReads[file] = null;
+        mark(n, 'Execution API: ' + spec);
       if (!erased && /^(?:node:)?module$/.test(spec)) opaque.add(file);
       if (!esmImport && !erased && ['process', 'node:process'].includes(spec))
-        envReads[file] = null;
-      if (!esmImport && !erased && frameworkPackages.has(spec)) envReads[file] = null;
+        mark(n, 'Process module');
+      if (!esmImport && !erased && frameworkPackages.has(spec)) mark(n, 'Framework module');
 
       if (!spec.startsWith('.')) {
         if (isBuiltin(spec)) return;
@@ -296,12 +326,10 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
         try {
           const target = createRequire(path).resolve(spec);
           if (!target.replaceAll('\\', '/').includes('/node_modules/')) {
-            unknown.push(file);
-            if (native) opaque.add(file);
+            unresolvedImport();
           }
         } catch {
-          unknown.push(file);
-          if (native) opaque.add(file);
+          unresolvedImport();
         }
         return;
       }
@@ -336,8 +364,7 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
         if (/\.d\.[cm]?ts$/i.test(key) && key !== exact) types.add(key);
         else targets.add(key);
       } else {
-        unknown.push(file);
-        if (native) opaque.add(file);
+        unresolvedImport();
       }
     }
     const environmentNodes: Node[] = [];
@@ -364,8 +391,20 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
         ['process', 'node:process'].includes(n.moduleSpecifier.text),
     );
     const typeSpecifiers = new Set<Node>();
+    const inventoryPatterns = new Set<Node>();
     function visit(n: Node, parent?: Node) {
       if (ts.isImportClause(n)) return;
+      // Literal testMatch entries declare the test inventory. They do not
+      // import a test into setup. Actual imports and reads remain edges.
+      if (
+        global &&
+        ts.isPropertyAssignment(n) &&
+        (ts.isIdentifier(n.name) || ts.isStringLiteralLike(n.name)) &&
+        n.name.text === 'testMatch' &&
+        ts.isArrayLiteralExpression(n.initializer)
+      )
+        for (const pattern of n.initializer.elements)
+          if (ts.isStringLiteralLike(pattern)) inventoryPatterns.add(pattern);
       // Framework loaders bypass require/import in the caller. Use the same
       // target classification even when the framework was imported under an alias.
       const member = ts.isPropertyAccessExpression(n)
@@ -404,7 +443,8 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
         global &&
         !file.startsWith('test-runner.config.') &&
         ts.isStringLiteralLike(n) &&
-        !typeSpecifiers.has(n)
+        !typeSpecifiers.has(n) &&
+        !inventoryPatterns.has(n)
       ) {
         const value = n.text.replace(/^<rootDir>\//, '');
         if (Object.hasOwn(files, value)) imports.add(value);
@@ -426,7 +466,7 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
         unknown.push('settings:' + file);
       }
       if (ts.isImportEqualsDeclaration(n) && ts.isExternalModuleReference(n.moduleReference))
-        add(n.moduleReference.expression, true);
+        add(n.moduleReference.expression, true, n.isTypeOnly);
       if (
         ts.isCallExpression(n) &&
         ts.isPropertyAccessExpression(n.expression) &&
@@ -456,7 +496,13 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
       ts.forEachChild(n, (child) => visit(child, n));
     }
     visit(ast);
-    (scan ??= environmentScan(ts, envReads)).add(ast, file, environmentNodes, frameworkObjects);
+    (scan ??= environmentScan(ts, envReads)).add(
+      ast,
+      file,
+      environmentNodes,
+      frameworkObjects,
+      mark,
+    );
     const erased = [...types].filter((f) => !imports.has(f));
     if (erased.length) typeOnly[file] = erased;
     edges[file] = [...imports, ...erased];
@@ -469,9 +515,13 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
     base: baseFiles,
     settings,
     opaque: [...opaque],
+    nativeRequests: [...nativeRequests],
+    requests,
     typeOnly,
     envReads,
+    dynamicSites,
     unsupported,
+    unsupportedEntries,
   };
 }
 
@@ -479,8 +529,10 @@ export interface Index {
   vitest?: ViteGraph;
   missingViteGraph?: boolean;
   unresolvedRead?: string;
+  unresolvedReads?: string[];
   incompleteJournal?: boolean;
   children?: Record<string, string[]>;
+  resolutions?: Record<string, Record<string, string[]>>;
   inputs: Inputs;
   environment: string;
   configuration: string;
@@ -521,17 +573,12 @@ export function environmentScope(
     return;
   const vite = state.vitest;
   if (engine === 'vitest' && !vite) return;
-  const roots = new Set(state.tests.map((t) => t.file));
-  if (runnerConfig) roots.add(runnerConfig);
-  for (const deps of Object.values(state.hits)) for (const file of deps) roots.add(file);
-  for (const [file, owners] of Object.entries(state.reads)) {
-    roots.add(file);
-    for (const owner of owners) if (owner) roots.add(owner);
-  }
-  if (vite)
-    for (const file of [...vite.config, ...vite.setup, ...Object.keys(vite.edges)]) roots.add(file);
+  const tests = new Set(state.tests.map((t) => t.file));
+  const shared = new Set<string>();
+  if (runnerConfig) shared.add(runnerConfig);
+  if (vite) for (const file of [...vite.config, ...vite.setup]) shared.add(file);
   const explicit = command.match(/(?:^|\s)--config(?:=|\s+)([^\s]+)/)?.[1];
-  if (explicit) roots.add(explicit.replace(/^\.\//, ''));
+  if (explicit) shared.add(explicit.replace(/^\.\//, ''));
   for (const file of Object.keys(inputs.files)) {
     if (
       (!explicit && engine === 'jest' && /^jest\.config\./.test(file)) ||
@@ -539,33 +586,85 @@ export function environmentScope(
       policy.inputs?.some((p) => declaredMatch(file, p)) ||
       policy.rules?.some((rule) => ruleMatches(file, rule.input))
     )
-      roots.add(file);
+      shared.add(file);
   }
   const graphs = inputs === state.inputs ? [inputs] : [state.inputs, inputs];
   for (const graph of graphs) {
     if (!graph.envReads || graph.sharedUnknown || graph.unknown.includes('*')) return;
-    for (const file of graph.shared ?? []) roots.add(file);
+    for (const file of graph.shared ?? []) shared.add(file);
+  }
+  const roots = new Set([...tests, ...shared, ...Object.keys(vite?.edges ?? {})]);
+  const parents = new Map<string, Set<string>>();
+  function edge(from: string, to: string) {
+    roots.add(to);
+    const links = parents.get(to) ?? new Set<string>();
+    links.add(from);
+    parents.set(to, links);
+  }
+  for (const t of state.tests) for (const file of state.hits[t.id] ?? []) edge(t.file, file);
+  for (const [file, readers] of Object.entries(state.reads)) {
+    roots.add(file);
+    for (const reader of readers) {
+      if (!reader) shared.add(file);
+      else {
+        roots.add(reader);
+        edge(reader, file);
+      }
+    }
   }
   // Union old and current edges. A newly reachable module matters before
   // it has ever appeared in coverage or a worker read journal.
   const unresolved = new Set(graphs.flatMap((graph) => graph.unknown));
-  const opaque = new Set(graphs.flatMap((graph) => graph.opaque ?? []));
-  let uncertain: string | undefined;
+  const opaque = new Set(
+    graphs.flatMap((graph) => [
+      ...(graph.opaque ?? []),
+      ...(vite ? (graph.nativeRequests ?? []) : []),
+    ]),
+  );
+  const gaps = new Set<string>();
   for (const file of roots) {
     if (file === './') continue;
+    const observed = engine === 'jest' ? state.resolutions?.[file] : undefined;
+    // Keep type dependencies for source edits. An explicit import type
+    // cannot execute module code, so it needs no runtime resolution.
+    const resolved = graphs.every((graph) => {
+      const names = graph.requests?.[file];
+      return (
+        graph.files[file] === state.inputs.files[file] &&
+        !!names?.length &&
+        names.every(({ id, kind }) => kind === 'Type-only import' || observed?.[id]?.length === 1)
+      );
+    });
     if (
       !Object.hasOwn(inputs.files, file) ||
       opaque.has(file) ||
-      (unresolved.has(file) && !(vite && Object.hasOwn(vite.edges, file)))
+      (unresolved.has(file) && !resolved && !(vite && Object.hasOwn(vite.edges, file)))
     )
-      uncertain ??= file;
+      gaps.add(file);
+    if (observed)
+      for (const paths of Object.values(observed)) for (const dep of paths) edge(file, dep);
     for (const graph of graphs)
       if (Object.hasOwn(graph.edges, file))
-        for (const dep of graph.edges[file] ?? []) roots.add(dep);
+        for (const dep of graph.edges[file] ?? [])
+          if (!graph.typeOnly?.[file]?.includes(dep)) edge(file, dep);
     if (vite && Object.hasOwn(vite.edges, file))
-      for (const dep of vite.edges[file] ?? []) roots.add(dep);
+      for (const dep of vite.edges[file] ?? []) edge(file, dep);
   }
-  return { roots, uncertain };
+  // Resolve only requested inputs. A shared path takes precedence over a
+  // known test reader, even when both routes point at the same dependency.
+  function ownership(file: string) {
+    const seen = new Set([file]);
+    const owners: string[] = [];
+    const sharedBy: string[] = [];
+    for (const f of seen) {
+      if (tests.has(f)) owners.push(f);
+      if (shared.has(f)) sharedBy.push(f);
+      for (const parent of parents.get(f) ?? []) seen.add(parent);
+    }
+    const scope = sharedBy.length ? 'suite' : !owners.length ? 'unknown' : 'files';
+    return { scope, owners, sharedBy: sharedBy.length ? sharedBy : undefined } as const;
+  }
+  return { roots, uncertain: gaps.values().next().value, gaps, ownership };
 }
 
 export const journalFailure = 'Incomplete read journal';
@@ -765,7 +864,12 @@ export function choose(
       if (vite) {
         // A static Vite transform cannot prove what import(expression) or a
         // native require loaded. Do not discharge those with an alias match.
-        const opaque = new Set([...(before.opaque ?? []), ...(inputs.opaque ?? [])]);
+        const opaque = new Set([
+          ...(before.opaque ?? []),
+          ...(inputs.opaque ?? []),
+          ...(before.nativeRequests ?? []),
+          ...(inputs.nativeRequests ?? []),
+        ]);
         for (const file of unresolved) {
           if (
             file.startsWith('settings:') ||

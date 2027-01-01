@@ -3,6 +3,7 @@ import { appendFileSync, writeFileSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { observeWorkerChildren } from './children.js';
+import { observeJest } from './jest.js';
 import { watchReads } from './reads.js';
 
 const directory = process.env.TESTFOLD_READ_EVENTS;
@@ -101,11 +102,8 @@ if (directory && root && ignored) {
   try {
     writeFileSync(output, '', { flag: 'wx', mode: 0o600 });
     appendFileSync(ledger, id + '\n', { mode: 0o600 });
-    const record = (kind: string, file: string) => {
-      const event = { kind };
-      const owner = caller(root, event);
-      if (owner === undefined) return;
-      const line = JSON.stringify([event.kind, file, ...owner]);
+    const append = (event: string[]) => {
+      const line = JSON.stringify(event);
       if (reads.has(line)) return;
       try {
         appendFileSync(output, line + '\n', { flag: 'a' });
@@ -119,6 +117,12 @@ if (directory && root && ignored) {
         }
       }
     };
+    const record = (kind: string, file: string) => {
+      const event = { kind };
+      const owner = caller(root, event);
+      if (owner) append([event.kind, file, ...owner]);
+    };
+    observeJest(root, (from, request, target) => append(['resolution', from, request, target]));
     watchReads(resolve(root), record, ignored);
     observeWorkerChildren(() => record('child', ''));
   } catch {

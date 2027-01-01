@@ -1,6 +1,7 @@
 import type { Node, SourceFile, TypeChecker, Identifier } from 'typescript';
 import type { Inputs } from './inputs.js';
 
+type Mark = (node: Node, kind: string) => void;
 type Compiler = typeof import('typescript');
 
 const evaluators = new Set(['eval', 'Function', 'Worker']);
@@ -44,14 +45,20 @@ export function environmentScan(ts: Compiler, envReads: NonNullable<Inputs['envR
     work.length = 0;
     characters = 0;
   }
-  function add(ast: SourceFile, file: string, nodes: Node[], frameworkObjects: Set<string>) {
-    if (!nodes.length || ast.isDeclarationFile || envReads[file] === null) return;
+  function add(
+    ast: SourceFile,
+    file: string,
+    nodes: Node[],
+    frameworkObjects: Set<string>,
+    mark: Mark,
+  ) {
+    if (!nodes.length || ast.isDeclarationFile) return;
     const script = !ts.isExternalModule(ast);
     if (script) flush();
     files.set(ast.fileName, ast);
     characters += ast.text.length;
     work.push((checker) =>
-      readEnvironment(ts, ast, nodes, checker, envReads, file, frameworkObjects),
+      readEnvironment(ts, ast, nodes, checker, envReads, file, frameworkObjects, mark),
     );
     if (script || files.size >= 32 || characters >= 1024 * 1024) flush();
   }
@@ -66,6 +73,7 @@ function readEnvironment(
   envReads: NonNullable<Inputs['envReads']>,
   file: string,
   frameworkObjects: Set<string>,
+  mark: Mark,
 ) {
   // Imports are hoisted. Resolve their local names before visiting any reads.
   const processes = new Set(['process']);
@@ -157,7 +165,7 @@ function readEnvironment(
       target = target.parent;
     const parent = target.parent;
     if (!parent) {
-      envReads[file] = null;
+      mark(n, 'Indirect execution or global access');
       return;
     }
     const reference =
@@ -176,7 +184,8 @@ function readEnvironment(
       (environmentNames.has(n.text) || loaders.has(n.text) || frameworkObjects.has(n.text)) &&
       !localBinding(n)
     ) {
-      if (evaluators.has(n.text) || loaders.has(n.text)) envReads[file] = null;
+      if (evaluators.has(n.text) || loaders.has(n.text))
+        mark(n, 'Indirect execution or global access');
       const key = property(parent, target);
       // A callback can invoke any loader on an escaped framework object.
       if (frameworkObjects.has(n.text)) {
@@ -192,7 +201,7 @@ function readEnvironment(
               call.expression !== parent ||
               !ts.isExpressionStatement(call.parent)))
         )
-          envReads[file] = null;
+          mark(n, 'Indirect execution or global access');
       }
       if (
         globals.has(n.text) &&
@@ -203,7 +212,7 @@ function readEnvironment(
           key === 'module' ||
           frameworkObjects.has(key))
       )
-        envReads[file] = null;
+        mark(n, 'Indirect execution or global access');
       // Direct require calls are classified with the rest of the import graph.
       // Passing the loader to a callback loses that proof.
       if (
@@ -211,13 +220,14 @@ function readEnvironment(
         !(ts.isCallExpression(parent) && parent.expression === n) &&
         key !== 'resolve'
       )
-        envReads[file] = null;
-      if (n.text === 'module' && key !== 'exports') envReads[file] = null;
+        mark(n, 'Indirect execution or global access');
+      if (n.text === 'module' && key !== 'exports') mark(n, 'Indirect execution or global access');
     }
     if (reference && processObject(n)) {
       // An escaped process or namespace default can hide arbitrary reads.
       const key = property(parent, target);
-      if (!key || key === 'default' || key === moduleLoader) envReads[file] = null;
+      if (!key || key === 'default' || key === moduleLoader)
+        mark(n, 'Indirect execution or global access');
     }
     if (
       (reference && ts.isIdentifier(n) && environments.has(n.text) && !localBinding(n)) ||
@@ -234,11 +244,11 @@ function readEnvironment(
         for (const part of parent.name.elements) {
           const key = part.propertyName ?? part.name;
           if (part.dotDotDotToken || !(ts.isIdentifier(key) || ts.isStringLiteralLike(key)))
-            envReads[file] = null;
+            mark(n, 'Indirect execution or global access');
           else names.add(key.text);
         }
-      } else envReads[file] = null;
-      if (envReads[file] !== null) envReads[file] = [...names];
+      } else mark(n, 'Computed or escaped environment');
+      if (names.size) envReads[file] = [...names];
     }
   }
 }

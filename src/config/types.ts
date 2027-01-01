@@ -134,6 +134,23 @@ interface Observation {
   known: boolean;
 }
 
+export interface SelectionCause {
+  reason: string;
+  source: 'environment' | 'import' | 'read' | 'process' | 'input' | 'history' | 'selection';
+  scope: 'suite' | 'files' | 'unknown';
+  file?: string;
+  owners?: string[];
+  sharedBy?: string[];
+  setting?: string;
+  dependency?: string;
+  line?: number;
+}
+
+export interface SelectionWarning {
+  code: 'broad-selection' | 'incomplete-tracking';
+  message: string;
+}
+
 export interface SuiteResult {
   /** A group name filter excluded this entire suite. */
   filteredOut?: boolean;
@@ -144,6 +161,10 @@ export interface SuiteResult {
     notCached?: string;
     /** Project-relative cause of an expanded selection, when known. */
     cause?: { file: string; setting?: string; dependency?: string };
+    causes?: SelectionCause[];
+    warnings?: SelectionWarning[];
+    /** Filesystem observations from the last verified inventory. Empty owners mean shared reads. */
+    observedReads?: Record<string, string[]>;
     /** Planning snapshot shared by indexed suites in this invocation. */
     indexing?: { durationMs: number; entries: number };
     executed: number;
