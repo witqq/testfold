@@ -307,7 +307,7 @@ export function usesVitest(suite: Suite) {
   );
 }
 
-function framework(command: string) {
+export function framework(command: string) {
   const input = identify(command);
   if (!input) return;
   const { name, tokens } = input;

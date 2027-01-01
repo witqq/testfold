@@ -327,6 +327,11 @@ try {
     const suite = unhandled.suites[0];
     const raw = JSON.parse(readFileSync(suite.resultFile, 'utf8'));
     assert.equal(suite.processes[0].exitCode, 1);
+    assert(
+      readFileSync(suite.logFile, 'utf8').includes(
+        '--reporter=' + resolve('dist/incremental/vitest.js'),
+      ),
+    );
     assert.equal(suite.errorCategory, 'infra_error');
     assert.equal(suite.passed, 2);
     assert.equal(suite.failed, 0);

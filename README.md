@@ -552,7 +552,7 @@ A suite passes only when its process completes with exit code zero and its parse
 
 Use `success` and the CLI exit code to decide whether a run passed. `failed: 0` and a 100% assertion pass rate can accompany an infrastructure failure; details appear in the suite failures, logs, and summary errors.
 
-Vitest can exit with an unhandled error even when every test passed. The built-in preset and `testfold/vitest` report it once as `Vitest Run Error`, alongside any actual module or hook failures. Testfold keeps the reported test outcomes, exits with code 2 and does not reuse the failed run. If Vitest returns a nonzero exit with a passing JSON report and no diagnostic, check the exit code and suite log in the completion error.
+Vitest can exit with an unhandled error even when every test passed. The preset uses the reporter from the running Testfold installation, including inside nested workspaces. For manual configurations, load the same version of `testfold/vitest` before the JSON reporter. Both approaches report the error once as `Vitest Run Error`, alongside any actual module or hook failures. Testfold keeps the reported test outcomes, exits with code 2 and does not reuse the failed run. If Vitest returns a nonzero exit with a passing JSON report and no diagnostic, check the exit code and suite log in the completion error.
 
 ### Concurrent runs and retention
 
