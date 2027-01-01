@@ -24,6 +24,8 @@ import { randomUUID } from 'node:crypto';
 import { cliLoads } from '../incremental/inputs.js';
 import { Session } from '../incremental/session.js';
 export interface RunOptions {
+  /** Cancel commands in this run and wait for teardown. */
+  signal?: AbortSignal;
   portable?: import('../incremental/portable.js').PortableHistory;
   full?: boolean;
   failed?: boolean;
@@ -101,6 +103,7 @@ export class TestRunner {
     suiteNames?: string[],
     options: RunOptions = {},
   ): Promise<AggregatedResults & RunContext> {
+    options.signal?.throwIfAborted();
     const cwd = options.cwd ?? this.cwd;
     // Load environment-specific .env file
     let envFileVars: Record<string, string> = {};
@@ -182,6 +185,7 @@ export class TestRunner {
           passRate: 100,
           totals: { passed: 0, failed: 0, skipped: 0, duration: 0 },
         };
+      options.signal?.throwIfAborted();
       const run = await startRun(resolve(cwd, this.config.artifactsDir), suitesToRun, {
         ...options,
         ...(session.partial
@@ -216,8 +220,10 @@ export class TestRunner {
           ...(options.parallel !== undefined ? { parallel: options.parallel } : {}),
           ...(options.failFast !== undefined ? { failFast: options.failFast } : {}),
         };
+        options.signal?.throwIfAborted();
         await session.start(effectiveConfig.suites, run.runId);
         orchestrator = new Orchestrator({
+          signal: options.signal,
           session,
           config: effectiveConfig,
           run: context,
@@ -238,7 +244,9 @@ export class TestRunner {
         });
 
         results = await orchestrator.run();
-        session.finish(results);
+        if (options.signal?.aborted)
+          results = { ...orchestrator.infrastructureFailure(), ...context };
+        else session.finish(results);
         await jsonReporter?.onComplete(results);
       } catch (error) {
         const failure = orchestrator?.infrastructureFailure();
@@ -247,8 +255,12 @@ export class TestRunner {
         throw error;
       }
       try {
-        await finishRun(run, results);
-        session.published(results, run.runId);
+        if (options.signal?.aborted && results.success) {
+          results = { ...orchestrator.infrastructureFailure(), ...context };
+          await jsonReporter?.onComplete(results);
+        }
+        await finishRun(run, results, options.signal?.aborted);
+        if (!options.signal?.aborted) session.published(results, run.runId);
       } catch (error) {
         await jsonReporter?.onComplete({ ...orchestrator.infrastructureFailure(), ...context });
         throw error;

@@ -63,7 +63,8 @@ export class History {
           return;
       } else if (
         row.phase !== 'checkpoint' ||
-        record.status !== 'running' ||
+        (record.status !== 'running' &&
+          !(record.status === 'failed' && record.interrupted === true)) ||
         processExists(record.pid) ||
         !(await writersStopped(dir))
       )

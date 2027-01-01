@@ -32,6 +32,7 @@ import {
 
 import type { Session } from '../incremental/session.js';
 export interface OrchestratorOptions {
+  signal?: AbortSignal;
   session?: Session;
   run?: RunContext;
   config: ValidatedConfig;
@@ -53,6 +54,7 @@ export interface OrchestratorOptions {
 
 export class Orchestrator {
   private session?: Session;
+  private readonly signal?: AbortSignal;
   private readonly completed: SuiteResult[] = [];
   private readonly context?: RunContext;
   private config: ValidatedConfig;
@@ -68,6 +70,7 @@ export class Orchestrator {
 
   constructor(options: OrchestratorOptions) {
     this.session = options.session;
+    this.signal = options.signal;
     this.context = options.run;
     this.config = options.config;
     this.reporters = options.reporters;
@@ -106,6 +109,7 @@ export class Orchestrator {
 
     // Run hooks
     const active = suitesToRun.some((s) => !this.session || this.session.active(s));
+    this.signal?.throwIfAborted();
     if (active && this.config.hooks?.beforeAll) {
       await this.observed(() => this.config.hooks!.beforeAll!(this.context));
     }
@@ -116,11 +120,13 @@ export class Orchestrator {
     const notifyPerSuite = fileFilters.length === 0 && !this.grepGroups.length;
 
     // Execute suites
-    const results = this.config.parallel
-      ? await this.runParallel(suitesToRun, notifyPerSuite)
-      : await this.runSequential(suitesToRun, notifyPerSuite);
+    const results = this.signal?.aborted
+      ? []
+      : this.config.parallel
+        ? await this.runParallel(suitesToRun, notifyPerSuite)
+        : await this.runSequential(suitesToRun, notifyPerSuite);
 
-    if (!notifyPerSuite) {
+    if (!notifyPerSuite && !this.signal?.aborted) {
       if (fileFilters.length) this.applyFileFilterCoverage(fileFilters, suitesToRun, results);
       for (const group of this.grepGroups) {
         const members = results.filter((r) => group.includes(r.name.toLowerCase()));
@@ -227,6 +233,7 @@ export class Orchestrator {
     const results: SuiteResult[] = [];
 
     for (const suite of suites) {
+      if (this.signal?.aborted) break;
       const result = await this.runSuite(suite, notify);
       results.push(result);
 
@@ -422,6 +429,7 @@ export class Orchestrator {
     // Execute command with progress tracking
     const progress = createProgressCallback(suite.name, suite.type);
     const execResult = await executeCommand(suite, {
+      signal: this.signal,
       runDir: this.context?.runDir,
       cwd: this.cwd,
       env,
@@ -537,6 +545,9 @@ export class Orchestrator {
     const completionErrors: string[] = [];
     if (execResult.timedOut) {
       completionErrors.push('Framework process exceeded the suite timeout');
+    } else if (this.signal?.aborted) {
+      errorCategory = 'infra_error';
+      completionErrors.push('Run cancelled');
     } else if (execResult.signal) {
       errorCategory = 'infra_error';
       completionErrors.push(`Framework process was interrupted by ${execResult.signal}`);
@@ -670,7 +681,7 @@ export class Orchestrator {
 
     // Compute semantic exit code: worst category wins
     // Priority: timeout > infra_error > test_failure > pass
-    const exitCode = this.computeExitCode(results);
+    const exitCode = this.signal?.aborted ? ExitCode.INFRA_ERROR : this.computeExitCode(results);
 
     return {
       suites: results,

@@ -3,6 +3,7 @@
  */
 
 import { spawn, type ChildProcess } from 'node:child_process';
+import { setTimeout as delay } from 'node:timers/promises';
 import { randomUUID } from 'node:crypto';
 import { existsSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { writeFile, mkdir } from 'node:fs/promises';
@@ -13,6 +14,7 @@ import { processExists } from '../utils/files.js';
 import { resolvePathPrefix } from '../utils/path-resolver.js';
 
 export interface ExecuteOptions {
+  signal?: AbortSignal;
   runDir?: string;
   cwd: string;
   env?: Record<string, string>;
@@ -177,6 +179,8 @@ export async function executeCommand(
   suite: Suite,
   options: ExecuteOptions,
 ): Promise<ExecuteResult> {
+  if (options.signal?.aborted)
+    return { exitCode: 1, stdout: '', stderr: 'Run cancelled before spawn', duration: 0 };
   const startTime = Date.now();
 
   return new Promise((resolve, reject) => {
@@ -223,13 +227,14 @@ export async function executeCommand(
     let stdout = '';
     let stderr = '';
     let killed = false;
-    let killTimer: ReturnType<typeof setTimeout> | null = null;
+    let stopping: Promise<void> | undefined;
 
     // detached creates a process group on POSIX.
     const killProcessGroup = (signal: NodeJS.Signals) => {
       if (proc.pid) {
         try {
-          process.kill(-proc.pid, signal);
+          if (process.platform === 'win32') proc.kill(signal);
+          else process.kill(-proc.pid, signal);
         } catch {
           // Process group may not exist or already exited
         }
@@ -260,15 +265,32 @@ export async function executeCommand(
       }
     }
 
+    // The shell can exit and close its pipes while grandchildren still clean up.
+    // Keep ownership of the detached group until it drains or escalation completes.
+    async function stop(signal: NodeJS.Signals) {
+      killProcessGroup(signal);
+      const pid = proc.pid;
+      if (!pid || process.platform === 'win32') return;
+      const deadline = performance.now() + (options.killGracePeriod ?? 5000);
+      while (processExists(-pid)) {
+        if (performance.now() >= deadline) {
+          killProcessGroup('SIGKILL');
+          // Allow the OS to reap the last writers, but never wait forever on zombies.
+          for (let i = 0; i < 40 && processExists(-pid); i++) await delay(25);
+          return;
+        }
+        await delay(25);
+      }
+    }
+    const cancel = () => {
+      stopping ??= stop(options.signal?.reason === 'SIGINT' ? 'SIGINT' : 'SIGTERM');
+    };
+    options.signal?.addEventListener('abort', cancel, { once: true });
     const timeoutId = options.timeout
       ? setTimeout(() => {
+          if (stopping) return;
           killed = true;
-          killProcessGroup('SIGTERM');
-          // Escalate to SIGKILL after grace period
-          const gracePeriod = options.killGracePeriod ?? 5000;
-          killTimer = setTimeout(() => {
-            killProcessGroup('SIGKILL');
-          }, gracePeriod);
+          stopping = stop('SIGTERM');
         }, options.timeout)
       : null;
 
@@ -302,7 +324,8 @@ export async function executeCommand(
 
     proc.on('close', async (code, signal) => {
       if (timeoutId) clearTimeout(timeoutId);
-      if (killTimer) clearTimeout(killTimer);
+      options.signal?.removeEventListener('abort', cancel);
+      if (stopping) await stopping;
 
       const duration = Date.now() - startTime;
 
@@ -310,7 +333,7 @@ export async function executeCommand(
         `Command: ${actualCommand}`,
         `Exit Code: ${code}`,
         `Duration: ${duration}ms`,
-        killed ? 'Status: KILLED (timeout)' : '',
+        killed ? 'Status: KILLED (timeout)' : stopping ? 'Status: CANCELLED' : '',
         '',
         '=== STDOUT ===',
         stdout,
