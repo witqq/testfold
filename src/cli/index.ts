@@ -23,7 +23,7 @@ function getVersion(): string {
   return pkg.version;
 }
 
-async function main(): Promise<void> {
+async function main(signal: AbortSignal): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
 
   if (args.help) {
@@ -75,6 +75,7 @@ async function main(): Promise<void> {
       throw Error('Set TESTFOLD_CI_PROJECT to a stable repository ID for portable history.');
     const results = await runner.run(args.suites, {
       ...args,
+      signal,
       portable:
         profile && project
           ? {
@@ -211,7 +212,22 @@ Examples:
 `);
 }
 
-main().catch((error: Error) => {
-  console.error('Error:', error.message);
-  process.exitCode = 2;
-});
+// Only the CLI owns process signals. Embedders control their own run.
+const controller = new AbortController();
+const interrupt = (signal: NodeJS.Signals) => controller.abort(signal);
+process.on('SIGINT', interrupt);
+process.on('SIGTERM', interrupt);
+main(controller.signal)
+  .catch((error: Error) => {
+    console.error('Error:', error.message);
+    process.exitCode = 2;
+  })
+  .finally(() => {
+    process.off('SIGINT', interrupt);
+    process.off('SIGTERM', interrupt);
+    if (controller.signal.aborted) {
+      const signal = controller.signal.reason;
+      process.exitCode = signal === 'SIGINT' ? 130 : 143;
+      if (process.platform !== 'win32') process.kill(process.pid, signal);
+    }
+  });

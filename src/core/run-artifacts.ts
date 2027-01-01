@@ -22,6 +22,7 @@ const recordSchema = z.object({
   order: z.number().int().nonnegative(),
   failedTests: z.record(z.string().length(64), z.number().int().positive()),
   exitCode: z.number().int().optional(),
+  interrupted: z.boolean().optional(),
   totals: z
     .object({
       failed: z.number(),
@@ -150,7 +151,7 @@ function retention(previous: Record[], current: Record, passed: Map<string, numb
   return { obsolete, recovered };
 }
 
-export async function finishRun(run: Run, result?: AggregatedResults) {
+export async function finishRun(run: Run, result?: AggregatedResults, interrupted = false) {
   const runs = dirname(run.runDir);
   if ((await realpath(run.runDir)) !== run.runDir) throw new Error('Run directory changed');
   // A parameterized test can report several rows under the same name.
@@ -179,7 +180,7 @@ export async function finishRun(run: Run, result?: AggregatedResults) {
     }
     for (const [id, group] of groups) {
       if (group.failed) failedTests[id] = group.count;
-      if (group.passed === group.count) passed.set(id, group.count);
+      if (!interrupted && group.passed === group.count) passed.set(id, group.count);
     }
   }
   const release = await acquireArtifactsLock(runs).catch(async (error) => {
@@ -197,7 +198,8 @@ export async function finishRun(run: Run, result?: AggregatedResults) {
     garbage.push(...retired);
     const current: Record = {
       ...run.record,
-      status: result?.success ? 'passed' : 'failed',
+      ...(interrupted && { interrupted }),
+      status: result?.success && !interrupted ? 'passed' : 'failed',
       failedTests,
       order: (records[0]?.order ?? 0) + 1,
     };
