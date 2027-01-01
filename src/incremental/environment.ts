@@ -87,12 +87,28 @@ function readEnvironment(
       return node.argumentExpression.text;
     return undefined;
   }
-  function processObject(node: Node) {
-    if (ts.isIdentifier(node)) return processes.has(node.text) && !localBinding(node);
+  function transparent(node: Node) {
     return (
-      (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) &&
-      ts.isIdentifier(node.expression) &&
-      ['globalThis', 'global'].includes(node.expression.text) &&
+      ts.isParenthesizedExpression(node) ||
+      ts.isAsExpression(node) ||
+      ts.isTypeAssertionExpression(node) ||
+      ts.isNonNullExpression(node) ||
+      ts.isSatisfiesExpression(node)
+    );
+  }
+  function unwrap(node: Node) {
+    while (transparent(node)) node = node.expression;
+    return node;
+  }
+  function processObject(node: Node) {
+    node = unwrap(node);
+    if (ts.isIdentifier(node)) return processes.has(node.text) && !localBinding(node);
+    if (!ts.isPropertyAccessExpression(node) && !ts.isElementAccessExpression(node)) return false;
+    const base = unwrap(node.expression);
+    return (
+      ts.isIdentifier(base) &&
+      ['globalThis', 'global'].includes(base.text) &&
+      !localBinding(base) &&
       property(node, node.expression) === 'process'
     );
   }
@@ -118,7 +134,10 @@ function readEnvironment(
     );
   }
   for (const n of nodes) {
-    const parent = n.parent;
+    let target = n;
+    while (target.parent && transparent(target.parent) && target.parent.expression === target)
+      target = target.parent;
+    const parent = target.parent;
     if (!parent) {
       envReads[file] = null;
       return;
@@ -126,6 +145,8 @@ function readEnvironment(
     const reference =
       !ts.isTypeOfExpression(parent) &&
       !ts.isTypeNode(parent) &&
+      !ts.isPropertySignature(parent) &&
+      !ts.isMethodSignature(parent) &&
       !(ts.isPropertyAccessExpression(parent) && parent.name === n) &&
       !(ts.isPropertyAssignment(parent) && parent.name === n) &&
       !(ts.isBindingElement(parent) && parent.propertyName === n);
@@ -135,13 +156,13 @@ function readEnvironment(
       reference &&
       ts.isIdentifier(n) &&
       (n.text === 'global' || n.text === 'globalThis') &&
-      property(parent, n) === undefined &&
+      property(parent, target) === undefined &&
       !localBinding(n)
     )
       envReads[file] = null;
     if (reference && processObject(n)) {
       // An escaped process or namespace default can hide arbitrary reads.
-      const key = property(parent, n);
+      const key = property(parent, target);
       if (!key || key === 'default' || key === 'getBuiltinModule') envReads[file] = null;
     }
     if (
@@ -153,7 +174,7 @@ function readEnvironment(
             n.expression.keywordToken === ts.SyntaxKind.ImportKeyword)))
     ) {
       const names = new Set(envReads[file] ?? []);
-      const name = property(parent, n);
+      const name = property(parent, target);
       if (name !== undefined) names.add(name);
       else if (ts.isVariableDeclaration(parent) && ts.isObjectBindingPattern(parent.name)) {
         for (const part of parent.name.elements) {

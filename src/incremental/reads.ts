@@ -93,6 +93,7 @@ export function incorporateReads(dir: string, state: Index, checks: { file: stri
       state.reads[file] = [...new Set([...prior, ...owners])];
     }
   } catch {
+    state.incompleteJournal = true;
     state.incomplete = true;
   }
 }

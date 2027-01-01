@@ -344,6 +344,8 @@ The package gate also runs the installed CLI with a Vitest configuration importi
 
 After building, run `npm run test:environment`. The CLI fixture checks parameter shadowing, an imported process alias, a new edge to an existing module, unowned filesystem reads, Jest setup, evaluation, subprocesses and two Vitest suites in a single invocation. Compare the assertion IDs, statuses and exit codes after changing the input with the same input under `--full`. Test both the first repeat and the first run after an inventory change.
 
+Check a TypeScript type member and a cast of the global object alongside a real environment read. Simulate an event without a matching checksum while an unrelated file uses a dynamic key. Expect `Incomplete read journal` in the result and the next plan, then verify recovery after a complete run.
+
 ## Vitest selection
 
 After building, run `npm run test:vitest-selection`. The CLI fixture checks actual calls against the plan and a forced run, including nested names, setup, computed aliases, an inherited paths change, unknown reads and missing project evidence. The portable fixture gives the same file different roles in two concurrent suites. Compare IDs in each suite with its own full report. The absence of a known consumer still requires a full run.

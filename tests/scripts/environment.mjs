@@ -67,6 +67,23 @@ try {
   write('unused.js', 'module.exports=process.env.TESTFOLD_UNRELATED');
   full();
   assert.equal(run(0, [], { TESTFOLD_UNRELATED: bad })[0].reused, 1);
+  // Simulate a worker stopping between the event and its ledger entry.
+  write(
+    'case.test.js',
+    fixture +
+      `
+    const fs=require('node:fs'), dir=process.env.TESTFOLD_READ_EVENTS;
+    const journal=fs.readdirSync(dir).find(name=>name.endsWith('.jsonl'));
+    fs.appendFileSync(dir+'/'+journal, JSON.stringify(['file','case.test.js'])+'\\n');
+  `,
+  );
+  assert.equal(full().notCached, 'Incomplete read journal');
+  assert.equal(plan().reason, 'Incomplete read journal');
+  write('case.test.js', fixture);
+  const recovered = run(0, ['--explain'])[0];
+  assert.equal(recovered.reason, 'Incomplete read journal');
+  assert.equal(recovered.executed, 1);
+  assert.equal(plan().reused, 1);
   // A read with no test frame is still a dependency.
   write('jest.config.cjs', `module.exports={setupFiles:['<rootDir>/bootstrap.js']}`);
   write('bootstrap.js', "require('node:fs').readFileSync('other.js')");
@@ -145,6 +162,23 @@ try {
   assert.equal(a.reused, 1);
   assert.equal(b.executed, 1);
   assert.equal(b.reason, 'Dynamic environment access');
+  rejectsLikeFull();
+  write(
+    'helper.ts',
+    `
+    interface Job { process: string }
+    export const local = (v: {blocks:number}) => v.blocks;
+    export const utils = (global as any).TestUtils;
+    export const value = (((global as any).process as NodeJS.Process).env!).${variable};
+  `,
+  );
+  write(
+    'a.test.js',
+    readFileSync(join(cwd, 'a.test.js'), 'utf8').replace('./helper.js', './helper.ts'),
+  );
+  full();
+  assert.equal(plan().reused, 1);
+  assert.deepEqual(plan({ [variable]: bad }).changedEnvironment, [variable]);
   rejectsLikeFull();
   console.log(
     'Environment scopes, setup, shadowing, dynamic code, new files and isolated suites passed',

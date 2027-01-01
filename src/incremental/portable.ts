@@ -44,6 +44,7 @@ const schema = z.object({
   hits: edges,
   reads: z.record(path, z.array(z.union([path, z.literal('')]))),
   incomplete: z.boolean(),
+  incompleteJournal: z.boolean().optional(),
   pending: z.array(z.string()),
   pendingFiles: z.array(path).optional(),
 });

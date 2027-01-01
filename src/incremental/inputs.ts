@@ -434,6 +434,7 @@ export interface Index {
   vitest?: ViteGraph;
   missingViteGraph?: boolean;
   unresolvedRead?: string;
+  incompleteJournal?: boolean;
   inputs: Inputs;
   environment: string;
   configuration: string;
@@ -521,6 +522,8 @@ export function environmentScope(
   return { roots, uncertain };
 }
 
+export const journalFailure = 'Incomplete read journal';
+
 export interface Plan {
   reason: string;
   cause?: NonNullable<SuiteResult['selection']>['cause'];
@@ -553,6 +556,7 @@ export function choose(
   if (!state) return full('Cold index');
   if (state.configuration !== current.configuration)
     return full('Configuration or runtime changed');
+  if (state.incompleteJournal) return full(journalFailure);
   if (dynamic) return full('Dynamic environment access', dynamic);
   if (state.environment !== current.environment) return full('Declared environment changed');
   const missing = state.tests.find((t) => !Object.hasOwn(inputs.files, t.file));

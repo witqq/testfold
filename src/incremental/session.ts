@@ -18,6 +18,7 @@ import { graphOptions, incorporateGraph, transformOptions } from './vite.js';
 import {
   choose,
   environmentScope,
+  journalFailure,
   snapshot,
   full,
   withGroups,
@@ -226,7 +227,7 @@ export class Session {
         policy.adapter ||
         Object.values(s.environments ?? {}).some((env) => env.urlExtractor);
       const configuration = hash([
-        'config-v18-scoped-environment',
+        'config-v19-scoped-environment',
         callbacks && !portable ? this.instance : undefined,
         extra,
         s,
@@ -869,7 +870,10 @@ export class Session {
         else if (results.exitCode > 1)
           result.selection.notCached = 'Run ended with an infrastructure error or timeout';
         else if (!state) result.selection.notCached ??= 'No verified test inventory';
-        else if (state.incomplete) result.selection.notCached = 'Incomplete coverage';
+        else if (state.incomplete)
+          result.selection.notCached = state.incompleteJournal
+            ? journalFailure
+            : 'Incomplete coverage';
       }
       if (!state) j.next = undefined;
       this.history.save(j.seq, state || undefined, results.exitCode, j.duplicate);
