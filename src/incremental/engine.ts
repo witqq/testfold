@@ -355,12 +355,6 @@ function framework(command: string) {
   return name;
 }
 
-export class DuplicateIdentity extends Error {
-  constructor(readonly file: string) {
-    super('Duplicate test identity');
-  }
-}
-
 function commandEngine(vitest: boolean): Engine {
   return {
     select: () => undefined,
@@ -384,27 +378,30 @@ function commandEngine(vitest: boolean): Engine {
   };
 }
 
+// Reading the report is useful even when the suite cannot reuse results.
+export function reportEngine(s: Suite): Engine | undefined {
+  const policy = s.incremental || undefined;
+  if (policy?.adapter) return policy.adapter;
+  if (s.type === 'node' || (s.type === 'custom' && s.incremental === false))
+    return commandEngine(false);
+  if (policy?.unit === 'command') return commandEngine(s.type === 'vitest');
+  const name = framework(s.command);
+  if (!name || (name !== s.type && !(s.type === 'jest' && name === 'vitest'))) return;
+  return name === 'playwright' ? browser(!!policy?.independentProjects) : unit(name === 'vitest');
+}
+
+// The public selector requires unique IDs. Sessions can also report collisions.
 export function engine(s: Suite): Engine | undefined {
   if (s.incremental === false) return;
-  if (s.incremental?.adapter) return s.incremental.adapter;
-  let adapter: Engine;
-  if (s.type === 'node') adapter = commandEngine(false);
-  else if (s.incremental?.unit === 'command') adapter = commandEngine(s.type === 'vitest');
-  else {
-    const name = framework(s.command);
-    if (!name || (name !== s.type && !(s.type === 'jest' && name === 'vitest'))) return;
-    adapter =
-      name === 'playwright'
-        ? browser(!!s.incremental?.independentProjects)
-        : unit(name === 'vitest');
-  }
+  const adapter = reportEngine(s);
+  if (!adapter || s.incremental?.adapter) return adapter;
   return {
     ...adapter,
     read(result, cwd) {
       const checks = adapter.read(result, cwd);
       const seen = new Set<string>();
       for (const check of checks) {
-        if (seen.has(check.id)) throw new DuplicateIdentity(check.file);
+        if (seen.has(check.id)) throw Error('Duplicate test identity');
         seen.add(check.id);
       }
       return checks;

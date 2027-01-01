@@ -7,9 +7,8 @@ import type { Suite, Config, SuiteResult, AggregatedResults } from '../config/ty
 import type { RunOptions } from '../core/runner.js';
 import {
   hash,
-  engine,
+  reportEngine,
   checkSchema,
-  DuplicateIdentity,
   usesVitest,
   type Check,
   type Engine,
@@ -128,6 +127,34 @@ function observation(t: Check) {
   return { ...identity(t), status: t.status, known: t.known };
 }
 
+type Ambiguities = NonNullable<NonNullable<SuiteResult['selection']>['ambiguous']>;
+function readChecks(adapter: Engine, result: SuiteResult, cwd: string, ambiguous: Ambiguities) {
+  const checks = checkSchema.array().parse(adapter.read(result, cwd));
+  const groups = new Map<string, Check[]>();
+  for (const check of checks) {
+    const group = groups.get(check.id);
+    if (group) group.push(check);
+    else groups.set(check.id, [check]);
+  }
+  for (const [id, group] of groups) {
+    if (group.length > 1)
+      ambiguous.push({
+        id,
+        observations: group.map((t) => ({ ...observation(t), attempts: t.attempts })),
+      });
+  }
+  return ambiguous.length ? checks.filter((t) => groups.get(t.id)!.length === 1) : checks;
+}
+function collisions(ambiguous: Ambiguities) {
+  const first = ambiguous[0]?.observations;
+  if (!first) return {};
+  const test = first[0]!;
+  return {
+    ambiguous,
+    notCached: `Duplicate test identity in ${test.file} › ${test.titles.join(' › ')} (${first.length} occurrences)`,
+  };
+}
+
 function flaky(test: Check, attempts = test.attempts) {
   return (
     test.status === 'passed' &&
@@ -195,7 +222,7 @@ export class Session {
         policy.adapter ||
         Object.values(s.environments ?? {}).some((env) => env.urlExtractor);
       const configuration = hash([
-        'config-v16-project-defaults',
+        'config-v17-process-imports',
         callbacks && !portable ? this.instance : undefined,
         extra,
         s,
@@ -210,7 +237,7 @@ export class Session {
         process.platform,
         process.arch,
       ]);
-      const adapter = engine(s);
+      const adapter = s.incremental === false ? undefined : reportEngine(s);
       const job: Job = {
         family,
         scope,
@@ -262,7 +289,9 @@ export class Session {
           this.cwd,
           this.root,
           o.base,
-          o.rebuildIndex ? undefined : job.previous?.inputs,
+          o.rebuildIndex || job.previous?.configuration !== configuration
+            ? undefined
+            : job.previous.inputs,
         );
         this.shared.apply(this.inputs);
         this.indexing = {
@@ -413,32 +442,38 @@ export class Session {
   async run(s: Suite, runCommand: Invoke): Promise<SuiteResult> {
     const j = this.jobs.get(s.name)!;
     const safeArgs = j.policy.external || j.policy.retries !== undefined ? j.single! : [];
-    if (!j.seq || !j.adapter)
+    const ambiguous: Ambiguities = [];
+    const adapter = j.adapter ?? reportEngine(s);
+    if (!adapter)
       return runCommand(s, [...safeArgs, ...suitePaths(s, this.options.file, this.cwd)]);
     // All recognized Vitest invocations need fresh transforms, including
     // filters that bypass graph collection. Never rewrite opaque commands.
     const transforms =
-      !j.policy.adapter && j.policy.unit !== 'command' && usesVitest(s)
+      j.adapter && !j.policy.adapter && j.policy.unit !== 'command' && usesVitest(s)
         ? transformOptions(this.cwd)
         : [];
     const invoke: Invoke = (target, args) => runCommand(target, [...args, ...transforms]);
-    const adapter = j.adapter;
-    if (selected(this.options)) {
+    if (!j.seq || selected(this.options)) {
       const result = await invoke(s, [...safeArgs, ...suitePaths(s, this.options.file, this.cwd)]);
       let checks: Check[];
       try {
-        checks = checkSchema.array().parse(adapter.read(result, this.cwd));
+        checks = readChecks(adapter, result, this.cwd, ambiguous);
       } catch {
         return result;
       }
-      this.history!.append(
-        j.seq,
-        1,
-        checks.filter((t) => t.attempts.length),
-      );
+      if (s.type === 'custom' && !j.seq && !result.testResults) return result;
+      if (j.seq)
+        this.history!.append(
+          j.seq,
+          1,
+          checks.filter((t) => t.attempts.length),
+        );
       result.selection = {
         ...this.report(s),
-        executed: checks.filter((t) => t.status !== 'skipped').length,
+        ...collisions(ambiguous),
+        executed:
+          checks.filter((t) => t.status !== 'skipped').length +
+          ambiguous.flatMap((g) => g.observations).filter((t) => t.status !== 'skipped').length,
         results: checks.map(observation),
         attempts: Object.fromEntries(checks.map((t) => [t.id, t.attempts])),
         attemptsFiles: [result.resultFile],
@@ -512,19 +547,23 @@ export class Session {
       batch++;
       let checks: Check[] = [];
       try {
-        checks = checkSchema.array().parse(adapter.read(result, this.cwd));
-      } catch (error) {
-        if (error instanceof DuplicateIdentity && Object.hasOwn(state.inputs.files, error.file)) {
-          j.duplicate = error.file;
-          if (this.options.explain)
-            console.error(
-              JSON.stringify({ suite: s.name, reason: error.message, cause: { file: error.file } }),
-            );
-        }
+        checks = readChecks(adapter, result, this.cwd, ambiguous);
+      } catch {
         if (!tests) {
           executed += result.testResults?.filter((t) => t.status !== 'skipped').length ?? 0;
           return false;
         }
+      }
+      if (ambiguous.length) {
+        const file = ambiguous[0]!.observations[0]!.file;
+        if (Object.hasOwn(state.inputs.files, file)) j.duplicate = file;
+        if (this.options.explain)
+          console.error(
+            JSON.stringify({ suite: s.name, reason: 'Duplicate test identity', cause: { file } }),
+          );
+        executed += ambiguous
+          .flatMap((g) => g.observations)
+          .filter((t) => t.status !== 'skipped').length;
       }
       incorporateReads(observed.env.TESTFOLD_READ_EVENTS, state, checks);
       if (
@@ -548,15 +587,16 @@ export class Session {
         reported.set(t.id, t);
       }
       const ran = checks.filter((t) => t.status !== 'skipped');
-      executed +=
-        ran.length || result.testResults?.filter((t) => t.status !== 'skipped').length || 0;
+      executed += ambiguous.length
+        ? ran.length
+        : ran.length || result.testResults?.filter((t) => t.status !== 'skipped').length || 0;
       for (const t of checks) if (t.attempts.length) (attempts[t.id] ??= []).push(...t.attempts);
       const covered = checks.filter(
         (t) =>
           t.status !== 'skipped' ||
           (t.blocked && checks.some((other) => other.status === 'failed' && other.file === t.file)),
       );
-      const unique = new Set(checks.map((t) => t.id)).size === checks.length;
+
       this.history!.append(
         j.seq!,
         batch,
@@ -580,7 +620,7 @@ export class Session {
       if (result.errorCategory === 'infra_error' || result.errorCategory === 'timeout')
         return false;
       if (
-        !unique ||
+        ambiguous.length ||
         (!tests && checks.filter((t) => t.status === 'skipped').length !== result.skipped) ||
         ran.filter((t) => t.status === 'failed').length !== result.failed ||
         ran.length !== result.passed + result.failed ||
@@ -705,6 +745,7 @@ export class Session {
     }
     const selection = {
       ...this.report(s),
+      ...collisions(ambiguous),
       attempts,
       attemptsFiles,
       results: [...reported.values()].map(observation),
@@ -780,9 +821,7 @@ export class Session {
           result.selection.notCached = 'Project input changed during execution: ' + changed;
         else if (results.exitCode > 1)
           result.selection.notCached = 'Run ended with an infrastructure error or timeout';
-        else if (j.duplicate)
-          result.selection.notCached = 'Duplicate test identity in ' + j.duplicate;
-        else if (!state) result.selection.notCached = 'No verified test inventory';
+        else if (!state) result.selection.notCached ??= 'No verified test inventory';
         else if (state.incomplete) result.selection.notCached = 'Incomplete coverage';
       }
       if (!state) j.next = undefined;

@@ -99,12 +99,95 @@ try {
   rmSync(join(root, 'test-runner.config.ts'));
   rmSync(join(root, 'tax.test.js'));
   rmSync(join(root, 'other.test.js'));
+  write('direct.mjs', "import process from 'node:process';export default process.env.DEMO_SCORE");
+  write('check.test.js', "test('normal',()=>{})");
+  const normal = run(0, '--full').suites[0].selection;
+  assert.equal(run(0).suites[0].selection.reused, 1);
+  write(
+    'test-runner.config.mjs',
+    "export default {suites:[{type:'jest',workers:1,incremental:false}]}",
+  );
+  const disabled = run(0).suites[0].selection;
+  assert.equal(disabled.executed, 1);
+  assert.equal(disabled.reused, 0);
+  assert.deepEqual(disabled.results, normal.results);
+  assert.deepEqual(disabled.attempts, normal.attempts);
+  rmSync(join(root, 'test-runner.config.mjs'));
+  for (const code of [0, 1]) {
+    write(
+      'check.test.js',
+      `test('normal',()=>{});describe('nested',()=>{
+      test('same',()=>{});test('same',()=>expect(${code}).toBe(0))})`,
+    );
+    const all = run(code, '--full').suites[0];
+    const byFile = run(code, '--file', 'check.test.js');
+    assert.match(
+      byFile.stdout,
+      /Duplicate test identity in check.test.js .*nested .*same .*2 occurrences/,
+    );
+    const filtered = byFile.suites[0];
+    for (const suite of [all, filtered]) {
+      assert.equal(suite.failed, code);
+      assert.equal(suite.testResults.length, 3);
+      const report = suite.selection;
+      assert.equal(report.executed, 3);
+      assert.deepEqual(report.results, normal.results);
+      assert.deepEqual(report.attempts, normal.attempts);
+      assert.equal(report.ambiguous.length, 1);
+      const group = report.ambiguous[0];
+      assert(!Object.hasOwn(report.attempts, group.id));
+      const expected = ['passed', code ? 'failed' : 'passed'];
+      assert.deepEqual(
+        group.observations.map((t) => t.status),
+        expected,
+      );
+      assert.deepEqual(
+        group.observations.map((t) => t.attempts),
+        expected.map((s) => [s]),
+      );
+    }
+    assert.deepEqual(filtered.selection.ambiguous, all.selection.ambiguous);
+  }
+  rmSync(join(root, 'check.test.js'));
+  rmSync(join(root, 'direct.mjs'));
   manifest('playwright test');
   write('browser.spec.js', "const {test}=require('@playwright/test');test('project',async()=>{})");
   assert.equal(run(0).suites[0].selection.executed, 1);
   assert.equal(run(0).suites[0].selection.reused, 1);
   rmSync(join(root, 'browser.spec.js'));
   manifest('node --test');
+  write(
+    'direct.mjs',
+    `import runtime from 'node:process';
+    import * as ns from 'process';
+    import {env as vars} from 'node:process';
+    export default runtime.env.DEMO_SCORE || ns['env'].DEMO_NS || vars.DEMO_NAMED`,
+  );
+  write(
+    'score.test.mjs',
+    `import {test} from 'node:test';import score from './direct.mjs';
+    test('score',()=>{if(score)throw Error('unexpected score')})`,
+  );
+  run(0, '--full');
+  assert.equal(run(0).suites[0].selection.reused, 1);
+  for (const key of ['DEMO_SCORE', 'DEMO_NS', 'DEMO_NAMED']) {
+    env[key] = 'sensitive-value';
+    assert.match(run(0, '--plan').stdout, new RegExp(key));
+    delete env[key];
+  }
+  env.DEMO_SCORE = 'sensitive-value';
+  const rejected = run(1, '--explain').suites[0].selection;
+  assert.deepEqual(rejected.changedEnvironment, ['DEMO_SCORE']);
+  assert.equal(rejected.results[0].status, 'failed');
+  assert.deepEqual(rejected.results, run(1, '--full').suites[0].selection.results);
+  delete env.DEMO_SCORE;
+  assert.equal(run(0).suites[0].selection.executed, 1);
+  for (const expr of ['runtime.env[key]', 'consume(runtime)', 'consume(runtime.env)']) {
+    write('direct.mjs', `import runtime from 'node:process';export default ${expr}`);
+    assert.match(run(0, '--plan').stdout, /Dynamic environment access.*direct.mjs/);
+  }
+  rmSync(join(root, 'direct.mjs'));
+  rmSync(join(root, 'score.test.mjs'));
   write('other.test.js', "const {test}=require('node:test');test('other',()=>{})");
   assert.equal(run(0).suites[0].selection.executed, 1);
   assert.equal(run(0).suites[0].selection.reused, 1);

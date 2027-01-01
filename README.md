@@ -135,7 +135,7 @@ A failed `afterSuite` check is an infrastructure failure (exit 2), even alongsid
 
 ### Declare environment inputs
 
-Automatic discovery and presets use `incremental.environment: 'auto'`. The existing JS and TS scan collects names from direct reads such as `process.env.MODE`, `process.env['MODE']`, simple destructuring and `import.meta.env.MODE`. It considers the entire scanned project. A computed key or an escaped environment object can require a full run. The plan identifies the file. Testfold leaves the process environment intact.
+Automatic discovery and presets use `incremental.environment: 'auto'`. The existing JS and TS scan collects names from direct reads such as `process.env.MODE`, `process.env['MODE']`, simple destructuring and `import.meta.env.MODE`. It follows static ES imports from `node:process` and `process`, including default, namespace and named `env` aliases. For example, `import runtime from 'node:process'` followed by `runtime.env.MODE` tracks `MODE`. The scan considers the entire project. A computed key or an escaped environment object can require a full run. The plan identifies the file. Testfold leaves the process environment intact.
 
 Automatic detection cannot see every input, including shell commands, hidden aliases, dependencies outside the project and external services. When needed, list **all** inherited inputs for the suite, including setup, hooks, children and tools. An explicit list replaces automatic detection. Manual commands default to an empty list and can opt into `'auto'`.
 
@@ -207,6 +207,10 @@ Run `npx testfold --plan` for a short decision per suite on stderr without runni
 `indexing.durationMs` measures the planning snapshot, including file hashing and dependency analysis. `indexing.entries` counts indexed paths, including directories. Indexed suites share this cost, so do not add their times together. The measurement excludes CLI startup, config loading, test execution and the final stability check. Explicit filters and unindexed commands can skip the snapshot. The same fields appear in `suite.selection` after execution.
 
 Within each suite, compare `selection.results` from execution with the full reference by `id`. Each observation includes `file`, `titles`, optional `project`, final `status` and `known`. When `known` is false the engine could not establish the complete attempt history. Look up available outcomes in `selection.attempts[id]`. Give parameterized cases distinct names.
+
+If several cases share an ID, Testfold lists them separately in `selection.ambiguous`. Each group has an `id` and an `observations` array. Its length gives the number of cases. Each observation includes its own status and attempts. Only unique cases appear in `results` and `attempts`. A collision prevents reuse of the suite and automatic Testfold retries. The raw framework report remains available through `selection.attemptsFiles`.
+
+Set `incremental: false` to run on every invocation while keeping observations from recognized framework reports. For a custom command, return complete `testResults` from the parser. Testfold uses the same file and name IDs as a whole command and records the reported outcome with `known: false`. No history or retry configuration is needed.
 
 The terminal previews up to six cases per suite with their file, nested title and action. In the redirected JSON plan, `tests` lists scheduled identities and `retained` lists previous passes and skips by ID, file, project, title path and status. An initial cold run has no known names yet.
 
