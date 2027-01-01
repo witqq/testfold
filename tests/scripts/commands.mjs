@@ -1,7 +1,15 @@
 import { performance } from 'node:perf_hooks';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { join, resolve } from 'node:path';
 import { TestRunner } from 'testfold';
 
@@ -117,9 +125,10 @@ try {
  export default {async parse(file){
  const {name,mode}=JSON.parse(readFileSync(file));
  const fail=name==='a'&&mode==='fail', skip=mode==='skip';
+ const suiteFailure=name==='a'&&mode==='suite-failure';
  const item=(key,status)=>({name:key,file:'run.mjs',duration:1,status});
- return {success:!fail,duration:2,passed:fail||skip?1:2,failed:fail?1:0,skipped:skip?1:0,
- failures:fail?[{testName:name,filePath:'run.mjs',error:'failure'}]:[],
+ return {success:!fail&&!suiteFailure,...suiteFailure?{errorCategory:"test_failure"}:{},duration:2,passed:fail||skip?1:2,failed:fail?1:0,skipped:skip?1:0,
+ failures:fail||suiteFailure?[{testName:name,filePath:'run.mjs',error:'failure'}]:[],
  testResults:[item(name,fail?'failed':'passed'),...mode==='partial'?[]:[item(mode==='duplicate'?name:name+' 2',skip?'skipped':'passed')]]};
  }}`,
   );
@@ -150,6 +159,24 @@ try {
     assert(!failed.byName.a?.reusedIds?.length);
     assert.equal(cli(0, ['--failed']).log, both);
   }
+  write('a.txt', 'mixed');
+  const mixed = cli(2, [], 'deny');
+  assert.equal(mixed.log, 'a guard-b start');
+  assert.equal(mixed.byName.a.executed, 2);
+  assert(!mixed.byName.b?.reusedIds?.length);
+  assert.equal(cli(0, ['--failed']).log, both);
+  cli(1, ['--full'], 'suite-failure');
+  assert.equal(cli(1, ['--failed'], 'suite-failure').log, 'a guard-b start');
+  assert.equal(cli(0, ['--failed']).log, 'a guard-b start');
+  write('tsconfig.json', '{"compilerOptions":{"paths":{"@x/*":["src/*"]},},} // comment');
+  cli(0, ['--full']);
+  write('other.test.ts', '// independent');
+  assert.equal(cli(0).log, cached);
+  write('tsconfig.json', '{"compilerOptions":');
+  cli(0, ['--full']);
+  write('other.test.ts', '// invalid settings');
+  assert.equal(cli(0).log, both);
+  write('tsconfig.json', '{}');
   const red = cli(1, ['--full'], 'fail');
   assert.equal(red.byName.a.results[0].status, 'failed');
   assert.equal(cli(0, ['--failed']).log, 'a guard-b start');
@@ -179,6 +206,11 @@ try {
   delete config.suites[0].timeout;
   write('out/mode', '');
   const portable = { project: 'command', profile: 'test', environment: [] };
+  write('out/mode', 'suite-failure');
+  const unverified = await new TestRunner(config, cwd).run(undefined, { portable, full: true });
+  assert.equal(unverified.exitCode, 1);
+  assert(!existsSync(join(unverified.runDir, 'portable.json')));
+  write('out/mode', '');
   const baseline = await new TestRunner(config, cwd).run(undefined, { portable });
   assert.equal(baseline.exitCode, 0);
   cpSync(cwd, copy, { recursive: true, filter: (file) => file !== join(cwd, 'out') });

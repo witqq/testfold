@@ -138,7 +138,7 @@ Write the report to `process.env.TESTFOLD_RESULT_FILE`. The [custom parser](#cus
 
 For a Vitest group use `type: 'vitest'` and the [configured reporter](#select-vitest-tests-in-a-workspace). The command must collect the complete group. Testfold adds no selection or graph flags to a command unit. Missing graph evidence, incomplete Node read tracking, skipped cases or an ambiguous inventory prevent reuse. Do not combine this mode with a custom adapter, retry options, external effects, grouping flags or browser coverage.
 
-Run `testfold catalog --full` and compare its IDs with a normal run. Change an unrelated test and inspect `testfold catalog --plan`. An unchanged resolver setting such as TypeScript paths alone does not invalidate declared independence. Then change a shared fixture and confirm the whole command runs. Use `--failed` after failure or interruption. It includes affected commands as well. Keep the same suite set and environment for all comparisons.
+Run `testfold catalog --full` and compare its IDs with a normal run. Change an unrelated test and inspect `testfold catalog --plan`. An unchanged resolver setting such as TypeScript paths alone does not invalidate declared independence. Then change a shared fixture and confirm the whole command runs. Use `--failed` after failure or interruption. It includes affected commands as well. A suite failure without a failed case ID leaves no reusable result, even if every named case passed. Expect a full run when upgrading from the previous history fingerprint. Keep the same suite set and environment for all comparisons.
 
 ### Explain a full run
 

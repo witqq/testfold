@@ -151,6 +151,7 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
   // Extended configs need not contain "config" in their names. Use the
   // compiler's own JSONC and extends resolution, without scanning source trees.
   for (const f of Object.keys(files)) {
+    let compilerJson: unknown;
     if (compilerConfig.test(f)) {
       const ts = createRequire(import.meta.url)('typescript') as typeof import('typescript');
       const path = resolve(cwd, f);
@@ -162,6 +163,11 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
         {},
         path,
       );
+      // Use the compiler's JSONC result for settings as well. Retain the
+      // strict fallback for malformed inputs and non-compiler JSON files.
+      const diagnostics = (config as typeof config & { parseDiagnostics?: unknown[] })
+        .parseDiagnostics;
+      if (diagnostics?.length === 0) compilerJson = parsed.raw;
       const deps = (config.extendedSourceFiles ?? []).map((dep) =>
         relative(cwd, dep).split(sep).join('/'),
       );
@@ -176,7 +182,7 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
     if (!/\.jsonc?$/i.test(f) || /lock\.json$/.test(f) || f.startsWith('node_modules/')) continue;
     const content = readFileSync(resolve(cwd, f), 'utf8');
     try {
-      const json = JSON.parse(content);
+      const json = compilerJson ?? JSON.parse(content);
       const config = /(^|\/)package\.json$/.test(f)
         ? [json.jest, json.vitest, json.playwright]
         : json;

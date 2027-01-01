@@ -195,7 +195,7 @@ export class Session {
         policy.adapter ||
         Object.values(s.environments ?? {}).some((env) => env.urlExtractor);
       const fingerprint = hash([
-        'config-v11-shared-reads',
+        'config-v12-suite-outcome',
         callbacks && !portable ? this.instance : undefined,
         extra,
         s,
@@ -528,6 +528,9 @@ export class Session {
           error: 'Framework violated single-attempt policy',
         });
       }
+      // A suite can fail independently of all its assertions. No test ID
+      // would carry that failure into the next local or portable selection.
+      if (!result.success && !ran.some((t) => t.status === 'failed')) return false;
       if (result.errorCategory === 'infra_error' || result.errorCategory === 'timeout')
         return false;
       if (
