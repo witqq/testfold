@@ -274,7 +274,11 @@ testfold -- user                      # Path prefix resolution: "user" -> tests/
 testfold --dry-run                    # Preview commands without executing
 ```
 
+Testfold uses the configured parallel setting unless you pass `--parallel` or `--no-parallel`. If both are present, serial execution wins. Arguments after `--` belong to the test engine. Check the effective setting with `--dry-run`.
+
 ### Incremental runs
+
+`--affected` names the default incremental selection explicitly. You can omit it. A normal run already includes failed and unfinished work. Use `--failed` to request recovery with its additional safeguards for filters and external actions.
 
 The first unfiltered run of an indexed suite executes all its tests. Later runs check working files, imports, configuration and environment before starting services. Explicit file, name and pass-through filters run as requested outside the index. Use `--full` for an independent comparison. See [selection and storage](docs/ARCHITECTURE.md#selection-and-storage) for trust boundaries and exclusions.
 

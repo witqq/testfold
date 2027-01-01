@@ -16,9 +16,8 @@ export interface ParsedArgs {
   acknowledge?: string;
   config?: string;
   env?: string;
-  parallel: boolean;
   /** Explicit CLI override; undefined preserves config.parallel. */
-  parallelOverride?: boolean;
+  parallel?: boolean;
   failFast: boolean;
   help: boolean;
   version: boolean;
@@ -66,9 +65,6 @@ export function parseArgs(argv: string[]): ParsedArgs {
       g: 'grep',
       f: 'file',
     },
-    default: {
-      parallel: true,
-    },
   });
 
   return {
@@ -83,8 +79,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
     suites: args._ as string[],
     config: args.config,
     env: args.env,
-    parallel: args.parallel && !args['no-parallel'],
-    parallelOverride: cliArgs.includes('--no-parallel')
+    parallel: cliArgs.includes('--no-parallel')
       ? false
       : cliArgs.includes('--parallel')
         ? true

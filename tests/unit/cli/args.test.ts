@@ -20,25 +20,27 @@ describe('parseArgs', () => {
       expect(args.env).toBe('staging');
     });
 
-    it('should default parallel to true', () => {
+    it('leaves the configured parallel setting unchanged without an override', () => {
       const args = parseArgs([]);
 
-      expect(args.parallel).toBe(true);
-      expect(args.parallelOverride).toBeUndefined();
+      expect(args.parallel).toBeUndefined();
     });
 
     it('should handle --no-parallel', () => {
       const args = parseArgs(['--no-parallel']);
 
       expect(args.parallel).toBe(false);
-      expect(args.parallelOverride).toBe(false);
     });
 
     it('should expose an explicit --parallel override', () => {
       const args = parseArgs(['--parallel']);
 
       expect(args.parallel).toBe(true);
-      expect(args.parallelOverride).toBe(true);
+    });
+    it('keeps explicit serial execution and ignores engine arguments', () => {
+      expect(parseArgs(['--parallel', '--no-parallel']).parallel).toBe(false);
+      expect(parseArgs(['--no-parallel', '--parallel']).parallel).toBe(false);
+      expect(parseArgs(['--', '--parallel']).parallel).toBeUndefined();
     });
   });
 

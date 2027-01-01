@@ -64,13 +64,7 @@ async function main(): Promise<void> {
       ...args,
       configPath,
       onRunStart: (run) => console.error('TESTFOLD_RUN:' + JSON.stringify(run)),
-      env: args.env,
       reporter: args.reporter.length > 0 ? args.reporter : undefined,
-      passThrough: args.passThrough,
-      grep: args.grep,
-      grepInvert: args.grepInvert,
-      file: args.file,
-      parallel: args.parallelOverride,
       failFast: args.failFast ? true : undefined,
     });
 
@@ -130,7 +124,7 @@ function printDryRun(
     console.log();
   }
 
-  console.log(`Parallel: ${args.parallelOverride ?? config.parallel !== false}`);
+  console.log(`Parallel: ${args.parallel ?? config.parallel !== false}`);
   console.log(`Artifacts: ${config.artifactsDir}`);
 }
 
