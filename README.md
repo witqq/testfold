@@ -340,7 +340,9 @@ testfold -- user                      # Path prefix resolution: "user" -> tests/
 testfold --dry-run                    # Preview commands without executing
 ```
 
-Testfold uses the configured parallel setting unless you pass `--parallel` or `--no-parallel`. If both are present, serial execution wins. Arguments after `--` belong to the test engine. Check the effective setting with `--dry-run`.
+Testfold uses the configured parallel setting unless you pass `--parallel` or `--no-parallel`. If both are present, serial execution wins. Use `--dry-run` to preview the command.
+
+After `--`, a list of positional paths supports unique test filename prefixes. If any argument starts with `-`, Testfold forwards the entire list in order without resolving prefixes. For example, `testfold landing -- --grep mobile` keeps `mobile` as the pattern even if a file starts with that word. Use a full path or Testfold’s `--file` before the separator when combining a file filter with engine flags.
 
 ### Incremental runs
 
