@@ -2,6 +2,13 @@
 
 Notable changes to Testfold are documented here. The project follows Semantic Versioning.
 
+## 0.10.1 — 2027-01-01
+
+- Run locally installed Jest, Vitest and Playwright binaries when invoking `./node_modules/.bin/testfold` directly, without modifying PATH.
+- Show file paths and nested test names in selection previews. Redirect stdout for the complete JSON plan, including retained passes and skips.
+- Distinguish fully cached runs from empty execution. Reports keep prior results separate from the current run's counters.
+- Identify missing commands and point to the suite log for infrastructure errors. Rerun suggestions exclude missing report files.
+
 ## 0.10.0 — 2027-01-01
 
 - Start with an existing direct test command or a built-in Jest, Vitest, Playwright or Node preset. Run `testfold --help` to locate the installed [migration guide](MIGRATION.md).
