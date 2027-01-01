@@ -125,6 +125,15 @@ export interface TestResult {
   error?: string;
 }
 
+interface Observation {
+  id: string;
+  file: string;
+  titles: string[];
+  project?: string;
+  status: 'passed' | 'failed' | 'skipped';
+  known: boolean;
+}
+
 export interface SuiteResult {
   /** A group name filter excluded this entire suite. */
   filteredOut?: boolean;
@@ -149,14 +158,9 @@ export interface SuiteResult {
     reusedIds?: string[];
     skippedIds?: string[];
     /** Actual engine observations, including cases discovered during this run. */
-    results?: {
-      id: string;
-      file: string;
-      titles: string[];
-      project?: string;
-      status: 'passed' | 'failed' | 'skipped';
-      known: boolean;
-    }[];
+    results?: Observation[];
+    /** Repeated identities. Each entry in a group is a distinct reported case. */
+    ambiguous?: { id: string; observations: (Observation & { attempts: string[] })[] }[];
     /** Planned identities from the previous inventory, absent for a full run. */
     tests?: { id: string; file: string; project?: string; titles: string[] }[];
     /** Files selected for discovery. The current run may find different tests. */

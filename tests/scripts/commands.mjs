@@ -148,6 +148,23 @@ try {
   const cold = cli(0);
   assert.equal(cold.log, both);
   assert.equal(cold.byName.a.results.length, 2);
+  const uncached = new TestRunner(
+    { ...config, suites: [{ ...suite('a'), incremental: false }] },
+    cwd,
+  );
+  for (const mode of ['', 'fail']) {
+    write('out/mode', mode);
+    const result = await uncached.run();
+    assert.equal(result.exitCode, mode ? 1 : 0);
+    const report = result.suites[0].selection;
+    assert.equal(report.reused, 0);
+    assert.equal(report.executed, 2);
+    assert.deepEqual(
+      report.results.map((t) => t.id),
+      cold.byName.a.results.map((t) => t.id),
+    );
+    assert.deepEqual(report.attempts[report.results[0].id], [mode ? 'failed' : 'passed']);
+  }
   write('out/scratch.txt', 'not an input');
   assert.equal(cli(0).log, cached);
   for (const file of data) {

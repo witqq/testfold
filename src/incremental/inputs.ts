@@ -252,7 +252,7 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
       opaque.add(file);
       unknown.push(file);
     }
-    function add(n?: Node, native = false, erased = false) {
+    function add(n?: Node, native = false, erased = false, esmImport = false) {
       const targets = erased ? types : imports;
       if (!n || !ts.isStringLiteralLike(n)) {
         unknown.push(file);
@@ -260,7 +260,9 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
         return;
       }
       const spec = n.text;
-      if (native && (spec === 'process' || spec === 'node:process')) envReads[file] = null;
+      if (!esmImport && !erased && ['process', 'node:process'].includes(spec))
+        envReads[file] = null;
+
       if (!spec.startsWith('.')) {
         if (isBuiltin(spec)) return;
         // Bare imports can point to workspace packages or compiler aliases.
@@ -311,65 +313,85 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
         if (native) opaque.add(file);
       }
     }
+    // Imports are hoisted. Resolve their local names before visiting any reads.
+    const processes = new Set(['process']);
+    const environments = new Set<string>();
+    for (const statement of ast.statements) {
+      if (
+        !ts.isImportDeclaration(statement) ||
+        !ts.isStringLiteralLike(statement.moduleSpecifier) ||
+        !['node:process', 'process'].includes(statement.moduleSpecifier.text)
+      )
+        continue;
+      const clause = statement.importClause;
+      if (!clause || clause.isTypeOnly) continue;
+      if (clause.name) processes.add(clause.name.text);
+      const bindings = clause.namedBindings;
+      if (!bindings) continue;
+      if (ts.isNamespaceImport(bindings)) processes.add(bindings.name.text);
+      else
+        for (const part of bindings.elements) {
+          if (part.isTypeOnly) continue;
+          const key = (part.propertyName ?? part.name).text;
+          if (key === 'env') environments.add(part.name.text);
+          if (key === 'default') processes.add(part.name.text);
+        }
+    }
+    function property(node: Node | undefined, target: Node) {
+      if (node && ts.isPropertyAccessExpression(node) && node.expression === target)
+        return node.name.text;
+      if (
+        node &&
+        ts.isElementAccessExpression(node) &&
+        node.expression === target &&
+        ts.isStringLiteralLike(node.argumentExpression)
+      )
+        return node.argumentExpression.text;
+      return undefined;
+    }
+    function processObject(node: Node) {
+      if (ts.isIdentifier(node)) return processes.has(node.text);
+      return (
+        (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) &&
+        ts.isIdentifier(node.expression) &&
+        node.expression.text === 'globalThis' &&
+        property(node, node.expression) === 'process'
+      );
+    }
     const typeSpecifiers = new Set<Node>();
     function visit(n: Node, parent?: Node) {
-      // Once the process object escapes, later reads through aliases are opaque.
-      if (
+      if (ts.isImportClause(n)) return;
+      const reference =
         parent &&
-        ts.isIdentifier(n) &&
-        n.text === 'process' &&
-        ((ts.isVariableDeclaration(parent) && parent.initializer === n) ||
-          (ts.isCallExpression(parent) && parent.arguments.some((a) => a === n)) ||
-          (ts.isBinaryExpression(parent) &&
-            parent.right === n &&
-            parent.operatorToken.kind === ts.SyntaxKind.EqualsToken) ||
-          (ts.isElementAccessExpression(parent) &&
-            parent.expression === n &&
-            !ts.isStringLiteralLike(parent.argumentExpression)))
-      )
-        envReads[file] = null;
-      // Record references while walking the existing syntax tree. Never enumerate
-      // the launching shell or evaluate project expressions during planning.
-      if (
-        (ts.isPropertyAccessExpression(n) && n.name.text === 'env') ||
-        (ts.isElementAccessExpression(n) &&
-          ts.isStringLiteralLike(n.argumentExpression) &&
-          n.argumentExpression.text === 'env')
-      ) {
-        const owner = n.expression.getText(ast);
-        if (owner === 'process' || owner === 'globalThis.process' || owner === 'import.meta') {
-          const names = new Set(envReads[file] ?? []);
-          if (parent && ts.isPropertyAccessExpression(parent) && parent.expression === n)
-            names.add(parent.name.text);
-          else if (
-            parent &&
-            ts.isElementAccessExpression(parent) &&
-            parent.expression === n &&
-            ts.isStringLiteralLike(parent.argumentExpression)
-          )
-            names.add(parent.argumentExpression.text);
-          else if (
-            parent &&
-            ts.isVariableDeclaration(parent) &&
-            ts.isObjectBindingPattern(parent.name)
-          ) {
-            for (const part of parent.name.elements) {
-              const key = part.propertyName ?? part.name;
-              if (part.dotDotDotToken || !(ts.isIdentifier(key) || ts.isStringLiteralLike(key)))
-                envReads[file] = null;
-              else names.add(key.text);
-            }
-          } else envReads[file] = null;
-          if (envReads[file] !== null) envReads[file] = [...names];
-        }
+        !(ts.isPropertyAccessExpression(parent) && parent.name === n) &&
+        !(ts.isPropertyAssignment(parent) && parent.name === n);
+      if (reference && processObject(n)) {
+        // An escaped process or namespace default can hide arbitrary reads.
+        const key = property(parent, n);
+        if (!key || key === 'default') envReads[file] = null;
       }
       if (
-        ts.isImportDeclaration(n) &&
-        ts.isStringLiteralLike(n.moduleSpecifier) &&
-        ['node:process', 'process'].includes(n.moduleSpecifier.text) &&
-        !n.importClause?.isTypeOnly
-      )
-        envReads[file] = null;
+        parent &&
+        ((reference && ts.isIdentifier(n) && environments.has(n.text)) ||
+          ((ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n)) &&
+            property(n, n.expression) === 'env' &&
+            (processObject(n.expression) ||
+              (ts.isMetaProperty(n.expression) &&
+                n.expression.keywordToken === ts.SyntaxKind.ImportKeyword))))
+      ) {
+        const names = new Set(envReads[file] ?? []);
+        const name = property(parent, n);
+        if (name !== undefined) names.add(name);
+        else if (ts.isVariableDeclaration(parent) && ts.isObjectBindingPattern(parent.name)) {
+          for (const part of parent.name.elements) {
+            const key = part.propertyName ?? part.name;
+            if (part.dotDotDotToken || !(ts.isIdentifier(key) || ts.isStringLiteralLike(key)))
+              envReads[file] = null;
+            else names.add(key.text);
+          }
+        } else envReads[file] = null;
+        if (envReads[file] !== null) envReads[file] = [...names];
+      }
       if (
         global &&
         !file.startsWith('test-runner.config.') &&
@@ -414,14 +436,15 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
       if (ts.isImportDeclaration(n) || (ts.isExportDeclaration(n) && n.moduleSpecifier)) {
         const erased = ts.isImportDeclaration(n) ? n.importClause?.isTypeOnly : n.isTypeOnly;
         if (erased && n.moduleSpecifier) typeSpecifiers.add(n.moduleSpecifier);
-        add(n.moduleSpecifier, false, erased);
+        add(n.moduleSpecifier, false, erased, ts.isImportDeclaration(n));
       }
       if (
         ts.isCallExpression(n) &&
         (n.expression.kind === ts.SyntaxKind.ImportKeyword ||
           (ts.isIdentifier(n.expression) && n.expression.text === 'require'))
-      )
+      ) {
         add(n.arguments[0], n.expression.kind !== ts.SyntaxKind.ImportKeyword);
+      }
       ts.forEachChild(n, (child) => visit(child, n));
     }
     visit(ast);
