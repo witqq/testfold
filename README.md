@@ -97,11 +97,31 @@ Testfold scans working files including uncommitted additions and deletions. Keep
 
 A failed `afterSuite` check is an infrastructure failure (exit 2), even alongside failed assertions. A timeout still takes priority (3). If your guard only mirrors an existing assertion failure, remove that redundant check or return `{ ok: false, confirmsTestFailure: true }` for that case alone to retain exit 1. Never use this flag for cleanup, missing tests or other independent errors.
 
+### Declare dependencies between suites
+
+Set these options on each indexed suite. Use positive project-relative paths or globs with forward slashes. Verify that the files are inside the scan and that changes in both directions match an unfiltered `--full` run.
+
+```ts
+incremental: {
+  inputs: ['scripts/prepare.ts', 'fixtures/common/**'],
+  rules: [{ input: 'fixtures/accounts/**', tests: 'tests/accounts/**' }],
+  independent: ['tests/other-suite/**'],
+}
+```
+
+A change to an `inputs` match or a reachable import runs the suite. Use `rules` for dependencies of specific test files. Use `independent` only when you can guarantee that changes to those existing files cannot affect this suite, including its setup and discovery. An incorrect guarantee can hide failures. Check each suite separately. Declaring independence in one direction says nothing about the reverse direction.
+
+Known dependencies, observed reads, configuration, rules and inventory checks take priority. With a complete Vitest graph, changing an unrelated test alongside a local input still selects the local readers. An unclassified change with no known readers triggers a full run. Incomplete coverage forces a run even on an unchanged tree. A virtual source such as `logo.svg?url` can contain generated JavaScript. Stripping the suffix cannot establish a match with the original asset. Keep all build inputs covered when a map omits sources entirely.
+
 ### Explain a full run
 
 Run `npx testfold --plan` to inspect the selection without running tests or hooks. Use `--explain` to print the same JSON before execution. Start with `reason`. When a specific input forced expansion, `cause.file` identifies the project-relative source. Look for `cause.setting` or `cause.dependency` to find the configuration key or the dependency involved. A cold index has no previous input to compare.
 
 `indexing.durationMs` measures the planning snapshot, including file hashing and dependency analysis. `indexing.entries` counts indexed paths, including directories. Indexed suites share this cost, so do not add their times together. The measurement excludes CLI startup, config loading, test execution and the final stability check. Explicit filters and unindexed commands can skip the snapshot. The same fields appear in `suite.selection` after execution.
+
+Within each suite, compare `selection.results` from execution with the full reference by `id`. Each observation includes `file`, `titles`, optional `project`, final `status` and `known`. When `known` is false the engine could not establish the complete attempt history. Look up available outcomes in `selection.attempts[id]`. Give parameterized cases distinct names.
+
+`selection.tests` describes the plan before rediscovery. Use `reusedIds` for previous passes and `skippedIds` for previous skips retained by the plan. Check `results` for newly observed skips. A cached suite may have no observations. Treat missing or ambiguous evidence as unverified.
 
 ### Select Vitest tests in a workspace
 

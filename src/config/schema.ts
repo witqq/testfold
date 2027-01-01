@@ -20,6 +20,12 @@ const filename = z
     'Use a filename without directory components',
   );
 
+const inputPattern = z
+  .string()
+  .refine(
+    (p) => !!p.trim() && !/^(?:[!/]|[a-z]:)|[\\\0]/i.test(p) && !p.split('/').includes('..'),
+    'Expected a positive project-relative path or glob',
+  );
 export const SuiteSchema = z.object({
   name: filename,
   type: z.enum(['jest', 'vitest', 'playwright', 'custom']),
@@ -28,6 +34,8 @@ export const SuiteSchema = z.object({
       z.literal(false),
       z
         .object({
+          inputs: z.array(inputPattern).optional(),
+          independent: z.array(inputPattern).optional(),
           independentProjects: z.boolean().optional(),
           nativeRetriesDisabled: z.boolean().optional(),
           retries: z.number().int().min(0).max(5).optional(),

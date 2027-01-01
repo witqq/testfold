@@ -243,6 +243,7 @@ try {
   runner = createRunner();
   for (fault of ['write', 'marker', 'late', 'lost', 'kill', 'hit', 'mount', 'map', 'redirect']) {
     await run(both, true);
+    if (fault === 'map') assert.match((await run(both)).selection.reason, /Incomplete coverage/);
     appendFileSync(
       path(['write', 'hit'].includes(fault) ? 'shared.ts' : 'a-server.ts'),
       '\n// ' + fault,

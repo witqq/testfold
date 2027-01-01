@@ -92,7 +92,16 @@ for (const [type, command] of Object.entries(commands)) {
     assert.equal(actual, expected);
     baseline = readFileSync(join(result.runDir, 'portable.json'), 'utf8');
     assert(!baseline.includes('secret-canary') && !baseline.includes(cwd));
-    return Object.keys(selection.attempts).sort();
+    const ids = Object.keys(selection.attempts).sort();
+    const observed = (selection.results ?? []).filter((t) => t.status !== 'skipped');
+    assert.deepEqual(observed.map((t) => t.id).sort(), ids);
+    for (const test of observed) {
+      assert.equal(test.status, 'passed');
+      assert.equal(typeof test.known, 'boolean');
+      assert.equal(test.file, test.titles.at(-1) + '.test.js');
+      assert(!selection.reusedIds?.includes(test.id));
+    }
+    return ids;
   }
   const all = 'catalog direct other';
   const cold = await run(all);

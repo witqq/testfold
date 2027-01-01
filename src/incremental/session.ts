@@ -115,6 +115,14 @@ function combine(results: SuiteResult[], selection: SuiteResult['selection']): S
   };
 }
 
+// Never expose coverage tokens or substitute the previous plan for results.
+function identity({ id, file, project, titles }: Check) {
+  return { id, file, project, titles };
+}
+function observation(t: Check) {
+  return { ...identity(t), status: t.status, known: t.known };
+}
+
 function flaky(test: Check, attempts = test.attempts) {
   return (
     test.status === 'passed' &&
@@ -282,6 +290,8 @@ export class Session {
   report(s: Suite) {
     const job = this.jobs.get(s.name)!;
     const p = job.plan;
+    const selectedIds = p.selected && new Set(p.selected.map((t) => t.id));
+    const retained = selectedIds && job.previous?.tests.filter((t) => !selectedIds.has(t.id));
     return {
       reason: p.reason,
       cause: p.cause,
@@ -290,12 +300,9 @@ export class Session {
       reused: p.reused,
       skipped: p.skipped,
       selected: p.selected?.map((t) => t.id),
-      tests: p.selected?.map((t) => ({
-        id: t.id,
-        file: t.file,
-        project: t.project,
-        titles: t.titles,
-      })),
+      tests: p.selected?.map(identity),
+      reusedIds: retained?.filter((t) => t.status === 'passed').map((t) => t.id),
+      skippedIds: retained?.filter((t) => t.status === 'skipped').map((t) => t.id),
       executed: 0,
       flaky: [],
       attempts: {},
@@ -383,6 +390,7 @@ export class Session {
       result.selection = {
         ...this.report(s),
         executed: checks.filter((t) => t.status !== 'skipped').length,
+        results: checks.map(observation),
         attempts: Object.fromEntries(checks.map((t) => [t.id, t.attempts])),
         attemptsFiles: [result.resultFile],
         flaky: checks.filter((t) => flaky(t)).map((t) => t.id),
@@ -395,6 +403,7 @@ export class Session {
     const attempts: Record<string, string[]> = Object.create(null);
     const results: SuiteResult[] = [];
     const actual = new Map<string, Check>();
+    const reported = new Map<string, Check>();
     const details = new Map<string, { name: string; file: string }>();
     const diagnoses = new Map<string, SuiteResult['failures'][number]>();
     const attemptsFiles: string[] = [];
@@ -469,6 +478,17 @@ export class Session {
         (explicitJson || state.vitest || checks.some((t) => t.vitestReporter) || existsSync(graph))
       )
         incorporateGraph(graph, state, checks);
+      for (const t of checks) {
+        // Name filters often emit skipped placeholders for unselected tests.
+        if (
+          t.status === 'skipped' &&
+          tests &&
+          !prepared?.discover &&
+          !tests.some((x) => x.id === t.id)
+        )
+          continue;
+        reported.set(t.id, t);
+      }
       const ran = checks.filter((t) => t.status !== 'skipped');
       executed +=
         ran.length || result.testResults?.filter((t) => t.status !== 'skipped').length || 0;
@@ -626,6 +646,7 @@ export class Session {
       ...this.report(s),
       attempts,
       attemptsFiles,
+      results: [...reported.values()].map(observation),
       executed,
       flaky: ran.filter((t) => flaky(t, attempts[t.id])).map((t) => t.id),
     };

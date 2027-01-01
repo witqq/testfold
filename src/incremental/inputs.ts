@@ -41,8 +41,9 @@ export interface Inputs {
 }
 const compilerConfig = /(^|\/)(?:ts|js)config(?:\.[^/]+)?\.json$/i;
 const source = /\.[cm]?[jt]sx?$/i;
-const globalInput =
-  /(^|\/)(?:\.env|.*config\b|.*lock\b|package\.json|Dockerfile|compose\.|.*setup\b|.*teardown\b|.*\.(?:test|spec)\.|.*\.d\.ts$)/i;
+const protectedInput =
+  /(^|\/)(?:\.env|.*config\b|.*lock\b|package\.json|Dockerfile|compose\.|.*setup\b|.*teardown\b|.*\.d\.ts$)/i;
+const globalInput = new RegExp(protectedInput.source + '|\\.(?:test|spec)\\.', 'i');
 function walk(
   cwd: string,
   artifacts: string | undefined,
@@ -423,13 +424,18 @@ export function choose(
     ...state.tests.filter((t) => t.status === 'failed').map((t) => t.id),
   ]);
   const reasons = chosen.size ? ['failed or unfinished'] : [];
+  if (state.missingViteGraph) return full('Incomplete Vitest dependency graph');
+  if (state.unresolvedRead)
+    return full('Unresolved filesystem read', { file: state.unresolvedRead });
+  if (state.incomplete) return full('Incomplete coverage');
   if (dirty.size) {
     if (before.sharedUnknown || inputs.sharedUnknown) return full('Incomplete Testfold reads');
     const common = [...(before.shared ?? []), ...(inputs.shared ?? [])].find((f) => dirty.has(f));
     if (
       !common &&
+      !policy.inputs?.length &&
+      !policy.independent?.length &&
       isolatedTests &&
-      !state.incomplete &&
       !vite &&
       [...dirty].every(
         (f) =>
@@ -448,7 +454,6 @@ export function choose(
         }
       reasons.push(...dirty);
     } else {
-      if (state.missingViteGraph) return full('Incomplete Vitest dependency graph');
       for (const graph of vite ? [] : [inputs, before]) {
         if (!graph.unknown.includes('shared-config')) continue;
         const file = Object.keys(graph.settings ?? {}).find((f) => /\.jsonc?$/i.test(f));
@@ -458,13 +463,8 @@ export function choose(
         );
       }
 
-      if (state.unresolvedRead)
-        return full('Unresolved filesystem read', { file: state.unresolvedRead });
-      if (state.incomplete) return full('Incomplete coverage');
       const reach = new Map<string, Set<string>>();
-      function closure(root: string) {
-        if (reach.has(root)) return reach.get(root)!;
-        const seen = new Set([root]);
+      function expand(seen: Set<string>) {
         for (const f of seen) {
           if (vite && Object.hasOwn(vite.edges, f)) for (const dep of vite.edges[f]!) seen.add(dep);
           for (const graph of [before, inputs])
@@ -474,9 +474,27 @@ export function choose(
                 seen.add(dep);
               }
         }
+        return seen;
+      }
+      function closure(root: string) {
+        if (reach.has(root)) return reach.get(root)!;
+        const seen = expand(new Set([root]));
         reach.set(root, seen);
         return seen;
       }
+      // Expand all declared roots together. A broad input glob may cover
+      // thousands of modules with overlapping dependency trees.
+      const declared = policy.inputs?.length
+        ? expand(
+            new Set(
+              Object.keys(inputs.files).filter((f) =>
+                policy.inputs!.some((pattern) => matchesGlob(f, pattern)),
+              ),
+            ),
+          )
+        : undefined;
+      const own = [...dirty].find((f) => declared?.has(f));
+      if (own) return full('Declared suite input', { file: own });
       const tests = new Set(state.tests.map((t) => t.file));
       const roots = state.tests.map((t) => [t.file, ...(state.hits[t.id] ?? [])].map(closure));
       const traversed = new Set<string>();
@@ -550,6 +568,10 @@ export function choose(
           if (dependency) return full('Unresolved Vitest setup', { file, dependency });
         }
       }
+      if (declared) {
+        const dep = [...declared].find((f) => unresolved.has(f));
+        if (dep) return full('Unresolved suite input', { file: dep });
+      }
       const setting = [...unresolved].find((x) => x.startsWith('settings:'));
       if (setting) {
         const file = setting.slice('settings:'.length);
@@ -575,10 +597,19 @@ export function choose(
         }
       }
       for (const file of dirty) {
+        // Only existing unrelated files can be excluded. Preserve known
+        // readers, even if another declaration calls their input independent.
+        const independent =
+          !protectedInput.test(file) &&
+          !tests.has(file) &&
+          !policy.rules?.some((rule) => matchesGlob(file, rule.input)) &&
+          policy.independent?.some((pattern) => matchesGlob(file, pattern));
         if (
           !Object.hasOwn(before.files, file) ||
           !Object.hasOwn(inputs.files, file) ||
-          ((globalInput.test(file) || tests.has(file)) && !(vite && tests.has(file)))
+          ((globalInput.test(file) || tests.has(file)) &&
+            !(vite && tests.has(file)) &&
+            !independent)
         )
           return full('Inventory or global input: ' + file, { file });
         const readers = Object.hasOwn(state.reads, file) ? state.reads[file]! : [];
@@ -598,6 +629,10 @@ export function choose(
               (rule) => matchesGlob(file, rule.input) && matchesGlob(t.file, rule.tests),
             ),
         );
+        if (!matched.length && independent) {
+          reasons.push('Independent input: ' + file);
+          continue;
+        }
         if (!matched.length || matched.some((t) => t.status === 'skipped'))
           return full('Unknown impact: ' + file, { file });
         for (const t of matched) {

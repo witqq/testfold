@@ -45,6 +45,10 @@ export interface Engine {
 export interface Policy {
   /** Project guarantees no test or framework config overrides retry flags. */
   nativeRetriesDisabled?: boolean;
+  /** Shared project inputs of this suite, including reachable imports. */
+  inputs?: string[];
+  /** Certified unrelated files. Observed dependencies always take precedence. */
+  independent?: string[];
   independentProjects?: boolean;
   retries?: number;
   retrySafe?: boolean;

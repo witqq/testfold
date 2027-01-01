@@ -118,6 +118,76 @@ beforeEach(({task})=>{appendFileSync('out/calls',task.name+'\\n')})`,
   write('shared.ts', 'export const shared=2');
   assert.equal(cli('--plan').cause.dependency, 'shared.ts');
   assert.deepEqual(cli().calls, all);
+  const three = read('three.test.ts');
+  const isolated = { ...config, suites: [{ ...config.suites[0] }] };
+  isolated.suites[0].incremental = {
+    inputs: ['bootstrap.ts'],
+    independent: ['foreign.test.ts', 'one.ts', 'fixture.json', '*.yaml', 'leaf.ts'],
+    rules: [{ input: 'rule.yaml', tests: 'three.test.ts' }],
+  };
+  write('test-runner.config.mjs', 'export default ' + JSON.stringify(isolated));
+  write('vitest.config.ts', aliases.replace('test:{', "test:{exclude:['foreign.test.ts'],"));
+  write('bootstrap.ts', "import './leaf'");
+  write('leaf.ts', 'export default 1');
+  write('rule.yaml', 'value: 1');
+  write('unknown.txt', 'a');
+  write('fixture.json', '{}');
+  write('foreign.test.ts', header + "test('foreign',()=>{})");
+  write(
+    'three.test.ts',
+    header +
+      "test.each([1,2])('case %i',async()=>{(await import('node:fs')).readFileSync('fixture.json')});test.skip('pending',()=>{})",
+  );
+  const full = cli('--full');
+  const passed = full.results.filter((t) => t.status === 'passed');
+  assert.equal(passed.length, 4);
+  assert.equal(full.results.length, 5);
+  for (const item of passed) assert.deepEqual(full.attempts[item.id], ['passed']);
+  write('foreign.test.ts', header + "test('foreign changed',()=>{})");
+  const reused = cli();
+  assert.deepEqual(reused.calls, []);
+  assert.deepEqual(reused.reusedIds.sort(), passed.map((t) => t.id).sort());
+  assert.deepEqual(
+    reused.skippedIds,
+    full.results.filter((t) => t.status === 'skipped').map((t) => t.id),
+  );
+  write('foreign.test.ts', header + "test('foreign again',()=>{})");
+  write('one.ts', 'export const value=1 // mixed');
+  assert.equal(cli('--plan').reused, 2);
+  const mixed = cli();
+  assert.deepEqual(mixed.calls, ['reader', 'unit']);
+  const oracle = cli('--full');
+  for (const test of mixed.results)
+    assert.deepEqual(
+      test,
+      oracle.results.find((t) => t.id === test.id),
+    );
+  // A skipped reader cannot prove independence. Remove it for exact selection.
+  write('rule.yaml', 'value: 2');
+  assert.equal(cli('--plan').reused, 0);
+  write('three.test.ts', read('three.test.ts').split(';test.skip')[0]);
+  cli('--full');
+  for (const name of ['rule.yaml', 'fixture.json']) {
+    write(name, '{"x":1}');
+    assert.deepEqual(cli().calls, ['case 1', 'case 2']);
+  }
+  write('leaf.ts', 'export default 2');
+  assert.equal(cli('--plan').reason, 'Declared suite input');
+  write('leaf.ts', 'export default 1');
+  write('unknown.txt', 'b');
+  assert.equal(cli('--plan').reused, 0);
+  write('unknown.txt', 'a');
+  write('added.yaml', 'a');
+  assert.equal(cli('--plan').reused, 0);
+  rmSync(join(cwd, 'added.yaml'));
+  rmSync(join(cwd, 'rule.yaml'));
+  assert.equal(cli('--plan').reused, 0);
+  for (const f of ['foreign.test.ts', 'leaf.ts', 'bootstrap.ts', 'fixture.json', 'unknown.txt'])
+    rmSync(join(cwd, f));
+  write('vitest.config.ts', aliases);
+  write('test-runner.config.mjs', 'export default ' + JSON.stringify(config));
+  write('three.test.ts', three);
+  cli('--full');
   write('one.test.ts', main + ";test('new',()=>expect(1).toBe(2))");
   const red = cli('--explain', 2);
   assert.deepEqual(red.calls, ['new', 'unit']);
@@ -227,6 +297,7 @@ beforeEach(({task})=>{appendFileSync('out/calls',task.name+'\\n')})`,
   );
   write('one.test.ts', main.replace('@math/one', './one'));
   assert.equal(cli('--full').executed, 3);
+  assert.match(cli('--plan').reason, /Incomplete Vitest dependency graph/);
   write('one.ts', 'export const value=1 // no project evidence');
   assert.match(cli('--plan').reason, /Incomplete Vitest dependency graph/);
   // Configured reporter with lifecycle evidence only, as in Vitest 5.0.

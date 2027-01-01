@@ -129,6 +129,18 @@ export interface SuiteResult {
     attempts: Record<string, string[]>;
     attemptsFiles?: string[];
     selected?: string[];
+    /** Prior identities retained without execution. */
+    reusedIds?: string[];
+    skippedIds?: string[];
+    /** Actual engine observations, including cases discovered during this run. */
+    results?: {
+      id: string;
+      file: string;
+      titles: string[];
+      project?: string;
+      status: 'passed' | 'failed' | 'skipped';
+      known: boolean;
+    }[];
     /** Planned identities from the previous inventory, absent for a full run. */
     tests?: { id: string; file: string; project?: string; titles: string[] }[];
     /** Files selected for discovery. The current run may find different tests. */
