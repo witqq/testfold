@@ -533,6 +533,7 @@ export interface Index {
   incompleteJournal?: boolean;
   children?: Record<string, string[]>;
   resolutions?: Record<string, Record<string, string[]>>;
+  jestSetup?: string[];
   inputs: Inputs;
   environment: string;
   configuration: string;
@@ -574,7 +575,7 @@ export function environmentScope(
   const vite = state.vitest;
   if (engine === 'vitest' && !vite) return;
   const tests = new Set(state.tests.map((t) => t.file));
-  const shared = new Set<string>();
+  const shared = new Set<string>(state.jestSetup);
   if (runnerConfig) shared.add(runnerConfig);
   if (vite) for (const file of [...vite.config, ...vite.setup]) shared.add(file);
   const explicit = command.match(/(?:^|\s)--config(?:=|\s+)([^\s]+)/)?.[1];
@@ -803,6 +804,10 @@ export function choose(
       const own = [...dirty].find((f) => declared?.has(f));
       if (own) return full('Declared suite input', { file: own });
       const tests = new Set(state.tests.map((t) => t.file));
+      for (const file of state.jestSetup ?? []) {
+        const dependency = [...dirty].find((f) => closure(file).has(f));
+        if (dependency) return full('Jest setup dependency changed', { file, dependency });
+      }
       const roots = state.tests.map((t) => [t.file, ...(state.hits[t.id] ?? [])].map(closure));
       const traversed = new Set<string>();
       for (const members of reach.values()) for (const file of members) traversed.add(file);

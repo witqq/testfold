@@ -140,6 +140,7 @@ try {
     for (const name of ['A.js', 'setup.js'])
       assert(multi.selection.causes.some((c) => c.file === name && c.line === 1));
     assert.match(multi.stderr, /Check dependency tracking/);
+    assert.match(multi.stderr, /ask the user/);
     write(
       'A.js',
       (engine === 'jest' ? 'module.exports=' : 'export default ') +
@@ -151,6 +152,26 @@ try {
     assert(mixed.causes.some((c) => c.setting === 'TF_A' && c.owners.includes('A.test.js')));
     assert(mixed.causes.some((c) => c.sharedBy?.includes('setup.js')));
     console.log(engine, 'local input, shared setup, simultaneous causes and warnings passed');
+  }
+  for (const mode of ['manifest', 'setupFiles', 'setupFilesAfterEnv']) {
+    const { dir, write, run } = project('jest');
+    write('A.js', 'global.fromSetup=process.env.TF_A;module.exports=42');
+    write('A.test.js', "const a=require('./A'); test('A',()=>expect(a).toBe(42))");
+    write('B.test.js', "test('B',()=>expect(!!global.fromSetup).toBe(false))");
+    if (mode === 'manifest') {
+      const pkg = JSON.parse(readFileSync(join(dir, 'package.json')));
+      write('package.json', JSON.stringify({ ...pkg, jest: { setupFiles: ['<rootDir>/A.js'] } }));
+    } else
+      write('jest.config.cjs', `const name='A';module.exports={${mode}:['<rootDir>/'+name+'.js']}`);
+    run(0, {}, '--full');
+    const env = { TF_A: sentinel };
+    const planned = run(0, env, '--plan').selection;
+    assert.equal(planned.reused, 0);
+    assert(planned.causes.some((c) => c.file === 'A.js' && c.scope === 'suite'));
+    const actual = run(1, env);
+    assert.equal(actual.selection.executed, 2);
+    assert.equal(run(0, env, '--plan').selection.reused, 1);
+    compareFailure(actual, run(1, env, '--full'));
   }
   const alias = project('jest');
   mkdirSync(join(alias.dir, 'lib'));

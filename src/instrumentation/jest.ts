@@ -8,6 +8,7 @@ import { createHash } from 'node:crypto';
 export function observeJest(
   root: string,
   record: (from: string, request: string, target: string) => void,
+  setup: (file: string) => void,
 ) {
   const local = (path: string) => {
     if (!isAbsolute(path)) return;
@@ -25,6 +26,29 @@ export function observeJest(
     )
       return;
     const runtime = createRequire(entry).resolve('jest-runtime');
+    // Capture the evaluated configuration. A setup module can also have
+    // an ordinary test importer, and its name can be computed at runtime.
+    const Runtime = createRequire(entry)(runtime).default;
+    if (typeof Runtime?.createResolver !== 'function') return;
+    Runtime.createResolver = new Proxy(Runtime.createResolver, {
+      apply(fn: (...args: unknown[]) => unknown, self, args) {
+        const result = Reflect.apply(fn, self, args);
+        const config = args[0] as Record<string, unknown>;
+        for (const key of [
+          'setupFiles',
+          'setupFilesAfterEnv',
+          'globalSetup',
+          'globalTeardown',
+          'testEnvironment',
+        ]) {
+          for (const name of [config?.[key]].flat()) {
+            const file = typeof name === 'string' && local(name);
+            if (file) setup(file);
+          }
+        }
+        return result;
+      },
+    });
     const resolver = createRequire(runtime)('jest-resolve').default.prototype;
     for (const method of ['resolveModule', 'resolveModuleAsync']) {
       if (typeof resolver[method] !== 'function') continue;

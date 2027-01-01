@@ -122,7 +122,11 @@ if (directory && root && ignored) {
       const owner = caller(root, event);
       if (owner) append([event.kind, file, ...owner]);
     };
-    observeJest(root, (from, request, target) => append(['resolution', from, request, target]));
+    observeJest(
+      root,
+      (from, request, target) => append(['resolution', from, request, target]),
+      (file) => append(['setup', file]),
+    );
     watchReads(resolve(root), record, ignored);
     observeWorkerChildren(() => record('child', ''));
   } catch {

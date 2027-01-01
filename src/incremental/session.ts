@@ -230,7 +230,7 @@ export class Session {
         policy.adapter ||
         Object.values(s.environments ?? {}).some((env) => env.urlExtractor);
       const configuration = hash([
-        'config-v33-scoped-environment',
+        'config-v34-scoped-environment',
         callbacks && !portable ? this.instance : undefined,
         extra,
         s,
@@ -587,6 +587,7 @@ export class Session {
       unresolvedRead: j.plan.selected ? j.previous?.unresolvedRead : undefined,
       children: j.plan.selected ? structuredClone(j.previous?.children) : undefined,
       resolutions: j.plan.selected ? structuredClone(j.previous?.resolutions) : undefined,
+      jestSetup: j.plan.selected ? j.previous?.jestSetup?.slice() : undefined,
       inputs: this.inputs!,
       tests: j.plan.selected ? [...j.previous!.tests] : [],
       hits: j.plan.selected ? { ...j.previous!.hits } : {},

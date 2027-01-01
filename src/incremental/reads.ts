@@ -8,7 +8,16 @@ import { z } from 'zod';
 const records = z.array(
   z
     .tuple([
-      z.enum(['file', 'directory', 'copy', 'unknown', 'child', 'jest-module', 'resolution']),
+      z.enum([
+        'file',
+        'directory',
+        'copy',
+        'unknown',
+        'child',
+        'jest-module',
+        'resolution',
+        'setup',
+      ]),
       z.string(),
     ])
     .rest(z.string()),
@@ -71,6 +80,13 @@ export function incorporateReads(dir: string, state: Index, checks: { file: stri
       const importers = new Map<string, Set<string>>();
       const modules = new Set<string>();
       for (const [kind, file, ...frames] of records.parse(lines.map((line) => JSON.parse(line)))) {
+        if (kind === 'setup') {
+          if (Object.hasOwn(state.inputs.files, file)) {
+            const paths = (state.jestSetup ??= []);
+            if (!paths.includes(file)) paths.push(file);
+          }
+          continue;
+        }
         if (kind === 'resolution') {
           const [request, target] = frames;
           if (!request || !target || !/^[a-f0-9]{64}$/.test(request) || frames.length !== 2)
@@ -120,8 +136,11 @@ export function incorporateReads(dir: string, state: Index, checks: { file: stri
           // New or removed paths already force a complete inventory scan.
           if (!Object.hasOwn(state.inputs.files, key) && key !== './') continue;
           const readers = observed.get(key) ?? new Set<string>();
-          if (kind === 'jest-module' && !callers.length) modules.add(key);
-          else if (!callers.length) readers.add('');
+          if (kind === 'jest-module' && !callers.length) {
+            // A later import must never reclassify an earlier unowned read.
+            if (!importers.has(key)) readers.add('');
+            modules.add(key);
+          } else if (!callers.length) readers.add('');
           else {
             readers.add(frames[0]!);
             for (const test of callers) readers.add(test);

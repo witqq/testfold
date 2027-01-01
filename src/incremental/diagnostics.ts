@@ -289,7 +289,7 @@ export function warnings(
         .join(' · ');
     warnings.push({
       code: 'incomplete-tracking',
-      message: `Check dependency tracking${total && !notCached ? ' (' + count + '/' + total + ' selected)' : ''}: ${detail}. Inspect setup, loaders and observed reads in --plan. Compare with --full and fix missing tracking before narrowing selection.`,
+      message: `Check dependency tracking${total && !notCached ? ' (' + count + '/' + total + ' selected)' : ''}: ${detail}. Inspect setup, loaders and observed reads in --plan. Fix any missing tracking first. ${advice}`,
     });
   }
   if (!forced && total >= 2 && count >= total * 0.8 && changes === 1) {

@@ -57,6 +57,7 @@ const schema = z.object({
   reads: z.record(path, z.array(z.union([path, z.literal('')]))),
   incomplete: z.boolean(),
   resolutions: z.record(path, z.record(digest, z.array(path))).optional(),
+  jestSetup: z.array(path).optional(),
   unresolvedReads: z.array(path).optional(),
   incompleteJournal: z.boolean().optional(),
   children: z.record(path, z.array(z.union([path, z.literal('')]))).optional(),
