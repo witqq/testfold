@@ -4,6 +4,7 @@
 
 import { writeFile, mkdir } from 'node:fs/promises';
 import { dirname } from 'node:path';
+import { reuseSummary } from './reuse.js';
 import type { Reporter } from './types.js';
 import type { AggregatedResults, Suite, SuiteResult } from '../config/types.js';
 
@@ -33,7 +34,10 @@ export class JsonReporter implements Reporter {
       }
     }
 
+    const { reused, retainedSkips } = reuseSummary(results);
     const output = {
+      reused,
+      retainedSkips,
       runId: results.runId,
       runDir: results.runDir,
       timestamp: new Date().toISOString(),

@@ -509,6 +509,19 @@ export class Orchestrator {
       };
     }
 
+    // A missing report is secondary when the shell could not start the runner.
+    if (execResult.exitCode === 127 || execResult.exitCode === 126) {
+      const tool = execResult.stderr.match(
+        /(?:^|: )([\w.@/+-]+): (?:command )?not found(?:\r?$)/m,
+      )?.[1];
+      if (tool)
+        parseResult.failures.unshift({
+          testName: 'Command not found',
+          filePath: '',
+          error: `Cannot find ${tool}. Check local dependencies and the suite command.`,
+        });
+    }
+
     // If no category set yet, determine from test results
     if (
       errorCategory === 'none' &&

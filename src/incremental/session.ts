@@ -316,7 +316,7 @@ export class Session {
       }
     }
   }
-  report(s: Suite) {
+  report(s: Suite, includeNames = false) {
     const job = this.jobs.get(s.name)!;
     const p = job.plan;
     const selectedIds = p.selected && new Set(p.selected.map((t) => t.id));
@@ -332,6 +332,9 @@ export class Session {
       skipped: p.skipped,
       selected: p.selected?.map((t) => t.id),
       tests: p.selected?.map(identity),
+      retained: includeNames
+        ? retained?.map((t) => ({ ...identity(t), status: t.status }))
+        : undefined,
       reusedIds: retained?.filter((t) => t.status === 'passed').map((t) => t.id),
       skippedIds: retained?.filter((t) => t.status === 'skipped').map((t) => t.id),
       executed: 0,

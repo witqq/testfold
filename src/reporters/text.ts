@@ -5,6 +5,7 @@
 
 import { writeFile, mkdir } from 'node:fs/promises';
 import { dirname } from 'node:path';
+import { reuseSummary } from './reuse.js';
 import type { Reporter } from './types.js';
 import type { AggregatedResults, Suite, SuiteResult } from '../config/types.js';
 
@@ -30,9 +31,15 @@ export class TextReporter implements Reporter {
     lines.push('');
 
     // Summary line
-    const status = results.success ? 'PASSED' : 'FAILED';
+    const reuse = reuseSummary(results);
+    const status = reuse.cached
+      ? 'CACHE HIT · No tests executed'
+      : results.success
+        ? 'PASSED'
+        : 'FAILED';
     lines.push(`Status: ${status}`);
-    lines.push(`Pass Rate: ${results.passRate.toFixed(1)}%`);
+    if (reuse.message) lines.push(reuse.message);
+    if (!reuse.cached) lines.push(`Pass Rate: ${results.passRate.toFixed(1)}%`);
     lines.push('');
 
     // Totals

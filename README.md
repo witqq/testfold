@@ -44,7 +44,7 @@ npm install --save-dev testfold
 
 **Try the existing project first.** No Testfold config is required for a direct `jest`, `jest --runInBand`, `vitest`, `vitest run`, `playwright test` or `node --test` script in `package.json`. Keep the original script during migration. Testfold supplies the report destination, Vitest graph reporter and private Playwright output.
 
-Run the following in an isolated environment. Check [external effects](#retries-and-interrupted-runs) before running commands that change shared state.
+Run the following in an isolated environment. With a local installation you can also call `./node_modules/.bin/testfold` directly. Bare Jest, Vitest and Playwright commands use the executable in the project’s `node_modules/.bin` when present. No PATH edit is required. Check [external effects](#retries-and-interrupted-runs) before running commands that change shared state.
 
 ```sh
 npx testfold --plan     # Inspect the decision without running tests
@@ -208,6 +208,8 @@ Run `npx testfold --plan` for a short decision per suite on stderr without runni
 
 Within each suite, compare `selection.results` from execution with the full reference by `id`. Each observation includes `file`, `titles`, optional `project`, final `status` and `known`. When `known` is false the engine could not establish the complete attempt history. Look up available outcomes in `selection.attempts[id]`. Give parameterized cases distinct names.
 
+The terminal previews up to six cases per suite with their file, nested title and action. In the redirected JSON plan, `tests` lists scheduled identities and `retained` lists previous passes and skips by ID, file, project, title path and status. An initial cold run has no known names yet.
+
 `selection.tests` describes the plan before rediscovery. Use `reusedIds` for previous passes and `skippedIds` for previous skips retained by the plan. Check `results` for newly observed skips. A cached suite may have no observations. Treat missing or ambiguous evidence as unverified.
 
 ### Select Vitest tests in a workspace
@@ -348,7 +350,7 @@ Large local workspaces increase scan time. Git ignore rules do not exclude input
 
 The first unfiltered run of an indexed suite executes all its tests. Later runs check working files, imports, configuration and environment before starting services. Explicit file, name and pass-through filters run as requested outside the index. Use `--full` for an independent comparison. See [selection and storage](https://github.com/witqq/testfold/blob/master/docs/ARCHITECTURE.md#selection-and-storage) for trust boundaries and exclusions.
 
-The console and JSON `suites[].selection` separate executed tests from reused results and prior skips. Counts in `totals` come from the current invocation. A fully reused suite can succeed with no new passes. Check `exitCode` and `success`. An actual command that executes no assertions still fails. A missing report yields exit code 2 and zero confirmed executions even when a diagnostic failure appears in the summary.
+The console and JSON `suites[].selection` separate executed tests from reused results and prior skips. Counts in `totals` come from the current invocation. When the console shows `CACHE HIT`, no test process ran. The top-level `reused` and `retainedSkips` counts in `summary.json` and `TESTFOLD_RESULT` cover previous outcomes. Current-run totals exclude them. Check `exitCode` and `success`. An actual command that executes no assertions still fails. A missing report yields exit code 2 and zero confirmed executions even when a diagnostic failure appears in the summary.
 
 ### Retries and interrupted runs
 

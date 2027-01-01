@@ -4,10 +4,10 @@
 
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { writeFile, mkdir } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import type { Suite } from '../config/types.js';
 import { processExists } from '../utils/files.js';
 import { resolvePathPrefix } from '../utils/path-resolver.js';
@@ -153,6 +153,17 @@ function quoteShellArg(value: string, platform: NodeJS.Platform): string {
   return `'${value.replace(/'/g, `'"'"'`)}'`;
 }
 
+// A direct invocation of node_modules/.bin/testfold does not receive npm's
+// augmented PATH. Resolve only the bare framework executable, leaving the
+// environment and arbitrary shell commands exactly as the project supplied them.
+export function localCommand(suite: Suite, cwd: string) {
+  const command = suite.command.trim();
+  const tool = /^(jest|vitest|playwright)(?=\s|$)/.exec(command)?.[1];
+  if (!tool || suite.type === 'custom' || suite.type === 'node') return command;
+  const bin = './node_modules/.bin/' + tool + (process.platform === 'win32' ? '.cmd' : '');
+  return existsSync(resolve(cwd, bin)) ? bin + command.slice(tool.length) : command;
+}
+
 export async function executeCommand(
   suite: Suite,
   options: ExecuteOptions,
@@ -177,7 +188,7 @@ export async function executeCommand(
       ...resolvedPassThrough,
       ...(options.exactArgs ?? []),
     ];
-    const actualCommand = appendShellArgs(suite.command.trim(), appendedArgs);
+    const actualCommand = appendShellArgs(localCommand(suite, options.cwd), appendedArgs);
     if (!actualCommand) {
       resolve({
         exitCode: 1,
