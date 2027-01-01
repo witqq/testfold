@@ -181,7 +181,7 @@ const block = z.object({
   specs: z.array(spec),
   suites: z.array(z.unknown()).default([]),
 });
-function browser(independent: boolean): Engine {
+function browser(independent: boolean, unselectable: (reason: string) => void): Engine {
   return {
     discover(file) {
       if (/[\r\n]/.test(file)) return;
@@ -244,7 +244,7 @@ function browser(independent: boolean): Engine {
         data.config.projects.some((p) => p.repeatEach !== 1) ||
         (data.config.projects.length > 1 && !independent)
       )
-        throw Error('Playwright project inventory requires independent, non-repeated projects');
+        unselectable('Playwright project inventory requires independent, non-repeated projects');
       return collect(data.suites, [], true);
     },
     select(tests, all, dir, write = writeFileSync) {
@@ -379,7 +379,7 @@ function commandEngine(vitest: boolean): Engine {
 }
 
 // Reading the report is useful even when the suite cannot reuse results.
-export function reportEngine(s: Suite): Engine | undefined {
+export function reportEngine(s: Suite, unselectable: (reason: string) => void): Engine | undefined {
   const policy = s.incremental || undefined;
   if (policy?.adapter) return policy.adapter;
   if (s.type === 'node' || (s.type === 'custom' && s.incremental === false))
@@ -387,13 +387,17 @@ export function reportEngine(s: Suite): Engine | undefined {
   if (policy?.unit === 'command') return commandEngine(s.type === 'vitest');
   const name = framework(s.command);
   if (!name || (name !== s.type && !(s.type === 'jest' && name === 'vitest'))) return;
-  return name === 'playwright' ? browser(!!policy?.independentProjects) : unit(name === 'vitest');
+  return name === 'playwright'
+    ? browser(!!policy?.independentProjects, unselectable)
+    : unit(name === 'vitest');
 }
 
 // The public selector requires unique IDs. Sessions can also report collisions.
 export function engine(s: Suite): Engine | undefined {
   if (s.incremental === false) return;
-  const adapter = reportEngine(s);
+  const adapter = reportEngine(s, (reason) => {
+    throw Error(reason);
+  });
   if (!adapter || s.incremental?.adapter) return adapter;
   return {
     ...adapter,
