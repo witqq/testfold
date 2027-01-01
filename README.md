@@ -4,24 +4,53 @@
 [![npm](https://img.shields.io/npm/v/testfold)](https://www.npmjs.com/package/testfold)
 [![license](https://img.shields.io/npm/l/testfold)](LICENSE)
 
-Test runner designed for AI agent workflows. Runs Jest, Vitest and Playwright suites and generates structured reports optimized for LLM consumption.
+Testfold runs Jest, Vitest, Playwright and custom commands. On the first run it builds a local history. On the next run it selects affected, failed and unfinished tests, reuses verified passes and reports skips separately. You can always request a full run.
 
-## Why
+**Moving an existing project?** Follow the [migration guide](MIGRATION.md) before replacing your test script. It covers the original test inventory, setup, retries, CI and how to check that selection preserves results. Run `npx testfold --help` after installation to find the guide on disk.
 
-When AI agents (Claude Code, Cursor, etc.) run tests, they face issues:
+## What happens on a change
 
-- **Token waste** - reading verbose logs with ANSI escape codes, duplicate stack traces, framework boilerplate
-- **Parsing overhead** - different output formats from Jest vs Playwright vs other frameworks
-- **Multiple commands** - running `npm run test:unit`, `npm run test:e2e` separately
-- **Noise** - agents read full console output when they only need "what failed and why"
+| Situation                        | What Testfold does                                      | What the project supplies                                                                 |
+| -------------------------------- | ------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| A source file or fixture changes | Follows imports and observed Node reads to find readers | Direct engine commands, stable test names and rules for hidden dependencies               |
+| Nothing relevant changes         | Reuses eligible passes and can skip starting services   | [Environment inputs](#declare-environment-inputs) and any required checks before reuse    |
+| A test fails or a run stops      | Includes failures and unfinished work on the next run   | [Retry limits and safety guarantees](#retries-and-interrupted-runs) for automatic retries |
+| Browser or server code changes   | Uses recorded coverage to select E2E scenarios          | [Private test builds, fixtures and coverage collection](#trace-browser-and-server-code)   |
+| A fresh CI runner starts         | Can reuse a compatible, trusted baseline                | [CI history transport](#share-history-between-ci-runners) and periodic full runs          |
 
-## What it does
+An unknown change can trigger a full suite. Testfold cannot detect every hidden input. If a service, environment variable or external tool can change an outcome, declare the dependency, validate it before reuse or keep the suite on full runs.
 
-- Runs all test suites with single `npm test` command
-- Generates `summary.json` - structured pass/fail data agents can parse instantly
-- Creates per-test markdown failure reports - clean error + stack trace, no ANSI codes
-- Supports Jest, [Vitest](docs/DEVELOPMENT.md#vitest), Playwright, and custom parser modules
-- Graceful error recovery - partial results extracted from failed runs
+### Example from the browser and Docker tests
+
+Two Playwright scenarios exercised a Node server and SQLite database in Docker. One local run on macOS with Node 24 measured the time inside `runner.run()`, including setup when needed.
+
+| Run                    | Executed | Reused | Time   |
+| ---------------------- | -------- | ------ | ------ |
+| Empty history          | Both     | None   | 8.06 s |
+| No changes             | None     | Both   | 0.12 s |
+| Server edit            | Alpha    | Beta   | 6.46 s |
+| Client edit            | Beta     | Alpha  | 5.99 s |
+| Forced full comparison | Both     | None   | 6.71 s |
+
+The unchanged run avoided starting the stack. Running even one browser test still paid the setup cost. These are individual observations from [the Docker fixture](https://github.com/witqq/testfold/blob/master/tests/scripts/docker-e2e.mjs). Measure your own wall time before choosing suite boundaries.
+
+## First run
+
+Use Node.js 22.18 or newer. Install Testfold alongside the frameworks your project already uses.
+
+```sh
+npm install --save-dev testfold
+```
+
+Create the [suite configuration](#setup), then try these commands on a repeatable suite in an isolated environment. Check [external effects](#retries-and-interrupted-runs) before running commands that change shared state.
+
+```sh
+npx testfold --plan     # Inspect the decision without running tests
+npx testfold --full     # Establish a full reference
+npx testfold --explain  # Repeat without edits and inspect reuse
+```
+
+After an edit, use `npx testfold` for normal selection or `npx testfold --failed` to recover after a failure. A successful exit alone cannot tell you whether a test ran. Check the executed, reused and skipped counts.
 
 ## Output
 
@@ -45,11 +74,7 @@ The reporters you enable determine which files are present. Start with `summary.
 
 ## Setup
 
-```bash
-npm install testfold
-```
-
-Install the test frameworks your project uses. Create `test-runner.config.ts` and keep the relevant suites. These commands use a POSIX shell.
+Create `test-runner.config.ts` at the project root. Keep the relevant suites and replace the example environment keys with your own. These commands use a POSIX shell. For Vitest, see [Connect the engines](#connect-the-engines).
 
 ```typescript
 import type { Config } from 'testfold';
@@ -64,6 +89,7 @@ export default {
       type: 'jest',
       command: 'npx jest --json --outputFile "$TESTFOLD_RESULT_FILE"',
       resultFile: 'unit.json',
+      incremental: { environment: ['TZ'] },
     },
     {
       name: 'E2E',
@@ -71,6 +97,7 @@ export default {
       command:
         'npx playwright test --reporter=json --output="$TESTFOLD_ARTIFACTS_DIR/playwright" > "$TESTFOLD_RESULT_FILE"',
       resultFile: 'results.json',
+      incremental: { environment: ['TEST_BASE_URL'] },
     },
   ],
 } satisfies Config;
@@ -78,7 +105,7 @@ export default {
 
 ## Migrate a project
 
-Start at the project root with Node.js 22.18 or newer. Install the candidate as a development dependency with the frameworks your project uses. The examples target Jest 30, Vitest 5 and Playwright 1.66. Keep the config in [Setup](#setup) in the root, adapt paths and run the local binary with `npx testfold --plan`. The plan loads project configuration, so keep imports free of side effects.
+Use [MIGRATION.md](MIGRATION.md) for the end-to-end procedure and acceptance checks. The sections below are the configuration reference. Examples target Jest 30, Vitest 5 and Playwright 1.66. Keep configuration imports free of side effects because planning loads the configuration.
 
 ### Connect the engines
 
@@ -302,7 +329,7 @@ Large local workspaces increase scan time. Git ignore rules do not exclude input
 
 `--affected` names the default incremental selection explicitly. You can omit it. A normal run already includes failed and unfinished work. Use `--failed` to request recovery with its additional safeguards for filters and external actions.
 
-The first unfiltered run of an indexed suite executes all its tests. Later runs check working files, imports, configuration and environment before starting services. Explicit file, name and pass-through filters run as requested outside the index. Use `--full` for an independent comparison. See [selection and storage](docs/ARCHITECTURE.md#selection-and-storage) for trust boundaries and exclusions.
+The first unfiltered run of an indexed suite executes all its tests. Later runs check working files, imports, configuration and environment before starting services. Explicit file, name and pass-through filters run as requested outside the index. Use `--full` for an independent comparison. See [selection and storage](https://github.com/witqq/testfold/blob/master/docs/ARCHITECTURE.md#selection-and-storage) for trust boundaries and exclusions.
 
 The console and JSON `suites[].selection` separate executed tests from reused results and prior skips. Counts in `totals` come from the current invocation. A fully reused suite can succeed with no new passes. Check `exitCode` and `success`. An actual command that executes no assertions still fails. A missing report yields exit code 2 and zero confirmed executions even when a diagnostic failure appears in the summary.
 
@@ -365,7 +392,7 @@ Run with: `testfold -e staging`
 
 ### Custom Parsers
 
-For other test frameworks, supply a custom parser. For exact selection also supply an [engine adapter](docs/ARCHITECTURE.md#engine-adapters).
+For other test frameworks, supply a custom parser. For exact selection also supply an [engine adapter](https://github.com/witqq/testfold/blob/master/docs/ARCHITECTURE.md#engine-adapters).
 
 ```typescript
 // test-runner.config.ts
@@ -543,16 +570,16 @@ npm run verify
 
 `npm run verify` checks types, lint, the forced full unit suite, integration behavior, real framework selection and retries, GitHub workflow contracts, and the exact npm candidate in an isolated consumer. Publishing is performed from an accepted GitHub Release asset through npm trusted publishing; it does not require an `NPM_TOKEN` repository secret.
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for development expectations and [docs/RELEASE.md](docs/RELEASE.md) for the release procedure.
+See [CONTRIBUTING.md](https://github.com/witqq/testfold/blob/master/CONTRIBUTING.md) for development expectations and [docs/RELEASE.md](https://github.com/witqq/testfold/blob/master/docs/RELEASE.md) for the release procedure.
 
 ## Docs
 
-- [Architecture](docs/ARCHITECTURE.md)
-- [Development](docs/DEVELOPMENT.md)
-- [Testing](docs/TESTING.md)
-- [Release runbook](docs/RELEASE.md)
-- [Changelog](CHANGELOG.md)
-- [Security policy](SECURITY.md)
+- [Architecture](https://github.com/witqq/testfold/blob/master/docs/ARCHITECTURE.md)
+- [Development](https://github.com/witqq/testfold/blob/master/docs/DEVELOPMENT.md)
+- [Testing](https://github.com/witqq/testfold/blob/master/docs/TESTING.md)
+- [Release runbook](https://github.com/witqq/testfold/blob/master/docs/RELEASE.md)
+- [Changelog](https://github.com/witqq/testfold/blob/master/CHANGELOG.md)
+- [Security policy](https://github.com/witqq/testfold/blob/master/SECURITY.md)
 
 ## License
 

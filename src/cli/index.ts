@@ -5,7 +5,7 @@
  */
 
 import { readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SharedReads } from '../incremental/shared.js';
 import { cliLoads, watchConfigLoad } from '../incremental/inputs.js';
@@ -14,9 +14,10 @@ import { TestRunner } from '../core/runner.js';
 import { loadConfig, resolveConfigPath } from '../config/loader.js';
 import { appendShellArgs, buildFilterArgs, buildWorkersArg } from '../core/executor.js';
 
+const packageRoot = fileURLToPath(new URL('../../', import.meta.url));
+
 function getVersion(): string {
-  const __dirname = dirname(fileURLToPath(import.meta.url));
-  const pkgPath = join(__dirname, '..', '..', 'package.json');
+  const pkgPath = join(packageRoot, 'package.json');
   const pkg = JSON.parse(readFileSync(pkgPath, 'utf-8'));
   return pkg.version;
 }
@@ -162,7 +163,9 @@ Options:
   --version, -v           Show version
 
 Connecting a project:
-  See "Migrate a project" in the installed testfold README.
+  Migration guide: ${join(packageRoot, 'MIGRATION.md')}
+  Record the original test inventory before changing your test command.
+  Declare inherited inputs in each suite's incremental.environment.
   Use direct framework commands. Write JSON to TESTFOLD_RESULT_FILE.
   For Vitest load testfold/vitest before its JSON reporter.
   For browser and server tracing see testfold/playwright and testfold/server.
