@@ -229,10 +229,13 @@ const evidence = await checkPackage(evidenceRoot, async (candidateRoot) => {
       "extended('custom',async ({key,page})=>{await page.goto(key)});",
       "coverageTest(options)('normal',async ({page})=>{await page.close()});",
       'void new Attempts(); void instrument;',
-      "const hooks: Config['hooks'] = {afterSuite:async (_,result)=>{",
+      "const hooks: Config['hooks'] = {beforeReuse: async () => ({ok:true}), afterSuite:async (_,result)=>{",
       'const files: string[] | undefined = result.selection?.tests?.map(test=>test.file);',
       'const rediscover: string[] | undefined = result.selection?.rediscover;',
-      'void [files,rediscover];}}; void hooks;',
+      'const ids: string[] | undefined = result.selection?.reusedIds;',
+      'const observed: boolean[] | undefined = result.selection?.results?.map(test=>test.known);',
+      'void [files,rediscover,ids,observed];}}; void hooks;',
+      "const command:Config['suites'][number]['incremental']={unit:'command',inputs:['run.js'],independent:['other/**']}; void command;",
       'declare const reporter: Reporter;',
       'const runner = new TestRunner(config);',
       'void reporter;',
@@ -419,7 +422,7 @@ async function checkIncrementalConsumer(consumer, shim) {
     assertEqual(
       [...calls].sort(),
       [...expected],
-      'installed Vitest calls (' + result.selection?.reason + ')',
+      'installed suite calls (' + result.selection?.reason + ')',
     );
     assertEqual(result.selection.executed, expected.length, 'executed');
     assertEqual(result.selection.reused, 2 - expected.length, 'reused');
@@ -511,4 +514,31 @@ async function checkIncrementalConsumer(consumer, shim) {
     `export default {test:{dir:'tests',reporters:[['json',{outputFile:process.env.TESTFOLD_RESULT_FILE}]]}}`,
   );
   await filtered(['--file', 'a.test.ts'], 2);
+  await write(
+    'run.mjs',
+    `import {appendFileSync,writeFileSync} from 'node:fs';
+    appendFileSync('out/calls','ab');
+    writeFileSync(process.env.TESTFOLD_RESULT_FILE,JSON.stringify(['a','b']))`,
+  );
+  await write(
+    'parser.mjs',
+    `import {readFileSync} from 'node:fs';
+    export default {async parse(file){
+      const names=JSON.parse(readFileSync(file));
+      return {duration:1,success:true,passed:names.length,failed:0,skipped:0,failures:[],
+        testResults:names.map(name=>({name,file:'run.mjs',duration:1,status:'passed'}))}
+    }}`,
+  );
+  await write(
+    'test-runner.config.ts',
+    `export default {artifactsDir:'out',reporters:['json'],
+    hooks:{async beforeReuse(){return {ok:true}}},
+    suites:[{name:'all',type:'custom',command:'node run.mjs',parser:'./parser.mjs',
+    resultFile:'commands.json',incremental:{unit:'command',inputs:['run.mjs','parser.mjs'],
+    independent:['tests/**']}}]}`,
+  );
+  const reference = await run('ab', '--full');
+  await write('tests/a.test.ts', '// outside this command');
+  await run('');
+  assertEqual(await run('ab', '--full'), reference, 'installed command identities');
 }

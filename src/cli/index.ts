@@ -26,12 +26,12 @@ async function main(): Promise<void> {
 
   if (args.help) {
     printHelp();
-    process.exit(0);
+    return;
   }
 
   if (args.version) {
     console.log(`testfold v${getVersion()}`);
-    process.exit(0);
+    return;
   }
 
   try {
@@ -52,7 +52,7 @@ async function main(): Promise<void> {
     // Dry-run mode: print planned commands without executing
     if (args.dryRun) {
       printDryRun(config, args);
-      process.exit(0);
+      return;
     }
 
     // Create runner
@@ -74,11 +74,11 @@ async function main(): Promise<void> {
       failFast: args.failFast ? true : undefined,
     });
 
-    // Exit with semantic exit code
-    process.exit(results.exitCode);
+    // A forced exit can truncate a large plan written to a slow pipe.
+    process.exitCode = results.exitCode;
   } catch (error) {
     console.error('Error:', error instanceof Error ? error.message : error);
-    process.exit(2); // Infrastructure error
+    process.exitCode = 2; // Infrastructure error
   }
 }
 

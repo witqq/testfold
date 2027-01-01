@@ -85,17 +85,66 @@ Start at the project root with Node.js 22.18 or newer. Install the candidate as 
 - **Jest** uses `type: 'jest'` and the JSON command in Setup. Keep test titles unique within each file and include parameters in names.
 - **Vitest** projects that used the Jest parser should change their suite to `{ name: 'components', type: 'vitest', command: 'vitest run', resultFile: 'components.json' }`. In `vitest.config.ts`, import `Attempts` as the default export of `testfold/vitest`. Set `test.reporters` to `[new Attempts(), ['json', { outputFile: process.env.TESTFOLD_RESULT_FILE }]]`. Keep assertion metadata enabled. Testfold uses `testfoldVitest` for lifecycle evidence. On Vitest versions that expose `test.attempts()`, it also uses `testfoldAttempts` to account for native retries. With Vitest 5.0.3 the final outcome is available but Testfold cannot authorize an extra retry or identify a native flake. Removing the reporter or filtering out its evidence can turn a failed assertion or a file-filtered run into exit 2. A CLI reporter override can replace the configured reporters. Use the local binary on the npm script PATH.
 - **Playwright** needs a private output directory per command. Playwright clears this directory. Never point it at a shared artifact root. For multiple projects set `incremental: { independentProjects: true }` only after checking project dependencies and setup. Repeated tests and ambiguous identities prevent exact selection. See [Trace browser and server code](#trace-browser-and-server-code) for E2E.
-- **Other engines** need a custom parser for outcomes. Supply `incremental.adapter` implementing the exported `Engine` for indexing. Return stable unique IDs, project-relative files, titles and attempts from `read`. Return exact arguments or `undefined` from `select`. Use the supplied writer for selection files so planning stays read-only. Implement `discover` for inventory changes and certify `singleAttempt` only if you can enforce it. See [Engine adapters](https://github.com/witqq/testfold/blob/master/docs/ARCHITECTURE.md#engine-adapters).
+- **Other engines** need a custom parser for outcomes. [Index a whole command](#index-a-whole-command) or supply `incremental.adapter` implementing the exported `Engine` for individual selection. Return stable unique IDs, project-relative files, titles and attempts from `read`. Return exact arguments or `undefined` from `select`. Use the supplied writer for selection files so planning stays read-only. Implement `discover` for inventory changes and certify `singleAttempt` only if you can enforce it. See [Engine adapters](https://github.com/witqq/testfold/blob/master/docs/ARCHITECTURE.md#engine-adapters).
 
-Replace shell pipelines, environment prefixes and script wrappers with direct commands when possible. Use suite `env` for variables. Keep JSON and attachments under the generated paths in [Output](#output). If a wrapper changes the selection, set `TESTFOLD_SELECTION` before invoking Testfold. Opaque commands and explicit filters bypass reuse. Check wrappers that already consume `--base`. Testfold uses it for a Git revision. Forward engine flags after `--`.
+Replace shell pipelines, environment prefixes and script wrappers with direct commands when possible. Use suite `env` for variables. Keep JSON and attachments under the generated paths in [Output](#output). If a wrapper changes the selection, set `TESTFOLD_SELECTION` before invoking Testfold. Commands without an indexing contract and runs with explicit filters bypass reuse. Check wrappers that already consume `--base`. Testfold uses it for a Git revision. Forward engine flags after `--`.
 
 ### Move setup and guards
 
-Start disposable services in `beforeSuite` and drain them in `afterSuite`. An entirely cached run skips execution hooks. Move mandatory checks outside the runner. A guard that expects every file on each run must use the current `result.testFiles` and `result.selection` for partial runs. Preserve a failed result if the engine returned different IDs. Compare full inventory only on a forced, unfiltered run. See [Guard Hooks](#guard-hooks).
+Start disposable services in `beforeSuite` and drain them in `afterSuite`. An entirely cached run skips setup and teardown. Use `beforeReuse` for checks required to accept a cached result. A guard that expects every file on each run must use the current `result.testFiles` and `result.selection` for partial runs. Preserve a failed result if the engine returned different IDs. Compare full inventory only on a forced, unfiltered run. See [Guard Hooks](#guard-hooks).
 
 Testfold scans working files including uncommitted additions and deletions. Keep generated files under `artifactsDir`. Put source, lockfiles and build inputs inside the project root. Use rules such as `incremental: { rules: [{ input: 'schema/**', tests: 'tests/api/**' }] }` to add dependencies missing from imports. The scan excludes Git internals, installed package trees except selected install metadata, and artifact directories. Rebuild after local dependency patches. If external services, time, ignored inputs or runtime discovery can change outcomes without a tracked change, use `incremental: false` or run unfiltered with `--full`. Review [Retries and interrupted runs](#retries-and-interrupted-runs) before enabling retries or running external actions.
 
 A failed `afterSuite` check is an infrastructure failure (exit 2), even alongside failed assertions. A timeout still takes priority (3). If your guard only mirrors an existing assertion failure, remove that redundant check or return `{ ok: false, confirmsTestFailure: true }` for that case alone to retain exit 1. Never use this flag for cleanup, missing tests or other independent errors.
+
+### Declare dependencies between suites
+
+Set these options on each indexed suite. For `inputs` and `independent`, use project-relative paths with forward slashes and no `./` prefix. Paths without a star are literal. For example, `fixtures/[id].json` matches that exact filename. Use `*` and `**` for simple globs. Do not combine them with brackets, braces, parentheses or question marks. Verify that the files are inside the scan and that changes in both directions match an unfiltered `--full` run.
+
+```ts
+incremental: {
+  inputs: ['scripts/prepare.ts', 'fixtures/common/**'],
+  rules: [{ input: 'fixtures/accounts/**', tests: 'tests/accounts/**' }],
+  independent: ['tests/other-suite/**'],
+}
+```
+
+A change to an `inputs` match or a reachable import runs the suite. Use `rules` for dependencies of specific test files. Use `independent` only when you can guarantee that changes to those existing files cannot affect this suite, including its setup and discovery. An incorrect guarantee can hide failures. Check each suite separately. Declaring independence in one direction says nothing about the reverse direction.
+
+Known dependencies, observed reads, configuration, rules and inventory checks take priority. With a complete Vitest graph, changing an unrelated test alongside a local input still selects the local readers. An unclassified change with no known readers triggers a full run. Incomplete coverage forces a run even on an unchanged tree. A virtual source such as `logo.svg?url` can contain generated JavaScript. Stripping the suffix cannot establish a match with the original asset. Keep all build inputs covered when a map omits sources entirely.
+
+### Index a whole command
+
+Use one suite per repeatable command when you can describe all its inputs. This works for Node commands with a custom parser and for Vitest groups. Keep the normal Vitest adapter when individual selection is possible.
+
+```ts
+import type { Config } from 'testfold';
+
+const suite: Config['suites'][number] = {
+  name: 'catalog',
+  type: 'custom',
+  command: 'node scripts/check-catalog.mjs',
+  parser: './scripts/parse-catalog.mjs',
+  resultFile: 'catalog.json',
+  incremental: {
+    unit: 'command',
+    inputs: ['scripts/check-catalog.mjs', 'scripts/parse-catalog.mjs', 'catalog/**', 'fixtures/**'],
+    independent: ['tests/unrelated/**'],
+  },
+};
+```
+
+Write the report to `process.env.TESTFOLD_RESULT_FILE`. The [custom parser](#custom-parsers) must return a complete `testResults` list. Each result needs a stable, unique combination of project file and case name, status and duration. Use the command script as the file for scenarios without separate test files. Check the expected case list in `afterSuite`. A parser that silently omits a case from both counts and results can hide missing work.
+
+For a Vitest group use `type: 'vitest'` and the [configured reporter](#select-vitest-tests-in-a-workspace). The command must collect the complete group. Testfold adds no selection or graph flags to a command unit. For Vitest command units, use the current `testfold/vitest` reporter and a release that supports `test.fsModuleCache: false` (tested with Vitest 5.1.2). Testfold sets `VITEST_FS_MODULE_CACHE=false` for the command, including filtered runs. Remove any conflicting CLI or config override. Without reporter confirmation that disk transform caching is off, the command fails with exit 2. This prevents stale aliases after changes to inherited TypeScript settings.
+
+Missing graph evidence, incomplete Node read tracking, skipped cases or an ambiguous inventory prevent reuse. Do not combine this mode with a custom adapter, retry options, external effects, grouping flags or browser coverage.
+
+Run `testfold catalog --full` and compare its IDs with a normal run. Change an unrelated test and inspect `testfold catalog --plan`. An unchanged resolver setting such as TypeScript paths alone does not invalidate declared independence. Changes to compiler presets referenced through `extends` take precedence over `independent`.
+
+An unresolved workspace import or alias in a custom command can still trigger `Unresolved suite input`. A read of the expected file alone cannot prove how a loader resolved the import. Keep public imports intact when their resolution is part of the test. Use a Vitest graph where applicable or accept the full run. Direct relative imports can work when they preserve the intended behavior.
+
+Then change a shared fixture and confirm the whole command runs. Use `--failed` after failure or interruption. It includes affected commands as well. A suite failure without a failed case ID leaves no reusable result, even if every named case passed. Expect a full run when upgrading from the previous history fingerprint. Keep the same suite set and environment for all comparisons.
 
 ### Explain a full run
 
@@ -103,11 +152,15 @@ Run `npx testfold --plan` to inspect the selection without running tests or hook
 
 `indexing.durationMs` measures the planning snapshot, including file hashing and dependency analysis. `indexing.entries` counts indexed paths, including directories. Indexed suites share this cost, so do not add their times together. The measurement excludes CLI startup, config loading, test execution and the final stability check. Explicit filters and unindexed commands can skip the snapshot. The same fields appear in `suite.selection` after execution.
 
+Within each suite, compare `selection.results` from execution with the full reference by `id`. Each observation includes `file`, `titles`, optional `project`, final `status` and `known`. When `known` is false the engine could not establish the complete attempt history. Look up available outcomes in `selection.attempts[id]`. Give parameterized cases distinct names.
+
+`selection.tests` describes the plan before rediscovery. Use `reusedIds` for previous passes and `skippedIds` for previous skips retained by the plan. Check `results` for newly observed skips. A cached suite may have no observations. Treat missing or ambiguous evidence as unverified.
+
 ### Select Vitest tests in a workspace
 
 Use the [Vitest reporter configuration](#migrate-a-project) and a local Vitest installation. An existing `vitest run --reporter=json --outputFile="$TESTFOLD_RESULT_FILE"` command also records dependencies, including when the suite type is `jest`. Keep the configured `testfold/vitest` reporter for assertion and retry evidence. A CLI reporter flag replaces configured reporters.
 
-Run the suite once with `--full`. Testfold records how Vite resolved the imports, including aliases generated from TypeScript paths. For recognized local Vitest 5 commands it disables the persistent transform cache so a changed compiler preset cannot leave stale targets in use. Use stable, unique test names within each file and parent suite. Include a descriptive case label in parameterized names. A duplicate identity prevents reuse.
+Run the suite once with `--full`. Testfold records how Vite resolved the imports, including aliases generated from TypeScript paths. For recognized local Vitest 5 commands it disables the persistent transform cache even on filtered invocations so a changed compiler preset cannot leave stale targets in use. Use stable, unique test names within each file and parent suite. Include a descriptive case label in parameterized names. A duplicate identity prevents reuse.
 
 Check the next `--plan` without editing anything. Then edit one alias target. Expect the files that use it, including readers through filesystem calls. Changing an active config, inherited compiler settings or a dependency of `setupFiles` can affect every test. A changed test file can be selected for discovery to pick up new cases.
 
@@ -343,7 +396,9 @@ Use via CLI: `testfold -r ./reporters/slack.ts` or in config `reporters: ['conso
 
 ### Guard Hooks
 
-Execution hooks run only when there is work. Move checks that must always run outside Testfold. A changed import can register new cases. Jest and Vitest rediscover tests in affected files. The previous IDs in the plan are provisional for files listed under `rediscover`. Testfold checks whether all partial commands can be built before running hooks. Read `suite.env.TESTFOLD_PLAN` for an indexed command's mode and partial count. In `afterSuite`, check `result.selection?.selected` and the executed inventory instead of requiring every project file. Reused files do not appear in `testFiles`.
+Use `hooks.beforeReuse` to validate readiness before accepting any previous passes, including partial reuse. It receives the suite before its execution hooks. An entirely cached run does not call `beforeAll`, `beforeSuite`, `afterSuite` or `afterAll`. Keep the guard independent of setup. Return nothing or `{ ok: true }` on success. Throwing or returning `{ ok: false }` fails the suite as infrastructure (exit 2), without claiming cached passes. The next local run must recheck that suite. The read-only plan marks a pending guard with `beforeReuse: true`. Forced full runs and filtered runs bypass reuse.
+
+A changed import can register new cases. Jest and Vitest rediscover tests in affected files. The previous IDs in the plan are provisional for files listed under `rediscover`. Testfold checks whether all partial commands can be built before running hooks. Read `suite.env.TESTFOLD_PLAN` for an indexed command's mode and partial count. In `afterSuite`, check `result.selection?.selected` and the executed inventory instead of requiring every project file. Reused files do not appear in `testFiles`.
 
 Hooks can return a `GuardResult` to fail a suite even when all tests pass (e.g., leak detection):
 

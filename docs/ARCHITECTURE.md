@@ -84,6 +84,7 @@ testfold is a unified test runner that orchestrates multiple test frameworks (Je
 3. Orchestrator.run()
    onStart(suites) → beforeAll(run)
    For each suite (parallel or sequential):
+   ├── beforeReuse(suite) when retaining previous passes
    ├── beforeSuite(suite)
    ├── executeCommand → framework report and captured log
    └── Parser.parse(resultFile, logFile) + process outcome → afterSuite
@@ -157,6 +158,8 @@ interface Reporter {
 ## Extension Points
 
 ### Engine adapters
+
+A [whole command](../README.md#index-a-whole-command) uses an internal reader for custom parser results or the existing Vitest JSON reader. Its selector cannot generate arguments. The planner keeps the same history, checks all declared roots and known dependencies and permits only complete reuse or full execution. For explicit command contracts, stable framework settings alone do not override proven independence. Compiler configuration edges, including inherited presets, take priority over independence for every declared command. Missing expected Vitest graphs still prevent reuse. Vitest command units request fresh transforms through the child environment and require resolved reporter evidence at parse time, including on filter paths that bypass indexing. The session starts a history generation before a reuse guard so a rejected guard cannot leave the previous local success current.
 
 Use `resolveEngine(suite)` from `testfold` to get the adapter for a recognized framework command. A custom suite can provide `incremental.adapter` alongside its parser. The runner combines the process status and parser outcome. The adapter maps the report to selectable tests. It may read the report directly when a custom parser omits individual results.
 
@@ -270,7 +273,7 @@ Session measures the shared planning snapshot once per invocation. Its duration 
 
 The runner plans before setup. Its session compares a project snapshot with the latest generation for this host, working directory, config, environment, suite set and suite. It hashes file content, configuration and environment, including uncommitted files. It follows JS and TS imports in both dependency graphs. Add suite rules for dependencies outside the import graph, for example `incremental: { rules: [{ input: 'templates/**', tests: 'tests/mail/**' }] }`. Paths are relative to the project root. Rules add edges. Without a verified Vitest graph, shared setup or custom resolution settings detected in project sources or JSON can widen any source change to the full suite, even when only one test directly imports the changed helper. New or missing files, changed test inventory, global inputs, unmapped changes or uncertain imports can force the entire suite.
 
-For a single non-browser Vitest project, the reporter reads the live Vite module graph from the test and setup roots. It records relative module links and configuration dependencies in a private file per invocation. The session checks the file inventory against the JSON results and snapshot before merging links into that suite's history. Partial runs retain previous links. The reporter can supply lifecycle metadata even on a version without an attempt list. A missing expected graph forces broad selection on changes and prevents portable export. Planning never evaluates the Vitest config a second time.
+For a single non-browser Vitest project, the reporter reads the live Vite module graph from the test and setup roots. It records relative module links and configuration dependencies in a private file per invocation. The session checks the file inventory against the JSON results and snapshot before merging links into that suite's history. Partial runs retain previous links. The reporter can supply lifecycle metadata even on a version without an attempt list. A missing expected graph forces full selection even without changes and prevents portable export. Planning never evaluates the Vitest config a second time.
 
 The Testfold config selected by the CLI, including a custom path passed with `-c`, remains a separate shared root. Its imported helpers can affect all tests through hooks even when a single test imports the same helper. The graph keeps the origin of `globalSetup` distinct from `setupFiles` for diagnostics. The planner combines Vite links with the previous and current import graphs, recorded reads, coverage and explicit rules. It excludes type-only links from the static runtime traversal. Vite can resolve a static alias but cannot establish the target of an arbitrary dynamic import or native require. The TypeScript parser records extended configurations even when their filenames do not contain `config`. Missing presets in a sibling tree outside the Vite inputs do not invalidate the active project.
 

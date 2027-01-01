@@ -221,7 +221,44 @@ export class Orchestrator {
     return results;
   }
 
+  private guardFailure(
+    suite: Suite,
+    notify: boolean,
+    hook: 'beforeSuite' | 'beforeReuse',
+    error: string,
+  ): SuiteResult {
+    const result: SuiteResult = {
+      name: suite.name,
+      passed: 0,
+      failed: 1,
+      skipped: 0,
+      duration: 0,
+      success: false,
+      failures: [{ testName: hook + ' Guard', filePath: '', error }],
+      resultFile: '',
+      logFile: '',
+      errorCategory: 'infra_error',
+    };
+    this.completed.push(result);
+    if (notify) for (const reporter of this.reporters) reporter.onSuiteComplete(suite, result);
+    return result;
+  }
+
   private async runSuite(suite: Suite, notify: boolean): Promise<SuiteResult> {
+    if (this.config.hooks?.beforeReuse && this.session?.reuses(suite)) {
+      let error: string | undefined;
+      try {
+        const guard = await this.observed(() => this.config.hooks!.beforeReuse!(suite));
+        if (guard !== undefined && guard?.ok !== true)
+          error = guard?.error || 'beforeReuse guard failed';
+      } catch {
+        error = 'beforeReuse guard threw';
+      }
+      if (error) {
+        this.session.invalidate(suite);
+        return this.guardFailure(suite, notify, 'beforeReuse', error);
+      }
+    }
     if (this.session && !this.session.active(suite)) {
       const result: SuiteResult = {
         name: suite.name,
@@ -249,25 +286,7 @@ export class Orchestrator {
         !guardResult.ok
       ) {
         const errorMsg = (guardResult as GuardResult).error ?? 'beforeSuite guard failed';
-        const result: SuiteResult = {
-          name: suite.name,
-          passed: 0,
-          failed: 1,
-          skipped: 0,
-          duration: 0,
-          success: false,
-          failures: [{ testName: 'beforeSuite Guard', filePath: '', error: errorMsg }],
-          logFile: '',
-          resultFile: '',
-          errorCategory: 'infra_error',
-        };
-        this.completed.push(result);
-        if (notify) {
-          for (const reporter of this.reporters) {
-            reporter.onSuiteComplete(suite, result);
-          }
-        }
-        return result;
+        return this.guardFailure(suite, notify, 'beforeSuite', errorMsg);
       }
     }
 
@@ -349,6 +368,11 @@ export class Orchestrator {
       env.TESTFOLD_RESULT_FILE = resultFile;
       env.TESTFOLD_ARTIFACTS_DIR = dirname(resultFile);
     }
+
+    // Command units include filtered invocations and wrappers. Preserve argv
+    // and require the reporter to confirm the final resolved configuration.
+    if (suite.type === 'vitest' && suite.incremental && suite.incremental.unit === 'command')
+      env.VITEST_FS_MODULE_CACHE = 'false';
 
     // Execute command with progress tracking
     const progress = createProgressCallback(suite.name, suite.type);
@@ -532,7 +556,11 @@ export class Orchestrator {
     switch (suite.type) {
       case 'vitest':
       case 'jest':
-        return new JestParser(usesVitest(suite), normalizeFileFilters(this.file).length > 0);
+        return new JestParser(
+          usesVitest(suite),
+          normalizeFileFilters(this.file).length > 0,
+          !!suite.incremental && suite.incremental.unit === 'command',
+        );
       case 'playwright':
         return new PlaywrightParser();
       case 'custom':

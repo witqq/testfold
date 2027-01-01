@@ -14,7 +14,7 @@ import {
   type Engine,
   type Policy,
 } from './engine.js';
-import { graphOptions, incorporateGraph } from './vite.js';
+import { graphOptions, incorporateGraph, transformOptions } from './vite.js';
 import {
   choose,
   snapshot,
@@ -115,6 +115,14 @@ function combine(results: SuiteResult[], selection: SuiteResult['selection']): S
   };
 }
 
+// Never expose coverage tokens or substitute the previous plan for results.
+function identity({ id, file, project, titles }: Check) {
+  return { id, file, project, titles };
+}
+function observation(t: Check) {
+  return { ...identity(t), status: t.status, known: t.known };
+}
+
 function flaky(test: Check, attempts = test.attempts) {
   return (
     test.status === 'passed' &&
@@ -187,7 +195,7 @@ export class Session {
         policy.adapter ||
         Object.values(s.environments ?? {}).some((env) => env.urlExtractor);
       const fingerprint = hash([
-        'config-v11-shared-reads',
+        'config-v13-command-resolution',
         callbacks && !portable ? this.instance : undefined,
         extra,
         s,
@@ -282,20 +290,20 @@ export class Session {
   report(s: Suite) {
     const job = this.jobs.get(s.name)!;
     const p = job.plan;
+    const selectedIds = p.selected && new Set(p.selected.map((t) => t.id));
+    const retained = selectedIds && job.previous?.tests.filter((t) => !selectedIds.has(t.id));
     return {
       reason: p.reason,
       cause: p.cause,
       indexing: job.adapter && !selected(this.options) ? this.indexing : undefined,
       rediscover: p.rediscover,
       reused: p.reused,
+      beforeReuse: p.reused && this.config.hooks?.beforeReuse ? true : undefined,
       skipped: p.skipped,
       selected: p.selected?.map((t) => t.id),
-      tests: p.selected?.map((t) => ({
-        id: t.id,
-        file: t.file,
-        project: t.project,
-        titles: t.titles,
-      })),
+      tests: p.selected?.map(identity),
+      reusedIds: retained?.filter((t) => t.status === 'passed').map((t) => t.id),
+      skippedIds: retained?.filter((t) => t.status === 'skipped').map((t) => t.id),
       executed: 0,
       flaky: [],
       attempts: {},
@@ -303,6 +311,9 @@ export class Session {
   }
   invalidate(s: Suite) {
     this.jobs.get(s.name)!.next = undefined;
+  }
+  reuses(s: Suite) {
+    return this.jobs.get(s.name)!.plan.reused > 0;
   }
   active(s: Suite) {
     return this.jobs.get(s.name)!.plan.selected?.length !== 0;
@@ -338,7 +349,11 @@ export class Session {
       const j = this.jobs.get(s.name)!;
       if (!this.active(s)) {
         // Publish newly observed shared inputs to reused suites as well.
-        if (j.previous && this.inputs && suites.some((x) => this.active(x))) {
+        if (
+          j.previous &&
+          this.inputs &&
+          (this.config.hooks?.beforeReuse || suites.some((x) => this.active(x)))
+        ) {
           j.seq = this.history!.begin(j.family, run, j.plan.reason);
           j.next = { ...j.previous, inputs: this.inputs };
         }
@@ -362,10 +377,17 @@ export class Session {
       j.seq = this.history!.begin(j.family, run, j.plan.reason);
     }
   }
-  async run(s: Suite, invoke: Invoke): Promise<SuiteResult> {
+  async run(s: Suite, runCommand: Invoke): Promise<SuiteResult> {
     const j = this.jobs.get(s.name)!;
     const safeArgs = j.policy.external || j.policy.retries !== undefined ? j.single! : [];
-    if (!j.seq || !j.adapter) return invoke(s, safeArgs);
+    if (!j.seq || !j.adapter) return runCommand(s, safeArgs);
+    // All recognized Vitest invocations need fresh transforms, including
+    // filters that bypass graph collection. Never rewrite opaque commands.
+    const transforms =
+      !j.policy.adapter && j.policy.unit !== 'command' && usesVitest(s)
+        ? transformOptions(this.cwd)
+        : [];
+    const invoke: Invoke = (target, args) => runCommand(target, [...args, ...transforms]);
     const adapter = j.adapter;
     if (selected(this.options)) {
       const result = await invoke(s, safeArgs);
@@ -383,6 +405,7 @@ export class Session {
       result.selection = {
         ...this.report(s),
         executed: checks.filter((t) => t.status !== 'skipped').length,
+        results: checks.map(observation),
         attempts: Object.fromEntries(checks.map((t) => [t.id, t.attempts])),
         attemptsFiles: [result.resultFile],
         flaky: checks.filter((t) => flaky(t)).map((t) => t.id),
@@ -395,6 +418,7 @@ export class Session {
     const attempts: Record<string, string[]> = Object.create(null);
     const results: SuiteResult[] = [];
     const actual = new Map<string, Check>();
+    const reported = new Map<string, Check>();
     const details = new Map<string, { name: string; file: string }>();
     const diagnoses = new Map<string, SuiteResult['failures'][number]>();
     const attemptsFiles: string[] = [];
@@ -442,7 +466,7 @@ export class Session {
       const result = await invoke(observed, [
         ...args,
         ...(retry ? j.single! : safeArgs),
-        ...(graph ? graphOptions(this.cwd, explicitJson) : []),
+        ...(graph && j.policy.unit !== 'command' ? graphOptions(explicitJson) : []),
       ]);
       attemptsFiles.push(result.resultFile);
       results.push(result);
@@ -466,9 +490,24 @@ export class Session {
       incorporateReads(observed.env.TESTFOLD_READ_EVENTS, state, checks);
       if (
         graph &&
-        (explicitJson || state.vitest || checks.some((t) => t.vitestReporter) || existsSync(graph))
+        (j.policy.unit === 'command' ||
+          explicitJson ||
+          state.vitest ||
+          checks.some((t) => t.vitestReporter) ||
+          existsSync(graph))
       )
         incorporateGraph(graph, state, checks);
+      for (const t of checks) {
+        // Name filters often emit skipped placeholders for unselected tests.
+        if (
+          t.status === 'skipped' &&
+          tests &&
+          !prepared?.discover &&
+          !tests.some((x) => x.id === t.id)
+        )
+          continue;
+        reported.set(t.id, t);
+      }
       const ran = checks.filter((t) => t.status !== 'skipped');
       executed +=
         ran.length || result.testResults?.filter((t) => t.status !== 'skipped').length || 0;
@@ -496,6 +535,9 @@ export class Session {
           error: 'Framework violated single-attempt policy',
         });
       }
+      // A suite can fail independently of all its assertions. No test ID
+      // would carry that failure into the next local or portable selection.
+      if (!result.success && !ran.some((t) => t.status === 'failed')) return false;
       if (result.errorCategory === 'infra_error' || result.errorCategory === 'timeout')
         return false;
       if (
@@ -626,6 +668,7 @@ export class Session {
       ...this.report(s),
       attempts,
       attemptsFiles,
+      results: [...reported.values()].map(observation),
       executed,
       flaky: ran.filter((t) => flaky(t, attempts[t.id])).map((t) => t.id),
     };

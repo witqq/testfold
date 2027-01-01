@@ -81,8 +81,12 @@ export default class Dependencies implements Reporter {
   }
 }
 
-export function graphOptions(cwd: string, explicitJson: boolean) {
-  const options = explicitJson ? ['--reporter=' + fileURLToPath(import.meta.url)] : [];
+export function graphOptions(explicitJson: boolean) {
+  return explicitJson ? ['--reporter=' + fileURLToPath(import.meta.url)] : [];
+}
+
+export function transformOptions(cwd: string) {
+  const options: string[] = [];
   // Vitest 5 can reuse a transform with old alias targets after an extended
   // tsconfig changes. A fresh graph needs fresh resolution on every worker.
   try {

@@ -34,13 +34,14 @@ interface JestAssertionResult {
   status: 'passed' | 'failed' | 'pending';
   duration: number | null;
   failureMessages: string[];
-  meta?: { testfoldVitest?: { directory: string; failed: boolean } };
+  meta?: { testfoldVitest?: { directory: string; failed: boolean; freshTransforms?: boolean } };
 }
 
 export class JestParser implements Parser {
   constructor(
     private readonly vitest = false,
     private readonly verifyFiles = false,
+    private readonly requireFreshTransforms = false,
   ) {}
   async parse(jsonPath: string, logPath?: string): Promise<ParseResult> {
     if (!existsSync(jsonPath)) {
@@ -110,12 +111,14 @@ export class JestParser implements Parser {
         typeof evidence.directory === 'string' &&
         isAbsolute(evidence.directory) &&
         typeof evidence.failed === 'boolean';
+      const stale = this.requireFreshTransforms && evidence?.freshTransforms !== true;
       if (verified) (fileDirectories[fileResult.name] ??= []).push(evidence.directory);
       const headings: string[] = stripAnsi(fileResult.message ?? '').match(/^ {2}● .*$/gmu) ?? [];
       const lifecycleFailure =
         headings.length > failedAssertion && headings.includes('  ● Test suite failed to run');
 
       if (
+        stale ||
         (fileResult.status === 'failed' && !failedAssertion) ||
         lifecycleFailure ||
         (this.vitest &&
@@ -126,8 +129,9 @@ export class JestParser implements Parser {
         failures.push({
           testName: 'Test Suite Crash',
           filePath: fileResult.name,
-          error:
-            this.vitest && !verified && !fileResult.message?.trim()
+          error: stale
+            ? 'Cannot verify fresh Vitest transforms. Disable fsModuleCache and load the current testfold/vitest reporter before JSON.'
+            : this.vitest && !verified && !fileResult.message?.trim()
               ? 'Missing Vitest evidence. Load testfold/vitest before JSON.'
               : this.crashMessage(fileResult.message, executionLog),
         });

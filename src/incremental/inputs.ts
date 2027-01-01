@@ -41,8 +41,19 @@ export interface Inputs {
 }
 const compilerConfig = /(^|\/)(?:ts|js)config(?:\.[^/]+)?\.json$/i;
 const source = /\.[cm]?[jt]sx?$/i;
-const globalInput =
-  /(^|\/)(?:\.env|.*config\b|.*lock\b|package\.json|Dockerfile|compose\.|.*setup\b|.*teardown\b|.*\.(?:test|spec)\.|.*\.d\.ts$)/i;
+const protectedInput =
+  /(^|\/)(?:\.env|.*config\b|.*lock\b|package\.json|Dockerfile|compose\.|.*setup\b|.*teardown\b|.*\.d\.ts$)/i;
+const globalInput = new RegExp(protectedInput.source + '|\\.(?:test|spec)\\.', 'i');
+// Brackets and parentheses are common in literal route filenames.
+// Only a star opts new declarations into pattern matching.
+function declaredMatch(file: string, pattern: string) {
+  return pattern.includes('*') ? matchesGlob(file, pattern) : file === pattern;
+}
+
+function ruleMatches(file: string, pattern: string) {
+  return file === pattern || matchesGlob(file, pattern);
+}
+
 function walk(
   cwd: string,
   artifacts: string | undefined,
@@ -140,6 +151,7 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
   // Extended configs need not contain "config" in their names. Use the
   // compiler's own JSONC and extends resolution, without scanning source trees.
   for (const f of Object.keys(files)) {
+    let compilerJson: unknown;
     if (compilerConfig.test(f)) {
       const ts = createRequire(import.meta.url)('typescript') as typeof import('typescript');
       const path = resolve(cwd, f);
@@ -151,6 +163,11 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
         {},
         path,
       );
+      // Use the compiler's JSONC result for settings as well. Retain the
+      // strict fallback for malformed inputs and non-compiler JSON files.
+      const diagnostics = (config as typeof config & { parseDiagnostics?: unknown[] })
+        .parseDiagnostics;
+      if (diagnostics?.length === 0) compilerJson = parsed.raw;
       const deps = (config.extendedSourceFiles ?? []).map((dep) =>
         relative(cwd, dep).split(sep).join('/'),
       );
@@ -165,7 +182,7 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
     if (!/\.jsonc?$/i.test(f) || /lock\.json$/.test(f) || f.startsWith('node_modules/')) continue;
     const content = readFileSync(resolve(cwd, f), 'utf8');
     try {
-      const json = JSON.parse(content);
+      const json = compilerJson ?? JSON.parse(content);
       const config = /(^|\/)package\.json$/.test(f)
         ? [json.jest, json.vitest, json.playwright]
         : json;
@@ -415,6 +432,14 @@ export function choose(
         (f) => inputs.files[f] !== before.files[f],
       ),
     );
+  const command = policy.unit === 'command';
+  if (
+    command &&
+    (state.pending.length ||
+      state.pendingFiles?.length ||
+      state.tests.some((t) => t.status !== 'passed'))
+  )
+    return full('Failed, skipped or unfinished command');
   const vite = state.vitest;
   for (const f of inputs.base) dirty.add(f);
   const rediscover = new Set<string>(state.pendingFiles);
@@ -423,13 +448,18 @@ export function choose(
     ...state.tests.filter((t) => t.status === 'failed').map((t) => t.id),
   ]);
   const reasons = chosen.size ? ['failed or unfinished'] : [];
+  if (state.missingViteGraph) return full('Incomplete Vitest dependency graph');
+  if (state.unresolvedRead)
+    return full('Unresolved filesystem read', { file: state.unresolvedRead });
+  if (state.incomplete) return full('Incomplete coverage');
   if (dirty.size) {
     if (before.sharedUnknown || inputs.sharedUnknown) return full('Incomplete Testfold reads');
     const common = [...(before.shared ?? []), ...(inputs.shared ?? [])].find((f) => dirty.has(f));
     if (
       !common &&
+      !policy.inputs?.length &&
+      !policy.independent?.length &&
       isolatedTests &&
-      !state.incomplete &&
       !vite &&
       [...dirty].every(
         (f) =>
@@ -438,7 +468,7 @@ export function choose(
           ![before, inputs].some((g) => Object.values(g.edges).some((list) => list.includes(f))) &&
           !state.reads[f]?.some((reader) => reader && reader !== f) &&
           !state.tests.some((t) => t.file !== f && state.hits[t.id]?.includes(f)) &&
-          !policy.rules?.some((r) => matchesGlob(f, r.input)),
+          !policy.rules?.some((r) => ruleMatches(f, r.input)),
       )
     ) {
       for (const t of state.tests)
@@ -448,9 +478,11 @@ export function choose(
         }
       reasons.push(...dirty);
     } else {
-      if (state.missingViteGraph) return full('Incomplete Vitest dependency graph');
       for (const graph of vite ? [] : [inputs, before]) {
         if (!graph.unknown.includes('shared-config')) continue;
+        // A command opts into declaring all its inputs. Stable resolver
+        // settings cannot by themselves invalidate an unrelated edit.
+        if (command && !Object.values(graph.settings ?? {}).includes('invalid JSON')) continue;
         const file = Object.keys(graph.settings ?? {}).find((f) => /\.jsonc?$/i.test(f));
         return full(
           'Shared setup or custom resolution',
@@ -458,13 +490,8 @@ export function choose(
         );
       }
 
-      if (state.unresolvedRead)
-        return full('Unresolved filesystem read', { file: state.unresolvedRead });
-      if (state.incomplete) return full('Incomplete coverage');
       const reach = new Map<string, Set<string>>();
-      function closure(root: string) {
-        if (reach.has(root)) return reach.get(root)!;
-        const seen = new Set([root]);
+      function expand(seen: Set<string>) {
         for (const f of seen) {
           if (vite && Object.hasOwn(vite.edges, f)) for (const dep of vite.edges[f]!) seen.add(dep);
           for (const graph of [before, inputs])
@@ -474,28 +501,49 @@ export function choose(
                 seen.add(dep);
               }
         }
+        return seen;
+      }
+      function closure(root: string) {
+        if (reach.has(root)) return reach.get(root)!;
+        const seen = expand(new Set([root]));
         reach.set(root, seen);
         return seen;
       }
+      // Expand all declared roots together. A broad input glob may cover
+      // thousands of modules with overlapping dependency trees.
+      const declared = policy.inputs?.length
+        ? expand(
+            new Set(
+              Object.keys(inputs.files).filter((f) =>
+                policy.inputs!.some((pattern) => declaredMatch(f, pattern)),
+              ),
+            ),
+          )
+        : undefined;
+      const own = [...dirty].find((f) => declared?.has(f));
+      if (own) return full('Declared suite input', { file: own });
       const tests = new Set(state.tests.map((t) => t.file));
       const roots = state.tests.map((t) => [t.file, ...(state.hits[t.id] ?? [])].map(closure));
       const traversed = new Set<string>();
       for (const members of reach.values()) for (const file of members) traversed.add(file);
-      // Only the running Vitest project knows which of the workspace's many
-      // config files, aliases and setup modules actually participated.
-      if (vite) {
+      // Compiler presets can have arbitrary names. Their recorded edges
+      // outrank independence even when there is no Vite project.
+      if (vite || command || policy.independent?.length) {
         for (const file of Object.keys(inputs.files).filter((f) => compilerConfig.test(f))) {
           // A sibling application can inherit an unavailable compiler preset.
           // Only ancestor configs of Vite inputs can affect their transforms.
           const directory = file.slice(0, file.lastIndexOf('/') + 1);
           if (
             (inputs.unknown.includes(file) || before.unknown.includes(file)) &&
-            [...Object.keys(vite.edges), ...vite.config].some((f) => f.startsWith(directory))
+            (!vite ||
+              [...Object.keys(vite.edges), ...vite.config].some((f) => f.startsWith(directory)))
           )
             return full('Unresolved compiler configuration', { file });
           const dependency = [...dirty].find((changed) => closure(file).has(changed));
           if (dependency) return full('Compiler configuration changed', { file, dependency });
         }
+      }
+      if (vite) {
         for (const file of vite.config) {
           if (dirty.has(file)) return full('Vitest configuration changed', { file });
         }
@@ -513,7 +561,7 @@ export function choose(
         (f) =>
           (vite
             ? !runnerConfig && f.startsWith('test-runner.config.')
-            : globalInput.test(f) || !traversed.has(f)) &&
+            : globalInput.test(f) || (!command && !traversed.has(f))) &&
           source.test(f) &&
           !tests.has(f) &&
           !/(test|spec)\.[cm]?[jt]sx?$/.test(f),
@@ -550,8 +598,12 @@ export function choose(
           if (dependency) return full('Unresolved Vitest setup', { file, dependency });
         }
       }
+      if (declared) {
+        const dep = [...declared].find((f) => unresolved.has(f));
+        if (dep) return full('Unresolved suite input', { file: dep });
+      }
       const setting = [...unresolved].find((x) => x.startsWith('settings:'));
-      if (setting) {
+      if (setting && !command) {
         const file = setting.slice('settings:'.length);
         return full('Shared framework settings', {
           file,
@@ -575,10 +627,19 @@ export function choose(
         }
       }
       for (const file of dirty) {
+        // Only existing unrelated files can be excluded. Preserve known
+        // readers, even if another declaration calls their input independent.
+        const independent =
+          !protectedInput.test(file) &&
+          !tests.has(file) &&
+          !policy.rules?.some((rule) => ruleMatches(file, rule.input)) &&
+          policy.independent?.some((pattern) => declaredMatch(file, pattern));
         if (
           !Object.hasOwn(before.files, file) ||
           !Object.hasOwn(inputs.files, file) ||
-          ((globalInput.test(file) || tests.has(file)) && !(vite && tests.has(file)))
+          ((globalInput.test(file) || tests.has(file)) &&
+            !(vite && tests.has(file)) &&
+            !independent)
         )
           return full('Inventory or global input: ' + file, { file });
         const readers = Object.hasOwn(state.reads, file) ? state.reads[file]! : [];
@@ -595,18 +656,23 @@ export function choose(
             runtime.has(i) ||
             roots[i]!.some((s) => s.has(file)) ||
             policy.rules?.some(
-              (rule) => matchesGlob(file, rule.input) && matchesGlob(t.file, rule.tests),
+              (rule) => ruleMatches(file, rule.input) && ruleMatches(t.file, rule.tests),
             ),
         );
+        if (!matched.length && independent) {
+          reasons.push('Independent input: ' + file);
+          continue;
+        }
         if (!matched.length || matched.some((t) => t.status === 'skipped'))
           return full('Unknown impact: ' + file, { file });
+        if (command) return full('Command dependency changed', { file });
         for (const t of matched) {
           chosen.add(t.id);
           if (
             (readers.length > 0 && runtime.has(state.tests.indexOf(t))) ||
             closure(t.file).has(file) ||
             policy.rules?.some(
-              (rule) => matchesGlob(file, rule.input) && matchesGlob(t.file, rule.tests),
+              (rule) => ruleMatches(file, rule.input) && ruleMatches(t.file, rule.tests),
             )
           )
             rediscover.add(t.file);

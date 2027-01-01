@@ -118,6 +118,101 @@ beforeEach(({task})=>{appendFileSync('out/calls',task.name+'\\n')})`,
   write('shared.ts', 'export const shared=2');
   assert.equal(cli('--plan').cause.dependency, 'shared.ts');
   assert.deepEqual(cli().calls, all);
+  const three = read('three.test.ts');
+  const isolated = { ...config, suites: [{ ...config.suites[0] }] };
+  isolated.suites[0].incremental = {
+    inputs: ['bootstrap.ts', '[id].json'],
+    independent: [
+      '[id].json',
+      '[key].txt',
+      'foreign.test.ts',
+      'one.ts',
+      'fixture.json',
+      '*.yaml',
+      'leaf.ts',
+    ],
+    rules: [{ input: 'rule.yaml', tests: 'three.test.ts' }],
+  };
+  write('test-runner.config.mjs', 'export default ' + JSON.stringify(isolated));
+  write('vitest.config.ts', aliases.replace('test:{', "test:{exclude:['foreign.test.ts'],"));
+  write('bootstrap.ts', "import './leaf'");
+  write('leaf.ts', 'export default 1');
+  write('rule.yaml', 'value: 1');
+  write('unknown.txt', 'a');
+  for (const file of ['[id].json', '[key].txt', 'k.txt']) write(file, '{}');
+  write('fixture.json', '{}');
+  write('foreign.test.ts', header + "test('foreign',()=>{})");
+  write(
+    'three.test.ts',
+    header +
+      "test.each([1,2])('case %i',async()=>{(await import('node:fs')).readFileSync('fixture.json')});test.skip('pending',()=>{})",
+  );
+  const full = cli('--full');
+  write('[id].json', '{"new":true}');
+  assert.equal(cli('--plan').reason, 'Declared suite input');
+  write('[id].json', '{}');
+  write('k.txt', 'changed');
+  assert.equal(cli('--plan').reused, 0);
+  write('k.txt', '{}');
+  write('[key].txt', 'edited');
+  assert.equal(cli('--plan').reused, 4);
+  const passed = full.results.filter((t) => t.status === 'passed');
+  assert.equal(passed.length, 4);
+  assert.equal(full.results.length, 5);
+  for (const item of passed) assert.deepEqual(full.attempts[item.id], ['passed']);
+  write('foreign.test.ts', header + "test('foreign changed',()=>{})");
+  const reused = cli();
+  assert.deepEqual(reused.calls, []);
+  assert.deepEqual(reused.reusedIds.sort(), passed.map((t) => t.id).sort());
+  assert.deepEqual(
+    reused.skippedIds,
+    full.results.filter((t) => t.status === 'skipped').map((t) => t.id),
+  );
+  write('foreign.test.ts', header + "test('foreign again',()=>{})");
+  write('one.ts', 'export const value=1 // mixed');
+  assert.equal(cli('--plan').reused, 2);
+  const mixed = cli();
+  assert.deepEqual(mixed.calls, ['reader', 'unit']);
+  const oracle = cli('--full');
+  const expected = oracle.results.filter((t) => ['one.test.ts', 'two.test.ts'].includes(t.file));
+  assert.equal(expected.length, 2);
+  const byId = (a, b) => a.id.localeCompare(b.id);
+  assert.deepEqual(mixed.results.sort(byId), expected.sort(byId));
+  // A skipped reader cannot prove independence. Remove it for exact selection.
+  write('rule.yaml', 'value: 2');
+  assert.equal(cli('--plan').reused, 0);
+  write('three.test.ts', read('three.test.ts').split(';test.skip')[0]);
+  cli('--full');
+  for (const name of ['rule.yaml', 'fixture.json']) {
+    write(name, '{"x":1}');
+    assert.deepEqual(cli().calls, ['case 1', 'case 2']);
+  }
+  write('leaf.ts', 'export default 2');
+  assert.equal(cli('--plan').reason, 'Declared suite input');
+  write('leaf.ts', 'export default 1');
+  write('unknown.txt', 'b');
+  assert.equal(cli('--plan').reused, 0);
+  write('unknown.txt', 'a');
+  write('added.yaml', 'a');
+  assert.equal(cli('--plan').reused, 0);
+  rmSync(join(cwd, 'added.yaml'));
+  rmSync(join(cwd, 'rule.yaml'));
+  assert.equal(cli('--plan').reused, 0);
+  for (const f of [
+    '[id].json',
+    '[key].txt',
+    'k.txt',
+    'foreign.test.ts',
+    'leaf.ts',
+    'bootstrap.ts',
+    'fixture.json',
+    'unknown.txt',
+  ])
+    rmSync(join(cwd, f));
+  write('vitest.config.ts', aliases);
+  write('test-runner.config.mjs', 'export default ' + JSON.stringify(config));
+  write('three.test.ts', three);
+  cli('--full');
   write('one.test.ts', main + ";test('new',()=>expect(1).toBe(2))");
   const red = cli('--explain', 2);
   assert.deepEqual(red.calls, ['new', 'unit']);
@@ -227,6 +322,7 @@ beforeEach(({task})=>{appendFileSync('out/calls',task.name+'\\n')})`,
   );
   write('one.test.ts', main.replace('@math/one', './one'));
   assert.equal(cli('--full').executed, 3);
+  assert.match(cli('--plan').reason, /Incomplete Vitest dependency graph/);
   write('one.ts', 'export const value=1 // no project evidence');
   assert.match(cli('--plan').reason, /Incomplete Vitest dependency graph/);
   // Configured reporter with lifecycle evidence only, as in Vitest 5.0.
@@ -262,6 +358,127 @@ beforeEach(({task})=>{appendFileSync('out/calls',task.name+'\\n')})`,
   });
   assert.equal(incomplete.exitCode, 0);
   assert(!existsSync(join(incomplete.runDir, 'portable.json')));
+
+  // Whole-command Vitest groups keep their configured reporter and discovery.
+  write(
+    'vitest.config.ts',
+    `import Attempts from '../../dist/incremental/vitest.js';
+    export default {test:{reporters:[new Attempts(),['json',{outputFile:process.env.TESTFOLD_RESULT_FILE}]]}}`,
+  );
+  // The reporter is outside the project until copied into the fixture.
+  for (const f of ['vitest.js', 'vite.js']) cpSync(resolve('dist/incremental', f), join(cwd, f));
+  write('elsewhere.txt', 'one');
+  const group = {
+    ...implicit,
+    incremental: {
+      unit: 'command',
+      inputs: ['shared.ts'],
+      independent: ['elsewhere.txt', 'one.ts'],
+    },
+  };
+  write(
+    'test-runner.config.mjs',
+    'export default ' + JSON.stringify({ ...config, suites: [group] }),
+  );
+  cli('--full');
+  assert.equal(cli('--plan').reason, 'Incomplete Vitest dependency graph');
+  write(
+    'vitest.config.ts',
+    read('vitest.config.ts').replace('../../dist/incremental/vitest.js', './vitest.js'),
+  );
+  const grouped = cli('--full');
+  write('elsewhere.txt', 'two');
+  const reuse = cli();
+  assert.equal(reuse.reused, 3, JSON.stringify(reuse));
+  write('one.ts', 'export const value=1 // group');
+  assert.deepEqual(Object.keys(cli().attempts).sort(), Object.keys(grouped.attempts).sort());
+  // A full command must load the new alias even when a previous
+  // transform and an explicit environment value would keep the old one.
+  const single = read('vitest.config.ts');
+  const plain = read('one.test.ts');
+  const originalCompiler = read('tsconfig.json');
+  const reports = single.replace(
+    'export default {test:',
+    'export default {resolve:{tsconfigPaths:true},test:',
+  );
+  write('vitest.config.ts', reports);
+  write('one.test.ts', main);
+  write('tsconfig.json', '{"extends":"./mapping.json"}');
+  write('mapping.json', '{"compilerOptions":{"paths":{"@math/one":["./one.ts"]}}}');
+  write('alternate.ts', 'export const value=2');
+  write(
+    'test-runner.config.mjs',
+    'export default ' +
+      JSON.stringify({
+        ...config,
+        suites: [{ ...group, env: { VITEST_FS_MODULE_CACHE: 'true' } }],
+      }),
+  );
+  const initialGroup = cli('--full');
+  write('mapping.json', '{"compilerOptions":{"paths":{"@math/one":["./alternate.ts"]}}}');
+  assert.equal(cli('--plan').cause.dependency, 'mapping.json');
+  const changed = cli('--explain', 1);
+  const failedId = changed.results.find((t) => t.status === 'failed').id;
+  assert(initialGroup.results.some((t) => t.id === failedId && t.status === 'passed'));
+  assert.deepEqual(changed.attempts, cli('--full', 1).attempts);
+  assert.deepEqual(Object.keys(cli('--explain', 1, '--file', 'one.test.ts').attempts), [failedId]);
+  write('mapping.json', '{"compilerOptions":{"paths":{"@math/one":["./one.ts"]}}}');
+  assert.deepEqual(cli('--explain', 0, '--failed').attempts, initialGroup.attempts);
+  write('vitest.config.ts', reports.replace('reporters:', 'fsModuleCache:true,reporters:'));
+  cli('--full', 2);
+  assert.equal(cli('--plan').reused, 0);
+  // Explicit filters bypass graph capture but must still resolve fresh aliases.
+  write('vitest.config.ts', reports);
+  write(
+    'test-runner.config.mjs',
+    'export default ' + JSON.stringify({ ...config, suites: [implicit] }),
+  );
+  const filtered = (code, ...args) =>
+    cli('--explain', code, ...args).results.find((t) => t.id === failedId);
+  const file = ['--file', 'one.test.ts'];
+  assert.equal(filtered(0, ...file).status, 'passed');
+  write('mapping.json', '{"compilerOptions":{"paths":{"@math/one":["./alternate.ts"]}}}');
+  assert.equal(filtered(1, ...file).status, 'failed');
+  assert.equal(filtered(1, '--grep', 'unit').status, 'failed');
+  assert.equal(filtered(1, '--', 'one.test.ts').status, 'failed');
+  assert.equal(cli('--full', 1).results.find((t) => t.id === failedId).status, 'failed');
+  write('mapping.json', '{"compilerOptions":{"paths":{"@math/one":["./one.ts"]}}}');
+  assert.equal(filtered(0, ...file).status, 'passed');
+  write('one.test.ts', plain);
+  write('vitest.config.ts', single);
+  write('tsconfig.json', originalCompiler);
+  write('alternate.ts', 'export const value=1');
+  const guarded = [];
+  let allowed = true;
+  const guardedRunner = new TestRunner(
+    {
+      ...config,
+      suites: [implicit],
+      hooks: {
+        async beforeReuse(s) {
+          guarded.push(s.name);
+          return { ok: allowed };
+        },
+      },
+    },
+    cwd,
+  );
+  const runGuard = (options) => guardedRunner.run(undefined, options);
+  assert.equal((await runGuard({ full: true })).exitCode, 0);
+  write('one.ts', 'export const value=1 // guarded');
+  const partial = await runGuard();
+  assert.equal(partial.exitCode, 0);
+  assert.equal(partial.suites[0].selection.executed, 1);
+  assert.equal(partial.suites[0].selection.reusedIds.length, 2);
+  allowed = false;
+  write('one.ts', 'export const value=1 // rejected');
+  const rejected = await runGuard();
+  assert.equal(rejected.exitCode, 2);
+  assert(!rejected.suites[0].selection?.reusedIds?.length);
+  const resumed = await runGuard({ failed: true });
+  assert.equal(resumed.suites[0].selection.executed, 3);
+  assert.equal(resumed.exitCode, 0);
+  assert.deepEqual(guarded, ['math', 'math']);
 
   // Changing the input of a Testfold hook affects even tests with no direct import.
   write('vitest.config.ts', 'export default {}');
