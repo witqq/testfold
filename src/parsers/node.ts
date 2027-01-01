@@ -56,7 +56,7 @@ export default async function* report(events: AsyncIterable<TestEvent>) {
   if (
     summary.counts.tests !== tests.length + synthetic ||
     registered !== tests.length ||
-    !tests.length
+    (!tests.length && !synthetic)
   ) {
     yield JSON.stringify({
       success: false,
@@ -78,6 +78,7 @@ export default async function* report(events: AsyncIterable<TestEvent>) {
   const { passed, skipped, todo, cancelled } = summary.counts;
   const failed = tests.filter((t) => t.status === 'failed').length;
   const result: ParseResult = {
+    filteredOut: filtered && !tests.length && synthetic > 0,
     passed: passed - synthetic,
     failed,
     skipped: skipped + todo,

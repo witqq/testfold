@@ -48,6 +48,7 @@ export class JsonReporter implements Reporter {
         selection: s.selection,
         errorCategory: s.errorCategory,
         processes: s.processes,
+        filteredOut: s.filteredOut,
         testFiles: s.testFiles,
         passed: s.passed,
         failed: s.failed,

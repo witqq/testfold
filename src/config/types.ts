@@ -126,6 +126,8 @@ export interface TestResult {
 }
 
 export interface SuiteResult {
+  /** A group name filter excluded this entire suite. */
+  filteredOut?: boolean;
   selection?: {
     reason: string;
     changedEnvironment?: string[];

@@ -44,6 +44,7 @@ export interface OrchestratorOptions {
   envFileVars?: Record<string, string>;
   /** Grep pattern to filter tests by name */
   grep?: string;
+  grepGroups?: string[][];
   /** Grep-invert pattern to exclude tests by name */
   grepInvert?: string;
   /** Filter by one or more test file paths */
@@ -61,6 +62,7 @@ export class Orchestrator {
   private passThrough: string[];
   private envFileVars: Record<string, string>;
   private grep?: string;
+  private grepGroups: string[][];
   private grepInvert?: string;
   private file?: string | string[];
 
@@ -74,6 +76,7 @@ export class Orchestrator {
     this.passThrough = options.passThrough ?? [];
     this.envFileVars = options.envFileVars ?? {};
     this.grep = options.grep;
+    this.grepGroups = options.grepGroups ?? [];
     this.grepInvert = options.grepInvert;
     this.file = options.file;
   }
@@ -110,7 +113,7 @@ export class Orchestrator {
     // With --file filters, suite results are reported only after every suite has
     // finished, because an unmatched filter can be judged only across all of them.
     const fileFilters = normalizeFileFilters(this.file);
-    const notifyPerSuite = fileFilters.length === 0;
+    const notifyPerSuite = fileFilters.length === 0 && !this.grepGroups.length;
 
     // Execute suites
     const results = this.config.parallel
@@ -118,7 +121,20 @@ export class Orchestrator {
       : await this.runSequential(suitesToRun, notifyPerSuite);
 
     if (!notifyPerSuite) {
-      this.applyFileFilterCoverage(fileFilters, suitesToRun, results);
+      if (fileFilters.length) this.applyFileFilterCoverage(fileFilters, suitesToRun, results);
+      for (const group of this.grepGroups) {
+        const members = results.filter((r) => group.includes(r.name.toLowerCase()));
+        if (members.length && members.every((r) => r.filteredOut && r.success)) {
+          const target = members[0]!;
+          target.success = false;
+          target.errorCategory = 'infra_error';
+          target.failures.push({
+            testName: 'Unmatched name filter',
+            filePath: '',
+            error: 'No test matched --grep in ' + members.map((r) => r.name).join(', '),
+          });
+        }
+      }
       results.forEach((result, index) => {
         const suite = suitesToRun[index];
         if (!suite) return;
@@ -522,7 +538,24 @@ export class Orchestrator {
       errorCategory = errorCategory === 'timeout' ? 'timeout' : 'infra_error';
       completionErrors.push('Parser reported unsuccessful framework completion');
     }
-    if (parseResult.passed + parseResult.failed === 0 && parseResult.success) {
+    // Scope an explicit group grep across its members. Never excuse an empty
+    // file, an actual skipped match, a bad exit or failed lifecycle evidence.
+    const grouped =
+      this.grep && this.grepGroups.some((group) => group.includes(suite.name.toLowerCase()));
+    const pattern = grouped ? new RegExp(this.grep!, 'i') : undefined;
+    const filteredOut =
+      !!pattern &&
+      errorCategory === 'none' &&
+      parseResult.success &&
+      !parseResult.failures.length &&
+      !parseResult.passed &&
+      !parseResult.failed &&
+      ((suite.type === 'node' && parseResult.filteredOut === true) ||
+        ((suite.type === 'jest' || suite.type === 'vitest') &&
+          parseResult.skipped > 0 &&
+          parseResult.testResults?.length === parseResult.skipped &&
+          parseResult.testResults.every((t) => t.status === 'skipped' && !pattern.test(t.name))));
+    if (!filteredOut && parseResult.passed + parseResult.failed === 0 && parseResult.success) {
       errorCategory = errorCategory === 'timeout' ? 'timeout' : 'infra_error';
       completionErrors.push('Framework reported no executed assertions');
     }
@@ -531,6 +564,7 @@ export class Orchestrator {
     }
     const result: SuiteResult = {
       name: suite.name,
+      ...(filteredOut ? { filteredOut: true } : {}),
       passed: parseResult.passed,
       failed: parseResult.failed,
       skipped: parseResult.skipped,
@@ -543,7 +577,7 @@ export class Orchestrator {
         !execResult.signal &&
         parseResult.failed === 0 &&
         parseResult.success &&
-        parseResult.passed > 0 &&
+        (parseResult.passed > 0 || filteredOut) &&
         errorCategory === 'none',
       failures: [
         ...parseResult.failures,
@@ -592,7 +626,7 @@ export class Orchestrator {
       case 'jest':
         return new JestParser(
           usesVitest(suite),
-          normalizeFileFilters(this.file).length > 0,
+          normalizeFileFilters(this.file).length > 0 || this.grepGroups.length > 0,
           !!suite.incremental && suite.incremental.unit === 'command',
         );
       case 'playwright':

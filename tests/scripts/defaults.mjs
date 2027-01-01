@@ -143,7 +143,7 @@ try {
   write('other.test.js', source.replace('toBe(1)', 'toBe(2)'));
   run(1);
   write('other.test.js', source);
-  write('second.test.js', source);
+  write('second.test.js', source.replace("'case'", "'other'"));
   const spec = {
     parallel: false,
     groups: { fast: ['one', 'two'] },
@@ -203,7 +203,16 @@ try {
     ['two'],
   );
   run(2, 'fast', '-f', 'other.test.js', '-f', 'absent');
+  const grouped = run(0, 'fast', '-g', '^case$').suites;
+  assert.equal(grouped[0].passed, 1);
+  assert.equal(grouped[1].filteredOut, true);
   run(2, 'fast', '-g', 'no-matches');
+  write('other.test.js', source.replace('toBe(1)', 'toBe(2)'));
+  run(1, 'fast', '-g', '^case$');
+  write('other.test.js', source);
+  write('second.test.js', "throw Error('broken setup')");
+  run(2, 'fast', '-g', '^case$');
+  write('second.test.js', source.replace("'case'", "'other'"));
   env.MODE = 'sensitive-value';
   const plan = run(0, 'fast', '--plan');
   assert.match(plan.stderr, /Declared environment changed.*MODE/);

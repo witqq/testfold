@@ -8,6 +8,7 @@ import type { ErrorCategory, FailureDetail, TestResult } from '../config/types.j
 export type { TestResult };
 
 export interface ParseResult {
+  filteredOut?: boolean;
   passed: number;
   failed: number;
   skipped: number;

@@ -494,6 +494,10 @@ Returning `void` or `undefined` is treated as success (backward compatible).
 
 ### File Filters
 
+With a named group, `--grep` can match a test in one member while another member reports only nonmatching cases. Testfold records the latter as `filteredOut` when the framework supplies sufficient evidence. A group with no matches fails with exit 2. Empty files, missing reports, setup errors and interrupted processes still fail. An assertion failure remains exit 1 unless an infrastructure error or timeout also occurred.
+
+When every selected suite is a Vitest partition with `files`, positional paths after `--` are routed like `--file` if the tail contains only paths. Use explicit `--file` when also passing engine flags.
+
 Vitest matches literal path substrings without regard to case, relative to each project's discovery directory (`dir` or `root`). For example, `--file ADMIN.TEST.TS` can match `admin.test.ts`, while `--file admin.test.ts$` searches for a literal dollar sign. Set `type: 'vitest'` for wrapped commands. A Vitest file error such as a failed `afterAll` blocks retries even if an assertion also failed.
 
 For Vitest 5, enable `test.includeTaskLocation` in the Vitest config to select a declaration by line. Pass a full relative or absolute filename, for example `testfold components --file tests/lines.test.ts:2 --file tests/lines.test.ts:4`. The API accepts the same strings in `file`. Vitest selects the lines. Testfold checks the reported filename without the final numeric suffix. In a custom guard compare filenames to `result.testFiles` and leave line selection to Vitest. Ranges such as `:2-4` are unsupported.

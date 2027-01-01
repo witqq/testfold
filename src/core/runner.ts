@@ -209,6 +209,12 @@ export class TestRunner {
           passThrough: options.passThrough,
           envFileVars,
           grep: options.grep,
+          grepGroups: options.grep
+            ? (suiteNames ?? []).flatMap((name) => {
+                const members = this.config.groups?.[name];
+                return Array.isArray(members) ? [members.map((m) => m.toLowerCase())] : [];
+              })
+            : [],
           grepInvert: options.grepInvert,
           file: options.file,
         });
