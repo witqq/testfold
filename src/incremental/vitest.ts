@@ -19,7 +19,7 @@ export default class Attempts implements Reporter {
           // Vitest 5.0 has lifecycle metadata but no attempt list. Leave
           // attempts unknown so the adapter cannot authorize another retry.
           testfoldAttempts: test.attempts?.().map((a) => a.state),
-          testfoldVitest: { directory, failed },
+          testfoldVitest: { directory, failed, freshTransforms: config.fsModuleCache === false },
         });
       }
     }

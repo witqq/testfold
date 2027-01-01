@@ -369,6 +369,11 @@ export class Orchestrator {
       env.TESTFOLD_ARTIFACTS_DIR = dirname(resultFile);
     }
 
+    // Command units include filtered invocations and wrappers. Preserve argv
+    // and require the reporter to confirm the final resolved configuration.
+    if (suite.type === 'vitest' && suite.incremental && suite.incremental.unit === 'command')
+      env.VITEST_FS_MODULE_CACHE = 'false';
+
     // Execute command with progress tracking
     const progress = createProgressCallback(suite.name, suite.type);
     const execResult = await executeCommand(suite, {
@@ -551,7 +556,11 @@ export class Orchestrator {
     switch (suite.type) {
       case 'vitest':
       case 'jest':
-        return new JestParser(usesVitest(suite), normalizeFileFilters(this.file).length > 0);
+        return new JestParser(
+          usesVitest(suite),
+          normalizeFileFilters(this.file).length > 0,
+          !!suite.incremental && suite.incremental.unit === 'command',
+        );
       case 'playwright':
         return new PlaywrightParser();
       case 'custom':

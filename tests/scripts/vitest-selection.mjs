@@ -392,6 +392,45 @@ beforeEach(({task})=>{appendFileSync('out/calls',task.name+'\\n')})`,
   assert.equal(reuse.reused, 3, JSON.stringify(reuse));
   write('one.ts', 'export const value=1 // group');
   assert.deepEqual(Object.keys(cli().attempts).sort(), Object.keys(grouped.attempts).sort());
+  // A full command must load the new alias even when a previous
+  // transform and an explicit environment value would keep the old one.
+  const single = read('vitest.config.ts');
+  const plain = read('one.test.ts');
+  const originalCompiler = read('tsconfig.json');
+  const reports = single.replace(
+    'export default {test:',
+    'export default {resolve:{tsconfigPaths:true},test:',
+  );
+  write('vitest.config.ts', reports);
+  write('one.test.ts', main);
+  write('tsconfig.json', '{"extends":"./mapping.json"}');
+  write('mapping.json', '{"compilerOptions":{"paths":{"@math/one":["./one.ts"]}}}');
+  write('alternate.ts', 'export const value=2');
+  write(
+    'test-runner.config.mjs',
+    'export default ' +
+      JSON.stringify({
+        ...config,
+        suites: [{ ...group, env: { VITEST_FS_MODULE_CACHE: 'true' } }],
+      }),
+  );
+  const initialGroup = cli('--full');
+  write('mapping.json', '{"compilerOptions":{"paths":{"@math/one":["./alternate.ts"]}}}');
+  assert.equal(cli('--plan').cause.dependency, 'mapping.json');
+  const changed = cli('--explain', 1);
+  const failedId = changed.results.find((t) => t.status === 'failed').id;
+  assert(initialGroup.results.some((t) => t.id === failedId && t.status === 'passed'));
+  assert.deepEqual(changed.attempts, cli('--full', 1).attempts);
+  assert.deepEqual(Object.keys(cli('--explain', 1, '--file', 'one.test.ts').attempts), [failedId]);
+  write('mapping.json', '{"compilerOptions":{"paths":{"@math/one":["./one.ts"]}}}');
+  assert.deepEqual(cli('--explain', 0, '--failed').attempts, initialGroup.attempts);
+  write('vitest.config.ts', reports.replace('reporters:', 'fsModuleCache:true,reporters:'));
+  cli('--full', 2);
+  assert.equal(cli('--plan').reused, 0);
+  write('one.test.ts', plain);
+  write('vitest.config.ts', single);
+  write('tsconfig.json', originalCompiler);
+  write('alternate.ts', 'export const value=1');
   const guarded = [];
   let allowed = true;
   const guardedRunner = new TestRunner(

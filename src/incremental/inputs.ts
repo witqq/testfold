@@ -526,21 +526,24 @@ export function choose(
       const roots = state.tests.map((t) => [t.file, ...(state.hits[t.id] ?? [])].map(closure));
       const traversed = new Set<string>();
       for (const members of reach.values()) for (const file of members) traversed.add(file);
-      // Only the running Vitest project knows which of the workspace's many
-      // config files, aliases and setup modules actually participated.
-      if (vite) {
+      // Compiler presets can have arbitrary names. Their recorded edges
+      // outrank independence even when there is no Vite project.
+      if (vite || command || policy.independent?.length) {
         for (const file of Object.keys(inputs.files).filter((f) => compilerConfig.test(f))) {
           // A sibling application can inherit an unavailable compiler preset.
           // Only ancestor configs of Vite inputs can affect their transforms.
           const directory = file.slice(0, file.lastIndexOf('/') + 1);
           if (
             (inputs.unknown.includes(file) || before.unknown.includes(file)) &&
-            [...Object.keys(vite.edges), ...vite.config].some((f) => f.startsWith(directory))
+            (!vite ||
+              [...Object.keys(vite.edges), ...vite.config].some((f) => f.startsWith(directory)))
           )
             return full('Unresolved compiler configuration', { file });
           const dependency = [...dirty].find((changed) => closure(file).has(changed));
           if (dependency) return full('Compiler configuration changed', { file, dependency });
         }
+      }
+      if (vite) {
         for (const file of vite.config) {
           if (dirty.has(file)) return full('Vitest configuration changed', { file });
         }

@@ -1,6 +1,8 @@
 import { performance } from 'node:perf_hooks';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { setTimeout as delay } from 'node:timers/promises';
+import { once } from 'node:events';
+import { spawn, spawnSync } from 'node:child_process';
 import {
   existsSync,
   cpSync,
@@ -225,6 +227,102 @@ try {
   assert.equal(moved.exitCode, 0);
   assert.equal(moved.suites.length, 2);
   assert(moved.suites.every((s) => s.selection.reused === 2));
+  // A preset remains shared even when an independent glob matches its name.
+  write('tsconfig.json', '{"extends":"./mapping.json"}');
+  write('mapping.json', '{"compilerOptions":{"paths":{"@x/*":["src/*"]}}}');
+  cli(0, ['--full']);
+  write('mapping.json', '{"compilerOptions":{"paths":{"@x/*":["new/*"]}}}');
+  for (const plan of cli(0, ['--plan'])) {
+    assert.equal(plan.cause.dependency, 'mapping.json');
+    assert.equal(plan.reused, 0);
+  }
+  assert.equal(cli(0).log, both);
+
+  // Exercise cross-suite effects in one generation, including a partial graph.
+  write('vitest.config.ts', "export default {test:{include:['unit/*.test.ts']}}");
+  mkdirSync(join(cwd, 'unit'));
+  for (const id of ['left', 'right']) {
+    write(id + '.txt', 'one');
+    write(
+      'unit/' + id + '.test.ts',
+      `import {test} from 'vitest';import {readFileSync,appendFileSync} from 'node:fs';
+     test('${id}',()=>{readFileSync('${id}.txt');appendFileSync('out/log','${id} ')})`,
+    );
+  }
+  const commands = [suite('a'), suite('b')];
+  const vitest = {
+    name: 'unit',
+    type: 'vitest',
+    command:
+      'node ../../node_modules/vitest/vitest.mjs run --reporter=json --outputFile="$TESTFOLD_RESULT_FILE"',
+    resultFile: 'unit.json',
+    incremental: { independent: ['other.test.ts', '*.txt'] },
+  };
+  const runner = new TestRunner(
+    {
+      ...config,
+      suites: [...commands, vitest],
+      hooks: {
+        async beforeAll() {
+          write('out/started', 'yes');
+        },
+      },
+    },
+    cwd,
+  );
+  async function combined(calls, full = false) {
+    write('out/log', '');
+    write('out/started', '');
+    const r = await runner.run(undefined, { full });
+    assert.equal(r.exitCode, 0);
+    assert.equal(read('out/started'), calls ? 'yes' : '');
+    assert.equal(read('out/log').trim().split(/\s+/).sort().join(' '), calls);
+    return Object.fromEntries(r.suites.map((s) => [s.name, s.selection]));
+  }
+  const complete = await combined('a b left right', true);
+  await combined('');
+  write('other.test.ts', '// elsewhere');
+  write('a.txt', 'own');
+  write('left.txt', 'changed');
+  const subset = await combined('a left');
+  assert.deepEqual(
+    subset.b.reusedIds,
+    complete.b.results.map((t) => t.id),
+  );
+  assert.equal(subset.unit.reused, 1);
+  const full = await combined('a b left right', true);
+  assert.deepEqual(subset.a.results, full.a.results);
+  assert.deepEqual(
+    subset.unit.results,
+    full.unit.results.filter((t) => t.file === 'unit/left.test.ts'),
+  );
+
+  // Delay draining stdout until the producer has filled the pipe.
+  write(
+    'parser.mjs',
+    `export default {async parse(){const n=6000;return {passed:n,failed:0,skipped:0,success:true,failures:[],duration:1,
+    testResults:Array.from({length:n},(_,i)=>({name:'long case '.repeat(10)+i,file:'run.mjs',duration:1,status:'passed'}))}}}`,
+  );
+  cli(0, ['--full']);
+  const child = spawn(process.execPath, [resolve('dist/cli/index.js'), '--plan'], {
+    cwd,
+    env: { ...process.env, TESTFOLD_KEEP: '1' },
+    timeout: 30000,
+  });
+  const done = once(child, 'close');
+  child.stderr.resume();
+  await delay(500);
+  let output = '';
+  for await (const chunk of child.stdout) output += chunk;
+  assert.equal((await done)[0], 0);
+  const plans = output
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line));
+  assert.deepEqual(
+    plans.map((p) => p.reusedIds.length),
+    [6000, 6000],
+  );
   for (const bad of [{ inputs: [] }, { external: true }, { retries: 1 }, { coverage: true }]) {
     const s = suite('bad');
     Object.assign(s.incremental, bad);
