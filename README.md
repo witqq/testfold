@@ -141,7 +141,7 @@ After a full run, supported Jest, Vitest and Node presets use the suite's test i
 
 Use `--plan` to see why a suite will run. Computed keys, passing the process or its environment to other code, indirect evaluation and global aliases such as `globalThis.global` can require a full suite run.
 
-Testfold also reruns the suite when a loader can hide executable dependencies. Examples include a computed `require(name)`, passing `require` to a callback, importing `node:module` or a child process API, and using `getBuiltinModule` through the process object or a named import. A direct `require('./data.json')` keeps its ordinary file dependency. When the dependency graph is incomplete, `cause.dependency` can point to the module that prevented narrowing. Verify a change with `--full` before relying on reuse.
+Testfold also reruns the suite when a loader can hide executable dependencies. Examples include a computed `require(name)`, passing `require` to a callback, importing `node:module` or a child process API, and using `getBuiltinModule` through the process object or a named import. The scanner also checks Jest and Vitest loaders such as `jest.requireActual` and `vi.importActual`. A direct `require('./data.json')` keeps its ordinary file dependency. When the dependency graph is incomplete, `cause.dependency` can point to the module that prevented narrowing. Verify a change with `--full` before relying on reuse.
 
 If `selection.notCached` or the next plan says `Incomplete read journal`, Testfold could not verify all filesystem observations. Check for interrupted workers or cleanup of the run directory while tests are running. The next run repeats the suite. A complete run restores the evidence needed for reuse.
 

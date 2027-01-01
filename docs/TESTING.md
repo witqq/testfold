@@ -344,7 +344,7 @@ The package gate also runs the installed CLI with a Vitest configuration importi
 
 After building, run `npm run test:environment`. The CLI fixture checks parameter shadowing, an imported process alias, a new edge to an existing module, unowned filesystem reads, Jest setup, evaluation, subprocesses and two Vitest suites in a single invocation. Exercise indirect evaluation, global aliases and named module loaders separately so one dynamic read cannot mask another. Compare the assertion IDs, statuses, attempts and exit codes after changing the input with the same input under `--full`. Test both the first repeat and the first run after an inventory change.
 
-Run a child through a computed module name, `createRequire` and a callback that receives the loader. Compare each failure with `--full` while a separate suite reading a fixed JSON path remains reusable.
+Run a child through a computed module name, `createRequire`, a callback that receives the loader, Jest `requireActual` and Vitest `importActual`. Compare each failure with `--full` while a separate suite reading a fixed JSON path remains reusable.
 
 Check a TypeScript type member and a cast of the global object alongside a real environment read. Simulate an event without a matching checksum while an unrelated file uses a dynamic key. Expect `Incomplete read journal` in the result and the next plan, then verify recovery after a complete run.
 

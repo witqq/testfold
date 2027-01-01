@@ -10,6 +10,14 @@ import { framework, type Check, type Policy } from './engine.js';
 import type { Suite, SuiteResult } from '../config/types.js';
 import type { ViteGraph } from './vite.js';
 
+const frameworkLoaders = new Set([
+  'requireActual',
+  'requireMock',
+  'createMockFromModule',
+  'importActual',
+  'importMock',
+]);
+
 export const frameworkKeys = [
   'setupFiles',
   'setupFilesAfterEnv',
@@ -330,6 +338,20 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
       }
     }
     const environmentNodes: Node[] = [];
+    const frameworkObjects = new Set(['jest', 'vi', 'vitest']);
+    for (const statement of ast.statements) {
+      if (
+        !ts.isImportDeclaration(statement) ||
+        !ts.isStringLiteralLike(statement.moduleSpecifier) ||
+        !['vitest', '@jest/globals'].includes(statement.moduleSpecifier.text)
+      )
+        continue;
+      const bindings = statement.importClause?.namedBindings;
+      if (bindings && ts.isNamedImports(bindings))
+        for (const part of bindings.elements)
+          if (frameworkObjects.has((part.propertyName ?? part.name).text))
+            frameworkObjects.add(part.name.text);
+    }
     const processImport = ast.statements.some(
       (n) =>
         ts.isImportDeclaration(n) &&
@@ -337,15 +359,42 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
         ['process', 'node:process'].includes(n.moduleSpecifier.text),
     );
     const typeSpecifiers = new Set<Node>();
-    function visit(n: Node) {
+    function visit(n: Node, parent?: Node) {
       if (ts.isImportClause(n)) return;
+      // Framework loaders bypass require/import in the caller. Use the same
+      // target classification even when the framework was imported under an alias.
+      const member = ts.isPropertyAccessExpression(n)
+        ? n.name.text
+        : ts.isElementAccessExpression(n) && ts.isStringLiteralLike(n.argumentExpression)
+          ? n.argumentExpression.text
+          : undefined;
+      if (member && frameworkLoaders.has(member)) {
+        add(
+          parent && ts.isCallExpression(parent) && parent.expression === n
+            ? parent.arguments[0]
+            : undefined,
+          true,
+        );
+      }
+      if (
+        ts.isElementAccessExpression(n) &&
+        member === undefined &&
+        ts.isIdentifier(n.expression) &&
+        frameworkObjects.has(n.expression.text)
+      )
+        add(undefined, true);
+      if (ts.isBindingElement(n) && parent && ts.isObjectBindingPattern(parent)) {
+        const name = n.propertyName ?? n.name;
+        if (
+          (ts.isIdentifier(name) || ts.isStringLiteralLike(name)) &&
+          frameworkLoaders.has(name.text)
+        )
+          add(undefined, true);
+      }
       if (
         (ts.isIdentifier(n) && (processImport || environmentNames.has(n.text))) ||
-        (ts.isPropertyAccessExpression(n) &&
-          (n.name.text === 'env' || n.name.text === 'process')) ||
-        (ts.isElementAccessExpression(n) &&
-          ts.isStringLiteralLike(n.argumentExpression) &&
-          (n.argumentExpression.text === 'env' || n.argumentExpression.text === 'process'))
+        member === 'env' ||
+        member === 'process'
       )
         environmentNodes.push(n);
       if ((ts.isCallExpression(n) || ts.isNewExpression(n)) && ts.isIdentifier(n.expression)) {
@@ -405,7 +454,7 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
       ) {
         add(n.arguments[0], n.expression.kind !== ts.SyntaxKind.ImportKeyword);
       }
-      ts.forEachChild(n, visit);
+      ts.forEachChild(n, (child) => visit(child, n));
     }
     visit(ast);
     (scan ??= environmentScan(ts, envReads)).add(ast, file, environmentNodes);

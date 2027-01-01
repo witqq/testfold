@@ -37,9 +37,10 @@ function run(code, args = [], env = {}) {
 }
 const plan = (env = {}) => run(0, ['--plan'], env)[0];
 const full = () => run(0, ['--full'])[0];
-function rejectsLikeFull() {
+function rejectsLikeFull(checkNeighbor = false) {
   const env = { [variable]: bad };
-  const actual = run(1, [], env)[0];
+  const [actual, neighbor] = run(1, [], env);
+  if (checkNeighbor) assert.equal(neighbor.reused, 1);
   assert.equal(actual.reused, 0);
   const reference = run(1, ['--full'], env)[0];
   assert.deepEqual(actual.results, reference.results);
@@ -145,29 +146,41 @@ try {
   // Separate file inventories in one CLI invocation must not share the environment scope.
   rmSync(join(cwd, 'jest.config.cjs'));
   write('data.json', '42');
-  write('static.test.js', "test('json',()=>expect(require('./data.json')).toBe(42))");
-  write(
-    'test-runner.config.mjs',
-    `export default {suites:['case','static'].map(name=>({name,type:'jest',files:[name+'.test.js']}))}`,
-  );
-  for (const load of [
-    'require(mod)',
-    "require('node:module').createRequire(__filename)(mod)",
-    '((load)=>load(mod))(require)',
+  for (const [engine, load] of [
+    ['jest', 'require(mod)'],
+    ['jest', "require('node:module').createRequire(__filename)(mod)"],
+    ['jest', '((load)=>load(mod))(require)'],
+    ['jest', 'jest.requireActual(mod)'],
+    ['jest', "jest.requireActual('node:child_process')"],
+    ['jest', 'jest[method](mod)'],
+    ['vitest', '(await vi.importActual(mod))'],
+    ['vitest', '(await vi[method](mod))'],
   ]) {
+    const vitest = engine === 'vitest';
+    write('package.json', JSON.stringify({ type: vitest ? 'module' : 'commonjs' }));
+    write(
+      'static.test.js',
+      vitest
+        ? "import {test,expect} from 'vitest';import data from './data.json';test('json',()=>expect(data).toBe(42))"
+        : "test('json',()=>expect(require('./data.json')).toBe(42))",
+    );
+    write(
+      'test-runner.config.mjs',
+      `export default {suites:['case','static'].map(name=>({name,type:'${engine}',files:[name+'.test.js']}))}`,
+    );
     write(
       'case.test.js',
-      `const mod='node:child_process';
-      test('child',()=>expect(${load}.execFileSync(process.execPath,
+      `${vitest ? "import {vi,test,expect} from 'vitest';" : ''}const mod='node:child_process';
+      const method=${vitest ? "'importActual'" : "'requireActual'"};
+      test('child',async()=>expect(${load}.execFileSync(process.execPath,
         ['-p','process.env.${variable} || String(0)']).toString().trim()).toBe('0'))`,
     );
     full();
     const [child, independent] = run(0, ['--plan']);
     assert.equal(child.cause.file, 'case.test.js');
     assert.equal(independent.reused, 1);
-    rejectsLikeFull();
+    rejectsLikeFull(true);
   }
-  write('package.json', '{"type":"module"}');
   write(
     'test-runner.config.mjs',
     `export default {suites:['a','b'].map(name=>({name,type:'vitest',files:[name+'.test.js']}))}`,
