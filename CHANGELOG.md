@@ -2,6 +2,11 @@
 
 Notable changes to Testfold are documented here. The project follows Semantic Versioning.
 
+## 0.10.6 — 2027-01-01
+
+- Report unhandled Vitest errors once per run with the available cause. Preserve passing assertion statuses and independent module failures. A run error exits with code 2 and prevents reuse.
+- Load the matching Vitest reporter in nested workspaces. When a passing report lacks a cause for a nonzero Vitest exit, show the exit code and log path.
+
 ## 0.10.5 — 2027-01-01
 
 - Forward CLI `SIGINT` and `SIGTERM` to active POSIX command groups and wait for shutdown and teardown. Cancellation prevents further commands and automatic retries in the run.
