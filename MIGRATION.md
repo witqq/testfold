@@ -28,14 +28,15 @@ npx testfold --version
 npx testfold --help
 ```
 
-Keep `npm test` on its original command for the comparison. Create `test-runner.config.ts` using [Setup](README.md#setup). Give every suite a stable name and a separate result filename. Choose the smallest unit the existing command can reliably run and report.
+Keep `npm test` on its original command for the comparison. Try `npx testfold --plan` first. A direct framework script can work without a Testfold config. For several suites, wrappers or extra inputs, use the [preset examples](README.md#setup). Give each suite a stable name. Presets provide isolated report files. If your framework has its own required reporters, preserve them and check their output before switching. Choose the smallest unit the existing command can reliably run and report.
 
 | Existing suite             | Start here                                                                                                                    | Verify before reuse                                                                   |
 | -------------------------- | ----------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
-| Jest                       | Direct Jest command with JSON output                                                                                          | Nested names and parameter labels identify a single case within each file.            |
+| Jest                       | `jest` preset                                                                                                                 | Nested names and parameter labels identify a single case within each file.            |
 | Vitest                     | [Connect the engines](README.md#connect-the-engines) and [workspace resolution](README.md#select-vitest-tests-in-a-workspace) | Keep the Testfold reporter before JSON. Check an alias target and a setup dependency. |
 | Playwright                 | Private output directory per invocation and [browser and server tracing](README.md#trace-browser-and-server-code)             | Preserve project dependencies, serial groups and test-specific coverage.              |
 | Repeatable custom command  | [Index a whole command](README.md#index-a-whole-command)                                                                      | Its parser identifies all expected cases and all inputs are covered.                  |
+| Node built-in tests        | `node --test` script or `node` preset                                                                                         | A real per-file summary exists, including for nested cases.                           |
 | Opaque or stateful command | Keep the original check mandatory or use `incremental: false`                                                                 | Verify exit codes and reports even when other suites reuse results.                   |
 
 Preserve the original assertion strength and discovery patterns. Give parameterized cases unique titles. A duplicate title can hide which case failed. Keep wrappers that enforce coverage thresholds, service checks or required inventory until equivalent checks are in place.
@@ -61,7 +62,7 @@ incremental: {
 
 ## Move expensive setup behind selection
 
-Keep checks required on every invocation outside optional setup. Use `beforeReuse` for conditions that must hold before using prior passes. Start disposable services in `beforeSuite` and drain work in `afterSuite`. Confirm that a fully cached invocation skips startup. Test a failed guard and verify that it cannot return success.
+Use `beforeSnapshot` for repeatable generation of inputs before selection. A preview skips generation. If those inputs are absent, the first real run may differ from the plan. Keep checks required on every invocation outside optional setup. Use `beforeReuse` for conditions that must hold before using prior passes. Start disposable services in `beforeSuite` and drain work in `afterSuite`. Confirm that a fully cached invocation skips startup. Test a failed guard and verify that it cannot return success.
 
 For E2E, trace two concurrent requests from the host browser to the private server build. Forward test IDs only to trusted origins. Mount the suite's event directory, collect source maps from the matching build and wait for background jobs to finish. Check one client change, one server change and one missing map or event. Incomplete evidence must expand execution. Never ship test instrumentation or private maps to production.
 
@@ -113,9 +114,9 @@ Use `--rebuild-index` after repairing stale inputs. Rebuilding cannot fix a miss
 
 ## Switch local and CI commands
 
-Switch the project's test script only after the comparisons pass. Preserve filters and the exit code through any wrapper. Keep `npm test -- --full` available when the script directly invokes Testfold.
+Switch the project's test script only after the comparisons pass. If discovery used the old command, retain it as `test` and add `check` for Testfold, or select a preset explicitly before replacing the script. Preserve filters and the exit code through any wrapper. Keep `npm test -- --full` available when the script directly invokes Testfold.
 
-Follow [Share history between CI runners](README.md#share-history-between-ci-runners) for the Node API and transport. Use a trusted target-branch baseline for pull requests. Separate incompatible runtime profiles. Never let a pull request replace the trusted baseline. Keep required checks, release gates and scheduled full comparisons. Exercise a missing baseline, an unchanged restore on a second runner and recovery after a failed job.
+Follow [Share history between CI runners](README.md#share-history-between-ci-runners) for the CLI, Node API and transport. Use a trusted target-branch baseline for pull requests. Separate incompatible runtime profiles. Never let a pull request replace the trusted baseline. Keep required checks, release gates and scheduled full comparisons. Exercise a missing baseline, an unchanged restore on a second runner and recovery after a failed job.
 
 ## Hand off the result
 

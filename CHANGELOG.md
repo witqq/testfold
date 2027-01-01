@@ -4,6 +4,10 @@ Notable changes to Testfold are documented here. The project follows Semantic Ve
 
 ## 0.10.0 — 2027-01-01
 
+- Start with an existing direct test command or a built-in Jest, Vitest, Playwright or Node preset. Run `testfold --help` to locate the installed [migration guide](MIGRATION.md).
+- Group suites, verify file inventories and prepare generated inputs before selection. Unknown suites and empty filters now fail explicitly.
+- Inspect a concise plan, changed variable names and framework exits. The CLI can import trusted CI history and identify the current export.
+
 - **Migration required.** Declare inherited variables that affect each suite in `incremental.environment`. An omitted list is empty. Portable runs add the names in `portable.environment`. Review the previously automatic CI inputs `CI`, `NODE_ENV`, `NODE_OPTIONS`, `TZ`, `LANG`, `LC_ALL` and `TEST_BASE_URL`. Missing declarations can hide failures. See [Declare environment inputs](README.md#declare-environment-inputs).
 - Keep the full process environment available to tests. Changes to unrelated invocation IDs alone no longer invalidate local results. Expect one fresh run after upgrading.
 - Include working files regardless of workspace naming conventions. Keep disposable outputs under `artifactsDir` or outside the project.

@@ -221,8 +221,10 @@ const evidence = await checkPackage(evidenceRoot, async (candidateRoot) => {
   await writeFile(
     path.join(consumer, 'contract.ts'),
     [
-      "import { TestRunner, defineConfig, type Config, type Reporter } from 'testfold';",
+      "import { TestRunner, defineConfig, parseArgs, selectSuites, type Config, type Reporter } from 'testfold';",
       "const config: Config = defineConfig({ artifactsDir: './results', suites: [{ name: 'unit', type: 'jest', command: 'echo', resultFile: 'unit.json' }] });",
+      "const presets = defineConfig({suites:['node', {name:'unit', type:'vitest', files:['tests/a.test.ts']}], groups:{fast:['unit']}, hooks:{async beforeSnapshot({suites}){void suites}}});",
+      "selectSuites(presets, parseArgs(['fast']).suites);",
       "import { coverageFixture, coverageTest } from 'testfold/playwright';",
       "import { instrument } from 'testfold/server';",
       "import Attempts from 'testfold/vitest';",
@@ -270,6 +272,29 @@ const evidence = await checkPackage(evidenceRoot, async (candidateRoot) => {
   );
 
   await checkIncrementalConsumer(consumer, shim);
+  const example = path.join(consumer, 'node-example');
+  await mkdir(example);
+  await writeFile(
+    path.join(example, 'package.json'),
+    JSON.stringify({ private: true, scripts: { test: 'node --test' } }),
+  );
+  await writeFile(
+    path.join(example, 'sample.test.cjs'),
+    "require('node:test').test('works',()=>{});",
+  );
+  for (const expected of [1, 0]) {
+    const { stderr } = await execFileAsync(shim, [], { cwd: example });
+    const line = stderr.split('\n').find((l) => l.startsWith('TESTFOLD_RUN:'));
+    assert(line, 'the installed CLI discovered node --test');
+    const { runDir } = JSON.parse(line.slice(13));
+    const { selection } = JSON.parse(await readFile(path.join(runDir, 'summary.json'), 'utf8'))
+      .suites[0];
+    assertEqual(
+      [selection.executed, selection.reused],
+      [expected, 1 - expected],
+      'installed Node preset',
+    );
+  }
   const sourceRevision = (
     await execFileAsync('git', ['rev-parse', 'HEAD'], { cwd: root })
   ).stdout.trim();
