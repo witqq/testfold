@@ -376,13 +376,6 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
           true,
         );
       }
-      if (
-        ts.isElementAccessExpression(n) &&
-        member === undefined &&
-        ts.isIdentifier(n.expression) &&
-        frameworkObjects.has(n.expression.text)
-      )
-        add(undefined, true);
       if (ts.isBindingElement(n) && parent && ts.isObjectBindingPattern(parent)) {
         const name = n.propertyName ?? n.name;
         if (
@@ -392,7 +385,8 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
           add(undefined, true);
       }
       if (
-        (ts.isIdentifier(n) && (processImport || environmentNames.has(n.text))) ||
+        (ts.isIdentifier(n) &&
+          (processImport || environmentNames.has(n.text) || frameworkObjects.has(n.text))) ||
         member === 'env' ||
         member === 'process'
       )
@@ -457,7 +451,7 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
       ts.forEachChild(n, (child) => visit(child, n));
     }
     visit(ast);
-    (scan ??= environmentScan(ts, envReads)).add(ast, file, environmentNodes);
+    (scan ??= environmentScan(ts, envReads)).add(ast, file, environmentNodes, frameworkObjects);
     const erased = [...types].filter((f) => !imports.has(f));
     if (erased.length) typeOnly[file] = erased;
     edges[file] = [...imports, ...erased];

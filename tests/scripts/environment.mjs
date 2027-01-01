@@ -153,8 +153,11 @@ try {
     ['jest', 'jest.requireActual(mod)'],
     ['jest', "jest.requireActual('node:child_process')"],
     ['jest', 'jest[method](mod)'],
+    ['jest', '(jest)[method](mod)'],
+    ['jest', '((api)=>api[method](mod))(jest)'],
     ['vitest', '(await vi.importActual(mod))'],
     ['vitest', '(await vi[method](mod))'],
+    ['vitest', '(await ((api)=>api[method](mod))(vi))'],
   ]) {
     const vitest = engine === 'vitest';
     write('package.json', JSON.stringify({ type: vitest ? 'module' : 'commonjs' }));

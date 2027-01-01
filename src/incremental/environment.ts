@@ -42,13 +42,15 @@ export function environmentScan(ts: Compiler, envReads: NonNullable<Inputs['envR
     work.length = 0;
     characters = 0;
   }
-  function add(ast: SourceFile, file: string, nodes: Node[]) {
+  function add(ast: SourceFile, file: string, nodes: Node[], frameworkObjects: Set<string>) {
     if (!nodes.length || ast.isDeclarationFile || envReads[file] === null) return;
     const script = !ts.isExternalModule(ast);
     if (script) flush();
     files.set(ast.fileName, ast);
     characters += ast.text.length;
-    work.push((checker) => readEnvironment(ts, ast, nodes, checker, envReads, file));
+    work.push((checker) =>
+      readEnvironment(ts, ast, nodes, checker, envReads, file, frameworkObjects),
+    );
     if (script || files.size >= 32 || characters >= 1024 * 1024) flush();
   }
   return { add, flush };
@@ -61,6 +63,7 @@ function readEnvironment(
   checker: TypeChecker,
   envReads: NonNullable<Inputs['envReads']>,
   file: string,
+  frameworkObjects: Set<string>,
 ) {
   // Imports are hoisted. Resolve their local names before visiting any reads.
   const processes = new Set(['process']);
@@ -168,18 +171,21 @@ function readEnvironment(
     if (
       reference &&
       ts.isIdentifier(n) &&
-      (environmentNames.has(n.text) || loaders.has(n.text)) &&
+      (environmentNames.has(n.text) || loaders.has(n.text) || frameworkObjects.has(n.text)) &&
       !localBinding(n)
     ) {
       if (evaluators.has(n.text) || loaders.has(n.text)) envReads[file] = null;
       const key = property(parent, target);
+      // A callback can invoke any loader on an escaped framework object.
+      if (frameworkObjects.has(n.text) && key === undefined) envReads[file] = null;
       if (
         globals.has(n.text) &&
         (key === undefined ||
           globals.has(key) ||
           evaluators.has(key) ||
           key === 'require' ||
-          key === 'module')
+          key === 'module' ||
+          frameworkObjects.has(key))
       )
         envReads[file] = null;
       // Direct require calls are classified with the rest of the import graph.
