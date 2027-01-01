@@ -2,6 +2,11 @@
 
 Notable changes to Testfold are documented here. The project follows Semantic Versioning.
 
+## 0.10.4 — 2027-01-01
+
+- Preserve the entire argument list after `--` when it contains a flag. Previously, Testfold could replace a value such as `--grep mobile` with a matching filename, silently omitting tests and hiding failures.
+- Keep unique path prefix expansion for positional lists. Use the same argument handling for `--dry-run` and execution.
+
 ## 0.10.3 — 2027-01-01
 
 - Preserve project names, test IDs, results, skips and native attempts for dependent Playwright projects, including with `incremental: false` and `--file`. Testfold leaves dependency execution to Playwright. Unverified project independence still prevents reuse and targeted retries.
