@@ -10,7 +10,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { delimiter, dirname, join, resolve } from 'node:path';
 import { defineConfig, parseArgs, selectSuites } from 'testfold';
 
 const parent = resolve('agent_temp_files_local');
@@ -24,7 +24,13 @@ function run(code, ...args) {
     cwd: root,
     encoding: 'utf8',
     timeout: 45000,
-    env: { ...process.env, TESTFOLD_KEEP: '1', TESTFOLD_CI_PROFILE: '', ...env },
+    env: {
+      ...process.env,
+      PATH: [dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter),
+      TESTFOLD_KEEP: '1',
+      TESTFOLD_CI_PROFILE: '',
+      ...env,
+    },
   });
   assert.equal(result.status, code, args.join(' ') + '\n' + result.stdout + result.stderr);
   assert(!result.stdout.includes('sensitive-value') && !result.stderr.includes('sensitive-value'));
@@ -62,9 +68,23 @@ try {
   const reference = run(0, '--full').suites[0].selection;
   assert.equal(reference.executed, 2);
   env.JOB_LABEL = 'unrelated';
-  assert.equal(run(0).suites[0].selection.reused, 2);
+  const hit = run(0);
+  assert.equal(hit.suites[0].selection.reused, 2);
+  assert.match(hit.stdout, /CACHE HIT/);
+  assert.doesNotMatch(hit.stdout, /Total: 0|100.0%/);
+  assert.equal(JSON.parse(hit.stdout.split('TESTFOLD_RESULT:')[1]).reused, 2);
+  const cachedPlan = run(0, '--plan');
+  assert.match(cachedPlan.stderr, /reuse tax.test.js › order › tax/);
+  assert.deepEqual(
+    JSON.parse(cachedPlan.stdout)
+      .retained.map((t) => t.file)
+      .sort(),
+    ['other.test.js', 'tax.test.js'],
+  );
   write('rate.js', 'module.exports=-1');
-  const failed = run(1, '--explain').suites[0];
+  const failure = run(1, '--explain');
+  assert.match(failure.stderr, /run tax.test.js › order › tax/);
+  const failed = failure.suites[0];
   assert.equal(failed.processes[0].exitCode, 1);
   assert.equal(failed.selection.results[0].file, 'tax.test.js');
   assert.equal(failed.selection.reused, 1);
@@ -244,6 +264,14 @@ try {
   spec.suites[0].files.push('missing.test.js');
   configure();
   assert.match(run(2, 'one', '--full').stdout, /Missing files: missing.test.js/);
+  write(
+    'test-runner.config.mjs',
+    "export default {suites:[{name:'missing',type:'jest',command:'missing-test-runner',resultFile:'results.json'}]}",
+  );
+  const missing = run(2, '--full');
+  assert.match(missing.stdout, /Cannot find missing-test-runner/);
+  assert.doesNotMatch(missing.stdout, /^testfold .*results\.json/m);
+  rmSync(join(root, 'test-runner.config.mjs'));
   console.log('Direct engines, groups, inventory, CLI guards and trusted history passed');
 } finally {
   rmSync(root, { recursive: true, force: true });

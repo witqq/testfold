@@ -13,7 +13,12 @@ import { selectSuites, suitePaths } from '../config/defaults.js';
 import { parseArgs } from './args.js';
 import { TestRunner } from '../core/runner.js';
 import { loadConfig, resolveConfigPath } from '../config/loader.js';
-import { appendShellArgs, buildFilterArgs, buildWorkersArg } from '../core/executor.js';
+import {
+  localCommand,
+  appendShellArgs,
+  buildFilterArgs,
+  buildWorkersArg,
+} from '../core/executor.js';
 
 const packageRoot = fileURLToPath(new URL('../../', import.meta.url));
 
@@ -119,7 +124,7 @@ function printDryRun(
 
     const workersArg = suite.workers ? buildWorkersArg(suite.type, suite.workers) : null;
 
-    const fullCommand = appendShellArgs(suite.command, [
+    const fullCommand = appendShellArgs(localCommand(suite, process.cwd()), [
       ...filterArgs,
       ...suitePaths(suite, args.file),
       ...(workersArg ? [workersArg] : []),

@@ -100,6 +100,8 @@ Keep [automatic retries](README.md#retries-and-interrupted-runs) off until you c
 
 ## Diagnose a slow or unexpectedly full run
 
+If a framework does not start, check the command error and the suite log. A missing report is an output failure. Do not pass the report path as a test filter. On a cache hit check the separate reuse count. Use `--plan` to see case names and redirect stdout for the complete list.
+
 Start with `selection.reason` and `selection.cause` in the JSON report. Check `selection.notCached` in the **previous** report when the next run repeatedly starts cold.
 
 | Observation                               | Check                                                                                                                               |

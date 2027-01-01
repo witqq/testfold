@@ -137,11 +137,11 @@ export class TestRunner {
         verifyLoad?.verify(resolve(cwd, this.config.artifactsDir));
       if (options.plan || options.explain) {
         for (const s of suitesToRun) {
-          const report = session.report(s);
+          const report = session.report(s, true);
           const scope = report.selected
             ? report.selected.length
               ? 'selected ' + report.selected.length
-              : 'reuse'
+              : 'cached'
             : 'run';
           const why = [
             report.reason,
@@ -151,6 +151,24 @@ export class TestRunner {
             report.changedEnvironment?.join(', '),
           ].filter(Boolean);
           console.error([s.name, scope, 'reused ' + report.reused, ...why].join(' · '));
+          const rows = [
+            ...(report.tests ?? []).map((t) => ({ label: 'run', ...t })),
+            ...(report.retained ?? []).map((t) => ({
+              label: t.status === 'passed' ? 'reuse' : 'skip',
+              ...t,
+            })),
+          ];
+          for (const row of rows.slice(0, 6))
+            console.error(
+              '  ' +
+                row.label +
+                ' ' +
+                [row.project, row.file, ...row.titles].filter(Boolean).join(' › '),
+            );
+          if (rows.length > 6)
+            console.error(
+              '  … ' + (rows.length - 6) + ' more. Redirect stdout for the complete JSON plan.',
+            );
           if (!process.stdout.isTTY) console.log(JSON.stringify({ suite: s.name, ...report }));
         }
       }

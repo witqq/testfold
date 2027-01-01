@@ -4,6 +4,7 @@
 
 import { existsSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { reuseSummary } from './reuse.js';
 import type { Reporter } from './types.js';
 import type { AggregatedResults, Suite, SuiteResult } from '../config/types.js';
 
@@ -45,11 +46,13 @@ export class ConsoleReporter implements Reporter {
 
     const time = `${(result.duration / 1000).toFixed(1)}s`;
     const stats =
-      result.filteredOut && result.success
-        ? 'filtered out'
-        : result.success
-          ? `${colors.green}${result.passed} passed${colors.reset}`
-          : `${colors.green}${result.passed} passed${colors.reset}, ${colors.red}${result.failed} failed${colors.reset}`;
+      result.selection?.reused && !result.selection.executed && result.success
+        ? 'cached'
+        : result.filteredOut && result.success
+          ? 'filtered out'
+          : result.success
+            ? `${colors.green}${result.passed} passed${colors.reset}`
+            : `${colors.green}${result.passed} passed${colors.reset}, ${colors.red}${result.failed} failed${colors.reset}`;
 
     console.log(`${icon} ${suite.name}: ${stats} (${time})`);
 
@@ -108,22 +111,24 @@ export class ConsoleReporter implements Reporter {
     console.log(`${colors.cyan}${'─'.repeat(50)}${colors.reset}`);
     console.log();
 
+    const reuse = reuseSummary(results);
     // Table header
     console.log(
-      `${colors.gray}Suite                Passed  Failed  Skipped    Time${colors.reset}`,
+      `${colors.gray}Suite                Passed  Failed  Skipped    Time${reuse.message ? '    Reused' : ''}${colors.reset}`,
     );
     console.log(`${colors.gray}${'─'.repeat(55)}${colors.reset}`);
 
     // Suite rows
     for (const suite of results.suites) {
       const name = suite.name.padEnd(20);
+      const reused = reuse.message ? String(suite.selection?.reused ?? 0).padStart(10) : '';
       const passed = String(suite.passed).padStart(6);
       const failed = String(suite.failed).padStart(7);
       const skipped = String(suite.skipped).padStart(8);
       const time = `${(suite.duration / 1000).toFixed(1)}s`.padStart(8);
 
       const color = suite.success ? colors.reset : colors.red;
-      console.log(`${color}${name}${passed}${failed}${skipped}${time}${colors.reset}`);
+      console.log(`${color}${name}${passed}${failed}${skipped}${time}${reused}${colors.reset}`);
       if (suite.selection?.notCached) console.log('  Not cached: ' + suite.selection.notCached);
     }
 
@@ -137,22 +142,28 @@ export class ConsoleReporter implements Reporter {
       String(totals.failed).padStart(7),
       String(totals.skipped).padStart(8),
       `${(totalTime / 1000).toFixed(1)}s`.padStart(8),
+      reuse.message ? String(reuse.reused).padStart(10) : '',
     ].join('');
 
     console.log(`${colors.bold}${totalRow}${colors.reset}`);
     console.log();
 
     // Final status
-    if (results.success) {
+
+    if (reuse.cached)
+      console.log(`${colors.green}${colors.bold}✓ CACHE HIT · No tests executed${colors.reset}`);
+    else if (results.success) {
       console.log(`${colors.green}${colors.bold}✓ ALL TESTS PASSED${colors.reset}`);
     } else {
       console.log(`${colors.red}${colors.bold}✗ TESTS FAILED${colors.reset}`);
     }
 
     console.log();
-    console.log(
-      `${colors.gray}Pass Rate: ${results.passRate.toFixed(1)}% | Total: ${totals.passed + totals.failed + totals.skipped}${colors.reset}`,
-    );
+    if (reuse.message) console.log(reuse.message);
+    if (totals.passed + totals.failed + totals.skipped > 0)
+      console.log(
+        `${colors.gray}Pass Rate: ${results.passRate.toFixed(1)}% | Total: ${totals.passed + totals.failed + totals.skipped}${colors.reset}`,
+      );
     console.log();
 
     // Consolidated failures and re-run instructions
@@ -224,7 +235,10 @@ export class ConsoleReporter implements Reporter {
    * Print machine-readable JSON summary as the very last line of output
    */
   private printJsonSummary(results: AggregatedResults): void {
+    const { reused, retainedSkips } = reuseSummary(results);
     const summary = {
+      reused,
+      retainedSkips,
       runId: results.runId,
       runDir: results.runDir,
       success: results.success,
@@ -289,6 +303,11 @@ export class ConsoleReporter implements Reporter {
     console.log(`${colors.cyan}${'─'.repeat(50)}${colors.reset}`);
     console.log();
 
+    if (results.exitCode === 2 || results.exitCode === 3) {
+      console.log('Resolve the infrastructure failure before repeating the original command.');
+      for (const suite of failedSuites) if (suite.logFile) console.log('  Log: ' + suite.logFile);
+      return;
+    }
     // Re-run all failed suites
     const suiteNames = failedSuites.map((s) => s.name.toLowerCase()).join(' ');
     console.log(`${colors.gray}# Re-run all failed suites${colors.reset}`);
@@ -297,7 +316,13 @@ export class ConsoleReporter implements Reporter {
 
     // Per-suite re-run with specific files
     for (const suite of failedSuites) {
-      const uniqueFiles = [...new Set(suite.failures.map((f) => f.filePath).filter(Boolean))];
+      const uniqueFiles = [
+        ...new Set(
+          suite.failures
+            .map((f) => f.filePath)
+            .filter((file) => file && file !== suite.resultFile && file !== suite.logFile),
+        ),
+      ];
 
       if (uniqueFiles.length > 0 && uniqueFiles.length <= 5) {
         console.log(`${colors.gray}# Re-run ${suite.name} failed files${colors.reset}`);
