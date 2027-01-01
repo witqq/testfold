@@ -1,10 +1,12 @@
+import { nodeTestCommand } from '../config/defaults.js';
+import { environmentReader } from './environment.js';
 import { execFileSync } from 'node:child_process';
 import { readFileSync, readdirSync, lstatSync, existsSync } from 'node:fs';
 import { relative, resolve, join, sep, matchesGlob } from 'node:path';
 import { isBuiltin, createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
 import type { Node } from 'typescript';
-import type { Check, Policy } from './engine.js';
+import { framework, type Check, type Policy } from './engine.js';
 import type { SuiteResult } from '../config/types.js';
 import type { ViteGraph } from './vite.js';
 
@@ -30,6 +32,7 @@ export interface Inputs {
   files: Record<string, string>;
   edges: Record<string, string[]>;
   unknown: string[];
+  unsupported?: string;
   base: string[];
   shared?: string[];
   sharedUnknown?: boolean;
@@ -117,12 +120,16 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
   const files: Inputs['files'] = Object.create(null),
     edges: Inputs['edges'] = Object.create(null),
     unknown: string[] = [];
+  let unsupported: string | undefined;
   walk(
     cwd,
     artifacts,
     (path, file, regular) => {
       if (regular) files[file] = createHash('sha256').update(readFileSync(path)).digest('hex');
-      else unknown.push('*');
+      else {
+        unsupported ??= file;
+        unknown.push('*');
+      }
     },
     (file) => {
       files[file + '/'] = createHash('sha256').update('directory').digest('hex');
@@ -260,6 +267,11 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
         return;
       }
       const spec = n.text;
+      // A native loader or another process can enter project code outside
+      // the static module graph, even without a recorded filesystem read.
+      if (!erased && /^(?:node:)?(?:child_process|worker_threads|cluster|vm)$/.test(spec))
+        envReads[file] = null;
+      if (!erased && /^(?:node:)?module$/.test(spec)) opaque.add(file);
       if (!esmImport && !erased && ['process', 'node:process'].includes(spec))
         envReads[file] = null;
 
@@ -313,84 +325,16 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
         if (native) opaque.add(file);
       }
     }
-    // Imports are hoisted. Resolve their local names before visiting any reads.
-    const processes = new Set(['process']);
-    const environments = new Set<string>();
-    for (const statement of ast.statements) {
-      if (
-        !ts.isImportDeclaration(statement) ||
-        !ts.isStringLiteralLike(statement.moduleSpecifier) ||
-        !['node:process', 'process'].includes(statement.moduleSpecifier.text)
-      )
-        continue;
-      const clause = statement.importClause;
-      if (!clause || clause.isTypeOnly) continue;
-      if (clause.name) processes.add(clause.name.text);
-      const bindings = clause.namedBindings;
-      if (!bindings) continue;
-      if (ts.isNamespaceImport(bindings)) processes.add(bindings.name.text);
-      else
-        for (const part of bindings.elements) {
-          if (part.isTypeOnly) continue;
-          const key = (part.propertyName ?? part.name).text;
-          if (key === 'env') environments.add(part.name.text);
-          if (key === 'default') processes.add(part.name.text);
-        }
-    }
-    function property(node: Node | undefined, target: Node) {
-      if (node && ts.isPropertyAccessExpression(node) && node.expression === target)
-        return node.name.text;
-      if (
-        node &&
-        ts.isElementAccessExpression(node) &&
-        node.expression === target &&
-        ts.isStringLiteralLike(node.argumentExpression)
-      )
-        return node.argumentExpression.text;
-      return undefined;
-    }
-    function processObject(node: Node) {
-      if (ts.isIdentifier(node)) return processes.has(node.text);
-      return (
-        (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) &&
-        ts.isIdentifier(node.expression) &&
-        node.expression.text === 'globalThis' &&
-        property(node, node.expression) === 'process'
-      );
-    }
+    const readEnvironment = environmentReader(ts, ast, envReads, file);
     const typeSpecifiers = new Set<Node>();
     function visit(n: Node, parent?: Node) {
       if (ts.isImportClause(n)) return;
-      const reference =
-        parent &&
-        !(ts.isPropertyAccessExpression(parent) && parent.name === n) &&
-        !(ts.isPropertyAssignment(parent) && parent.name === n);
-      if (reference && processObject(n)) {
-        // An escaped process or namespace default can hide arbitrary reads.
-        const key = property(parent, n);
-        if (!key || key === 'default') envReads[file] = null;
-      }
-      if (
-        parent &&
-        ((reference && ts.isIdentifier(n) && environments.has(n.text)) ||
-          ((ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n)) &&
-            property(n, n.expression) === 'env' &&
-            (processObject(n.expression) ||
-              (ts.isMetaProperty(n.expression) &&
-                n.expression.keywordToken === ts.SyntaxKind.ImportKeyword))))
-      ) {
-        const names = new Set(envReads[file] ?? []);
-        const name = property(parent, n);
-        if (name !== undefined) names.add(name);
-        else if (ts.isVariableDeclaration(parent) && ts.isObjectBindingPattern(parent.name)) {
-          for (const part of parent.name.elements) {
-            const key = part.propertyName ?? part.name;
-            if (part.dotDotDotToken || !(ts.isIdentifier(key) || ts.isStringLiteralLike(key)))
-              envReads[file] = null;
-            else names.add(key.text);
-          }
-        } else envReads[file] = null;
-        if (envReads[file] !== null) envReads[file] = [...names];
+      readEnvironment(n, parent);
+      if ((ts.isCallExpression(n) || ts.isNewExpression(n)) && ts.isIdentifier(n.expression)) {
+        const callee = n.expression.text;
+        if (callee === 'eval' || callee === 'Function' || callee === 'Worker')
+          envReads[file] = null;
+        if (callee === 'createRequire') opaque.add(file);
       }
       if (
         global &&
@@ -461,6 +405,7 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
     opaque: [...opaque],
     typeOnly,
     envReads,
+    unsupported,
   };
 }
 
@@ -479,6 +424,76 @@ export interface Index {
   pending: string[];
   pendingFiles?: string[];
 }
+// A previous unfiltered run supplies the inventory, runtime reads and
+// framework setup. Undefined means the whole project remains in scope.
+export function environmentScope(
+  state: Index | undefined,
+  inputs: Inputs,
+  command: string,
+  policy: Policy,
+  runnerConfig?: string,
+) {
+  if (
+    !state ||
+    !state.tests.length ||
+    state.incomplete ||
+    state.missingViteGraph ||
+    state.unresolvedRead ||
+    policy.adapter ||
+    policy.external
+  )
+    return;
+  const engine = framework(command);
+  if (engine !== 'jest' && engine !== 'vitest' && command !== nodeTestCommand) return;
+  const vite = state.vitest;
+  if (engine === 'vitest' && !vite) return;
+  const roots = new Set(state.tests.map((t) => t.file));
+  if (runnerConfig) roots.add(runnerConfig);
+  for (const deps of Object.values(state.hits)) for (const file of deps) roots.add(file);
+  for (const [file, owners] of Object.entries(state.reads)) {
+    roots.add(file);
+    for (const owner of owners) if (owner) roots.add(owner);
+  }
+  if (vite)
+    for (const file of [...vite.config, ...vite.setup, ...Object.keys(vite.edges)]) roots.add(file);
+  const explicit = command.match(/(?:^|\s)--config(?:=|\s+)([^\s]+)/)?.[1];
+  if (explicit) roots.add(explicit.replace(/^\.\//, ''));
+  for (const file of Object.keys(inputs.files)) {
+    if (
+      (!explicit && engine === 'jest' && /^jest\.config\./.test(file)) ||
+      (!runnerConfig && file.startsWith('test-runner.config.')) ||
+      policy.inputs?.some((p) => declaredMatch(file, p)) ||
+      policy.rules?.some((rule) => ruleMatches(file, rule.input))
+    )
+      roots.add(file);
+  }
+  const graphs = inputs === state.inputs ? [inputs] : [state.inputs, inputs];
+  for (const graph of graphs) {
+    if (!graph.envReads || graph.sharedUnknown || graph.unknown.includes('*')) return;
+    for (const file of graph.shared ?? []) roots.add(file);
+  }
+  // Union old and current edges. A newly reachable module matters before
+  // it has ever appeared in coverage or a worker read journal.
+  const unresolved = new Set(graphs.flatMap((graph) => graph.unknown));
+  const opaque = new Set(graphs.flatMap((graph) => graph.opaque ?? []));
+  let uncertain: string | undefined;
+  for (const file of roots) {
+    if (file === './') continue;
+    if (
+      !Object.hasOwn(inputs.files, file) ||
+      opaque.has(file) ||
+      (unresolved.has(file) && !(vite && Object.hasOwn(vite.edges, file)))
+    )
+      uncertain ??= file;
+    for (const graph of graphs)
+      if (Object.hasOwn(graph.edges, file))
+        for (const dep of graph.edges[file] ?? []) roots.add(dep);
+    if (vite && Object.hasOwn(vite.edges, file))
+      for (const dep of vite.edges[file] ?? []) roots.add(dep);
+  }
+  return { roots, uncertain };
+}
+
 export interface Plan {
   reason: string;
   cause?: NonNullable<SuiteResult['selection']>['cause'];
@@ -505,12 +520,14 @@ export function choose(
   if (state.configuration !== current.configuration)
     return full('Configuration or runtime changed');
   if (state.environment !== current.environment) return full('Declared environment changed');
-  if (
-    inputs.unknown.includes('*') ||
-    state.inputs.unknown.includes('*') ||
-    state.tests.some((t) => !Object.hasOwn(inputs.files, t.file))
-  )
-    return full('Unsupported filesystem entry');
+  for (const graph of [inputs, state.inputs])
+    if (graph.unknown.includes('*'))
+      return full('Unsupported filesystem entry', {
+        file: graph.unsupported ?? '*',
+        setting: graph === inputs ? 'current snapshot' : 'previous snapshot',
+      });
+  const missing = state.tests.find((t) => !Object.hasOwn(inputs.files, t.file));
+  if (missing) return full('Test file removed', { file: missing.file });
   const before = state.inputs,
     dirty = new Set(
       [...Object.keys(inputs.files), ...Object.keys(before.files)].filter(

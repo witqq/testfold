@@ -31,6 +31,7 @@ const schema = z.object({
     files: z.record(path, digest),
     edges,
     unknown: z.array(path),
+    unsupported: path.optional(),
     base: z.array(path),
     shared: z.array(path),
     sharedUnknown: z.literal(false),

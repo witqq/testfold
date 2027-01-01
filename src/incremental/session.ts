@@ -17,6 +17,7 @@ import {
 import { graphOptions, incorporateGraph, transformOptions } from './vite.js';
 import {
   choose,
+  environmentScope,
   snapshot,
   full,
   withGroups,
@@ -39,6 +40,7 @@ type Job = {
   configuration: string;
   variables: string[];
   changedEnvironment?: string[];
+  bindEnvironment?: (state: Index) => void;
   plan: Plan;
   previous?: Index;
   policy: Policy;
@@ -224,7 +226,7 @@ export class Session {
         policy.adapter ||
         Object.values(s.environments ?? {}).some((env) => env.urlExtractor);
       const configuration = hash([
-        'config-v17-process-imports',
+        'config-v18-scoped-environment',
         callbacks && !portable ? this.instance : undefined,
         extra,
         s,
@@ -304,24 +306,61 @@ export class Session {
           entries: Object.keys(this.inputs.files).length,
         };
       }
-      const keys = new Set(portable?.environment);
-      let dynamic: string | undefined;
-      if (policy.environment === 'auto') {
-        for (const [file, reads] of Object.entries(this.inputs.envReads ?? {})) {
-          if (reads === null) dynamic ??= file;
-          else for (const key of reads) keys.add(key);
-        }
-      } else for (const key of policy.environment ?? []) keys.add(key);
-      const names = [...keys].sort();
-      job.variables = names.map((key) =>
-        hash([configuration, key, Object.hasOwn(process.env, key) ? process.env[key] : null]),
+      const runnerConfig = o.configPath
+        ? relative(this.cwd, resolve(this.cwd, o.configPath)).replaceAll('\\', '/')
+        : undefined;
+      const inputs = this.inputs;
+      const automatic = policy.environment === 'auto';
+      const entries = automatic ? Object.entries(inputs.envReads ?? {}) : [];
+      const required = new Set(portable?.environment);
+      if (policy.environment && policy.environment !== 'auto')
+        for (const key of policy.environment) required.add(key);
+      // Capture before hooks and commands can change the parent environment.
+      // A cold run can establish a narrower inventory only after execution.
+      const all = new Set(required);
+      for (const [, reads] of entries) for (const name of reads ?? []) all.add(name);
+      const hashes = new Map(
+        [...all].map((key) => [
+          key,
+          hash([configuration, key, Object.hasOwn(process.env, key) ? process.env[key] : null]),
+        ]),
       );
-      job.environment = hash([configuration, job.variables]);
+      function fingerprint(target: Pick<Index, 'variables' | 'environment'>, state?: Index) {
+        const scope =
+          automatic && (runnerConfig || !callbacks)
+            ? environmentScope(state, inputs, s.command, policy, runnerConfig)
+            : undefined;
+        const keys = new Set(required);
+        let dynamic: Plan['cause'];
+        for (const [file, reads] of entries) {
+          const outside = scope && !scope.roots.has(file);
+          if (outside && !scope.uncertain) continue;
+          if (reads === null) {
+            if (!dynamic || (!outside && dynamic.dependency)) {
+              dynamic = outside
+                ? { file, dependency: scope.uncertain, setting: 'incomplete dependency graph' }
+                : { file };
+            }
+          } else for (const key of reads) keys.add(key);
+        }
+        const names = [...keys].sort();
+        target.variables = names.map((key) => hashes.get(key)!);
+        target.environment = hash([configuration, target.variables]);
+        return { dynamic, names };
+      }
+      const { dynamic, names } = fingerprint(
+        job,
+        job.previous?.configuration === configuration ? job.previous : undefined,
+      );
+      if (automatic)
+        job.bindEnvironment = (state) => {
+          fingerprint(state, state);
+        };
       job.plan =
         o.full || o.rebuildIndex || policy.external
           ? full('Forced full run')
           : dynamic
-            ? full('Dynamic environment access', { file: dynamic })
+            ? full('Dynamic environment access', dynamic)
             : duplicate && Object.hasOwn(this.inputs.files, duplicate)
               ? full('Duplicate test identity in previous report', { file: duplicate })
               : choose(
@@ -330,17 +369,17 @@ export class Session {
                   job,
                   policy,
                   portable?.isolatedTests,
-                  o.configPath
-                    ? relative(this.cwd, resolve(this.cwd, o.configPath)).replaceAll('\\', '/')
-                    : undefined,
+                  runnerConfig,
                 );
       const previousVariables = job.previous?.variables;
       if (
         job.previous?.configuration === configuration &&
         previousVariables &&
         job.previous.environment !== job.environment
-      )
-        job.changedEnvironment = names.filter((_, i) => previousVariables[i] !== job.variables[i]);
+      ) {
+        const previousValues = new Set(previousVariables);
+        job.changedEnvironment = names.filter((_, i) => !previousValues.has(job.variables[i]!));
+      }
       if (!o.rebuildIndex && job.previous && job.previous.environment === job.environment)
         this.shared.merge(job.previous.inputs, !!job.plan.selected);
       const fallback = prepare(job);
@@ -824,6 +863,7 @@ export class Session {
             state.hits[id] = [...new Set(files.flatMap((f) => readInputs(f, state.inputs.files)))];
           }
       }
+      if (state) j.bindEnvironment?.(state);
       if (result.selection && !selected(this.options)) {
         if (changed)
           result.selection.notCached = 'Project input changed during execution: ' + changed;

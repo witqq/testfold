@@ -1,0 +1,136 @@
+import type { Node, SourceFile } from 'typescript';
+import type { Inputs } from './inputs.js';
+
+export function environmentReader(
+  ts: typeof import('typescript'),
+  ast: SourceFile,
+  envReads: NonNullable<Inputs['envReads']>,
+  file: string,
+) {
+  // Imports are hoisted. Resolve their local names before visiting any reads.
+  const processes = new Set(['process']);
+  const environments = new Set<string>();
+  for (const statement of ast.statements) {
+    if (
+      !ts.isImportDeclaration(statement) ||
+      !ts.isStringLiteralLike(statement.moduleSpecifier) ||
+      !['node:process', 'process'].includes(statement.moduleSpecifier.text)
+    )
+      continue;
+    const clause = statement.importClause;
+    if (!clause || clause.isTypeOnly) continue;
+    if (clause.name) processes.add(clause.name.text);
+    const bindings = clause.namedBindings;
+    if (!bindings) continue;
+    if (ts.isNamespaceImport(bindings)) processes.add(bindings.name.text);
+    else
+      for (const part of bindings.elements) {
+        if (part.isTypeOnly) continue;
+        const key = (part.propertyName ?? part.name).text;
+        if (key === 'env') environments.add(part.name.text);
+        if (key === 'default') processes.add(part.name.text);
+      }
+  }
+  function property(node: Node | undefined, target: Node) {
+    if (node && ts.isPropertyAccessExpression(node) && node.expression === target)
+      return node.name.text;
+    if (
+      node &&
+      ts.isElementAccessExpression(node) &&
+      node.expression === target &&
+      ts.isStringLiteralLike(node.argumentExpression)
+    )
+      return node.argumentExpression.text;
+    return undefined;
+  }
+  function processObject(node: Node) {
+    if (ts.isIdentifier(node)) return processes.has(node.text) && !localBinding(node);
+    return (
+      (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) &&
+      ts.isIdentifier(node.expression) &&
+      ['globalThis', 'global'].includes(node.expression.text) &&
+      property(node, node.expression) === 'process'
+    );
+  }
+  let checker: import('typescript').TypeChecker | undefined;
+  function localBinding(node: import('typescript').Identifier) {
+    // Bind only this syntax tree. Never resolve imports, types or project
+    // plugins when deciding whether a name denotes a local value.
+    if (!checker) {
+      const options = {
+        allowJs: true,
+        noLib: true,
+        noResolve: true,
+        types: [],
+        target: ts.ScriptTarget.Latest,
+      };
+      const host = ts.createCompilerHost(options);
+      checker = ts
+        .createProgram([ast.fileName], options, {
+          ...host,
+          getSourceFile: (name) => (name === ast.fileName ? ast : undefined),
+          fileExists: (name) => name === ast.fileName,
+          readFile: () => undefined,
+        })
+        .getTypeChecker();
+    }
+    const symbol = ts.isShorthandPropertyAssignment(node.parent)
+      ? checker.getShorthandAssignmentValueSymbol(node.parent)
+      : checker.getSymbolAtLocation(node);
+    const decl = symbol?.valueDeclaration;
+    if (!decl || ts.getCombinedModifierFlags(decl) & ts.ModifierFlags.Ambient) return false;
+    return (
+      ts.isParameter(decl) ||
+      ts.isBindingElement(decl) ||
+      (ts.isVariableDeclaration(decl) && !!decl.initializer) ||
+      ts.isFunctionDeclaration(decl) ||
+      ts.isFunctionExpression(decl) ||
+      ts.isMethodDeclaration(decl) ||
+      ts.isPropertyDeclaration(decl)
+    );
+  }
+  return function visit(n: Node, parent?: Node) {
+    const reference =
+      parent &&
+      !(ts.isPropertyAccessExpression(parent) && parent.name === n) &&
+      !(ts.isPropertyAssignment(parent) && parent.name === n) &&
+      !(ts.isBindingElement(parent) && parent.propertyName === n);
+    // Passing the global object can also pass the real process into a
+    // destructured parameter. A literal member other than process is harmless.
+    if (
+      reference &&
+      ts.isIdentifier(n) &&
+      (n.text === 'global' || n.text === 'globalThis') &&
+      property(parent, n) === undefined &&
+      !localBinding(n)
+    )
+      envReads[file] = null;
+    if (reference && processObject(n)) {
+      // An escaped process or namespace default can hide arbitrary reads.
+      const key = property(parent, n);
+      if (!key || key === 'default' || key === 'getBuiltinModule') envReads[file] = null;
+    }
+    if (
+      parent &&
+      ((reference && ts.isIdentifier(n) && environments.has(n.text) && !localBinding(n)) ||
+        ((ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n)) &&
+          property(n, n.expression) === 'env' &&
+          (processObject(n.expression) ||
+            (ts.isMetaProperty(n.expression) &&
+              n.expression.keywordToken === ts.SyntaxKind.ImportKeyword))))
+    ) {
+      const names = new Set(envReads[file] ?? []);
+      const name = property(parent, n);
+      if (name !== undefined) names.add(name);
+      else if (ts.isVariableDeclaration(parent) && ts.isObjectBindingPattern(parent.name)) {
+        for (const part of parent.name.elements) {
+          const key = part.propertyName ?? part.name;
+          if (part.dotDotDotToken || !(ts.isIdentifier(key) || ts.isStringLiteralLike(key)))
+            envReads[file] = null;
+          else names.add(key.text);
+        }
+      } else envReads[file] = null;
+      if (envReads[file] !== null) envReads[file] = [...names];
+    }
+  };
+}
