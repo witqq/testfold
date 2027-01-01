@@ -177,7 +177,8 @@ function readEnvironment(
       if (evaluators.has(n.text) || loaders.has(n.text)) envReads[file] = null;
       const key = property(parent, target);
       // A callback can invoke any loader on an escaped framework object.
-      if (frameworkObjects.has(n.text) && key === undefined) envReads[file] = null;
+      if (frameworkObjects.has(n.text) && (key === undefined || frameworkObjects.has(key)))
+        envReads[file] = null;
       if (
         globals.has(n.text) &&
         (key === undefined ||

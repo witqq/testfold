@@ -12,24 +12,18 @@ let installed = false;
 function install() {
   if (installed) return;
   installed = true;
-  const api = childProcess as unknown as Record<string, (...args: unknown[]) => unknown>;
-  for (const name of [
-    'exec',
-    'execSync',
-    'execFile',
-    'execFileSync',
-    'spawn',
-    'spawnSync',
-    'fork',
-  ]) {
-    const original = api[name]!;
-    api[name] = new Proxy(original, {
+  function intercept(target: object, name: string) {
+    const api = target as Record<string, (...args: unknown[]) => unknown>;
+    api[name] = new Proxy(api[name]!, {
       apply(fn, self, args) {
         (scoped.getStore() ?? worker)?.();
         return Reflect.apply(fn, self, args);
       },
     });
   }
+  // Async helpers, including util.promisify.custom, share this launch path.
+  intercept(childProcess.ChildProcess.prototype, 'spawn');
+  for (const name of ['execSync', 'execFileSync', 'spawnSync']) intercept(childProcess, name);
   syncBuiltinESMExports();
 }
 

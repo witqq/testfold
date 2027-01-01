@@ -38,11 +38,12 @@ function run(code, args = [], env = {}) {
 }
 const plan = (env = {}) => run(0, ['--plan'], env)[0];
 const full = () => run(0, ['--full'])[0];
-function lastIndex() {
+function lastIndex(offset = 0) {
   const db = new DatabaseSync(join(cwd, 'test-results/.incremental/v1.sqlite'), { readOnly: true });
   try {
-    return JSON.parse(db.prepare('SELECT state FROM runs ORDER BY seq DESC LIMIT 1').get().state)
-      .index;
+    return JSON.parse(
+      db.prepare('SELECT state FROM runs ORDER BY seq DESC LIMIT 1 OFFSET ?').get(offset).state,
+    ).index;
   } finally {
     db.close();
   }
@@ -190,12 +191,25 @@ try {
     ['jest', '(jest)[method](mod)'],
     ['jest', '((api)=>api[method](mod))(jest)'],
     ['jest', "require('@jest/globals').jest[method](mod)"],
+    ['jest', 'promisify'],
+    ['jest', 'conditional'],
     ['vitest', '(await vi.importActual(mod))'],
     ['vitest', '(await vi[method](mod))'],
     ['vitest', '(await ((api)=>api[method](mod))(vi))'],
     ['vitest', '(await V.vi[method](mod))'],
   ]) {
     const vitest = engine === 'vitest';
+    const api = "require('@jest/globals').jest[method]";
+    const args = `process.execPath,['-p','process.env.${variable} || String(0)']`;
+    const body =
+      load === 'promisify'
+        ? `const run=require('node:util').promisify(${api}(mod).execFile);
+         expect((await run(${args})).stdout.trim()).toBe('0')`
+        : load === 'conditional'
+          ? `const api=require('@jest/globals').jest;
+           if(api[method]('node:process').env.${variable})
+             expect(api[method](mod).execFileSync(${args}).toString().trim()).toBe('0')`
+          : `expect(${load}.execFileSync(${args}).toString().trim()).toBe('0')`;
     write('package.json', JSON.stringify({ type: vitest ? 'module' : 'commonjs' }));
     write(
       'static.test.js',
@@ -211,10 +225,13 @@ try {
       'case.test.js',
       `${vitest ? "import {vi,test,expect} from 'vitest';import * as V from 'vitest';" : ''}const mod='node:child_process';
       const method=${vitest ? "'importActual'" : "'requireActual'"};
-      test('child',async()=>expect(${load}.execFileSync(process.execPath,
-        ['-p','process.env.${variable} || String(0)']).toString().trim()).toBe('0'))`,
+      test('child',async()=>{${body}})`,
     );
     full();
+    const recorded = [lastIndex(), lastIndex(1)].some((index) =>
+      index.children?.['case.test.js']?.includes('case.test.js'),
+    );
+    assert.equal(recorded, load !== 'conditional', load);
     const [child, independent] = run(0, ['--plan']);
     assert.equal(child.cause.file, 'case.test.js');
     assert.equal(independent.reused, 1);

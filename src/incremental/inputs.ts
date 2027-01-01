@@ -17,6 +17,7 @@ const frameworkLoaders = new Set([
   'importActual',
   'importMock',
 ]);
+const frameworkPackages = new Set(['vitest', '@jest/globals']);
 
 export const frameworkKeys = [
   'setupFiles',
@@ -287,6 +288,7 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
       if (!erased && /^(?:node:)?module$/.test(spec)) opaque.add(file);
       if (!esmImport && !erased && ['process', 'node:process'].includes(spec))
         envReads[file] = null;
+      if (!esmImport && !erased && frameworkPackages.has(spec)) envReads[file] = null;
 
       if (!spec.startsWith('.')) {
         if (isBuiltin(spec)) return;
@@ -344,10 +346,12 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
       if (
         !ts.isImportDeclaration(statement) ||
         !ts.isStringLiteralLike(statement.moduleSpecifier) ||
-        !['vitest', '@jest/globals'].includes(statement.moduleSpecifier.text)
+        statement.importClause?.isTypeOnly ||
+        !frameworkPackages.has(statement.moduleSpecifier.text)
       )
         continue;
       const bindings = statement.importClause?.namedBindings;
+      if (bindings && ts.isNamespaceImport(bindings)) frameworkObjects.add(bindings.name.text);
       if (bindings && ts.isNamedImports(bindings))
         for (const part of bindings.elements)
           if (frameworkObjects.has((part.propertyName ?? part.name).text))

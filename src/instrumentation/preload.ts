@@ -22,6 +22,17 @@ function caller(cwd: string, event: { kind: string }) {
     Error.stackTraceLimit = limit;
   }
   const frames = new Set<string>();
+  // Node spawns each test file from its internal runner. Match only the
+  // immediate caller of spawn, never a runner frame below a user's test.
+  if (
+    event.kind === 'child' &&
+    stack.some(
+      (frame, index) =>
+        frame.includes('node:internal/test_runner/runner:') &&
+        stack[index - 1]?.includes('at spawn (node:child_process:'),
+    )
+  )
+    return undefined;
   for (const frame of stack) {
     const match = frame.match(
       /(?:\(|at (?:async )?)((?:file:\/\/|[A-Za-z]:[\\/]|\/).+?):\d+:\d+\)?$/,
@@ -38,6 +49,8 @@ function caller(cwd: string, event: { kind: string }) {
       if (
         !frames.size &&
         (normalized.includes('/node_modules/jest-worker/') ||
+          (normalized.includes('/node_modules/jest-haste-map/') &&
+            frame.includes('runGetSockname ')) ||
           (normalized.includes('/node_modules/playwright/lib/runner/') &&
             frame.includes('WorkerHost.startRunner ')) ||
           normalized.includes('/node_modules/tinypool/') ||
