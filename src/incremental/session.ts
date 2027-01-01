@@ -33,7 +33,7 @@ import { History } from './history.js';
 import { refineSelection, warnings } from './diagnostics.js';
 import { collect } from '../instrumentation/collect.js';
 
-type Invoke = (suite: Suite, args: string[]) => Promise<SuiteResult>;
+type Invoke = (suite: Suite, args: string[], rediscover?: boolean) => Promise<SuiteResult>;
 type Prepared = { tests: Check[]; args: string[]; list?: string; discover: boolean };
 type Job = {
   commands?: Prepared[];
@@ -230,7 +230,7 @@ export class Session {
         policy.adapter ||
         Object.values(s.environments ?? {}).some((env) => env.urlExtractor);
       const configuration = hash([
-        'config-v34-scoped-environment',
+        'config-v35-scoped-environment',
         callbacks && !portable ? this.instance : undefined,
         extra,
         s,
@@ -538,7 +538,8 @@ export class Session {
       j.adapter && !j.policy.adapter && j.policy.unit !== 'command' && usesVitest(s)
         ? transformOptions(this.cwd)
         : [];
-    const invoke: Invoke = (target, args) => runCommand(target, [...args, ...transforms]);
+    const invoke: Invoke = (target, args, rediscover) =>
+      runCommand(target, [...args, ...transforms], rediscover);
     if (!j.seq || selected(this.options)) {
       const result = await invoke(s, [...safeArgs, ...suitePaths(s, this.options.file, this.cwd)]);
       let checks: Check[];
@@ -623,14 +624,18 @@ export class Session {
       const graph =
         !j.policy.adapter && usesVitest(command) ? join(dir, 'vite-graph.json') : undefined;
       if (graph) Object.assign(observed.env, { TESTFOLD_VITE_GRAPH: graph });
-      const result = await invoke(observed, [
-        ...args,
-        ...(retry ? j.single! : safeArgs),
-        ...(tests ? [] : suitePaths(s)),
-        ...(graph && j.policy.unit !== 'command'
-          ? graphOptions(explicitJson && !command.command.includes('--reporter=testfold/vitest'))
-          : []),
-      ]);
+      const result = await invoke(
+        observed,
+        [
+          ...args,
+          ...(retry ? j.single! : safeArgs),
+          ...(tests ? [] : suitePaths(s)),
+          ...(graph && j.policy.unit !== 'command'
+            ? graphOptions(explicitJson && !command.command.includes('--reporter=testfold/vitest'))
+            : []),
+        ],
+        prepared?.discover,
+      );
       attemptsFiles.push(result.resultFile);
       results.push(result);
       batch++;
@@ -717,7 +722,10 @@ export class Session {
         ran.length !== result.passed + result.failed ||
         (tests &&
           (prepared?.discover
-            ? !ran.length || checks.some((t) => t.file !== tests[0]!.file)
+            ? !checks.length ||
+              (!ran.length &&
+                (checks.length !== result.skipped || checks.some((t) => t.blocked))) ||
+              checks.some((t) => t.file !== tests[0]!.file)
             : covered.length !== tests.length ||
               tests.some((t) => !covered.some((r) => r.id === t.id))))
       ) {
@@ -830,7 +838,18 @@ export class Session {
         t.status === 'skipped' &&
         (!j.plan.selected || actual.has(t.id) || j.plan.rediscover?.includes(t.file)),
     ).length;
-    if (ok && ran.length) {
+    if (ok && j.plan.selected && !ran.length && !j.plan.reused) {
+      const last = results.at(-1)!;
+      last.success = false;
+      last.errorCategory = 'infra_error';
+      last.failures.push({
+        testName: 'Framework Completion',
+        filePath: '',
+        error: 'Framework reported no executed assertions',
+      });
+      ok = false;
+    }
+    if (ok && (ran.length || j.plan.reused)) {
       j.next = state;
       j.checks = ran;
     }

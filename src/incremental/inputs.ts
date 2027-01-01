@@ -431,6 +431,7 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
       if (
         (ts.isIdentifier(n) &&
           (processImport || environmentNames.has(n.text) || frameworkObjects.has(n.text))) ||
+        (ts.isMetaProperty(n) && n.keywordToken === ts.SyntaxKind.ImportKeyword) ||
         member === 'env' ||
         member === 'process'
       )

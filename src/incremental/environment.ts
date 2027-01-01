@@ -126,6 +126,10 @@ function readEnvironment(
     while (transparent(node)) node = node.expression;
     return node;
   }
+  function importMeta(node: Node) {
+    node = unwrap(node);
+    return ts.isMetaProperty(node) && node.keywordToken === ts.SyntaxKind.ImportKeyword;
+  }
   function processObject(node: Node) {
     node = unwrap(node);
     if (ts.isIdentifier(node)) return processes.has(node.text) && !localBinding(node);
@@ -223,6 +227,8 @@ function readEnvironment(
         mark(n, 'Indirect execution or global access');
       if (n.text === 'module' && key !== 'exports') mark(n, 'Indirect execution or global access');
     }
+    if (ts.isMetaProperty(n) && importMeta(n) && property(parent, target) === undefined)
+      mark(n, 'Computed or escaped environment');
     if (reference && processObject(n)) {
       // An escaped process or namespace default can hide arbitrary reads.
       const key = property(parent, target);
@@ -233,9 +239,7 @@ function readEnvironment(
       (reference && ts.isIdentifier(n) && environments.has(n.text) && !localBinding(n)) ||
       ((ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n)) &&
         property(n, n.expression) === 'env' &&
-        (processObject(n.expression) ||
-          (ts.isMetaProperty(n.expression) &&
-            n.expression.keywordToken === ts.SyntaxKind.ImportKeyword)))
+        (processObject(n.expression) || importMeta(n.expression)))
     ) {
       const names = new Set(envReads[file] ?? []);
       const name = property(parent, target);

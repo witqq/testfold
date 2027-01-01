@@ -314,7 +314,8 @@ export class Orchestrator {
       }
     }
 
-    const execute = (target: Suite, args: string[]) => this.runCommand(target, args);
+    const execute = (target: Suite, args: string[], rediscover?: boolean) =>
+      this.runCommand(target, args, rediscover);
     const result = this.session ? await this.session.run(suite, execute) : await execute(suite, []);
     if (
       suite.files &&
@@ -380,7 +381,7 @@ export class Orchestrator {
     return this.session ? this.session.observe(call) : call();
   }
 
-  private async runCommand(suite: Suite, args: string[]): Promise<SuiteResult> {
+  private async runCommand(suite: Suite, args: string[], rediscover = false): Promise<SuiteResult> {
     // Determine environment
     const envConfig =
       this.environment && suite.environments ? suite.environments[this.environment] : undefined;
@@ -584,7 +585,19 @@ export class Orchestrator {
           parseResult.skipped > 0 &&
           parseResult.testResults?.length === parseResult.skipped &&
           parseResult.testResults.every((t) => t.status === 'skipped' && !pattern.test(t.name))));
-    if (!filteredOut && parseResult.passed + parseResult.failed === 0 && parseResult.success) {
+    // Rediscovery runs one whole file. Only the session can check whether
+    // another file in the suite supplied an assertion or a verified pass.
+    const deferred =
+      rediscover &&
+      parseResult.skipped > 0 &&
+      parseResult.testResults?.length === parseResult.skipped &&
+      parseResult.testResults.every((t) => t.status === 'skipped');
+    if (
+      !filteredOut &&
+      !deferred &&
+      parseResult.passed + parseResult.failed === 0 &&
+      parseResult.success
+    ) {
       errorCategory = errorCategory === 'timeout' ? 'timeout' : 'infra_error';
       completionErrors.push('Framework reported no executed assertions');
     }
@@ -606,7 +619,7 @@ export class Orchestrator {
         !execResult.signal &&
         parseResult.failed === 0 &&
         parseResult.success &&
-        (parseResult.passed > 0 || filteredOut) &&
+        (parseResult.passed > 0 || filteredOut || deferred) &&
         errorCategory === 'none',
       failures: [
         ...parseResult.failures,

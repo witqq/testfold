@@ -50,6 +50,7 @@ function project(engine) {
         ...process.env,
         TESTFOLD_CI_PROFILE: '',
         TESTFOLD_KEEP: '1',
+        VITE_TF_PROBE: undefined,
         TF_A: undefined,
         TF_B: undefined,
         ...env,
@@ -152,6 +153,72 @@ try {
     assert(mixed.causes.some((c) => c.setting === 'TF_A' && c.owners.includes('A.test.js')));
     assert(mixed.causes.some((c) => c.sharedBy?.includes('setup.js')));
     console.log(engine, 'local input, shared setup, simultaneous causes and warnings passed');
+  }
+  for (const engine of ['jest', 'vitest']) {
+    const { write, run } = project(engine);
+    const api = engine === 'vitest' ? "import {test,expect} from 'vitest';" : '';
+    for (const key of ['A', 'B'])
+      write(
+        key + '.test.js',
+        api +
+          `const mode=process.env.TF_${key}; if(mode==='broken') throw Error('setup failed');
+      (mode==='skip'?test.skip:test)('${key}',()=>expect(mode).not.toBe('fail'))`,
+      );
+    const base = run(0, {}, '--full').selection.results;
+    const id = (file) => base.find((t) => t.file === file + '.test.js').id;
+    const env = { TF_A: 'skip' };
+    const partial = run(0, env).selection;
+    assert.equal(partial.executed, 0);
+    assert.deepEqual(partial.reusedIds, [id('B')]);
+    assert.deepEqual(
+      partial.results.map((t) => [t.id, t.status]),
+      [[id('A'), 'skipped']],
+    );
+    const next = run(0, env, '--plan').selection;
+    assert.deepEqual(next.skippedIds, [id('A')]);
+    assert.deepEqual(next.reusedIds, [id('B')]);
+    assert.deepEqual(
+      run(0, env, '--full').selection.results.filter((t) => t.status === 'skipped'),
+      partial.results,
+    );
+    assert.equal(run(0).selection.executed, 1);
+    run(2, env, '-g', 'does not exist');
+    // Leave one unchanged skipped file outside both rediscovery commands.
+    write('C.test.js', api + "test.skip('C',()=>{})");
+    for (const [a, b, code] of [
+      ['skip', 'pass', 0],
+      ['pass', 'skip', 0],
+      ['skip', 'fail', 1],
+      ['fail', 'skip', 1],
+      ['skip', 'skip', 2],
+      ['skip', 'broken', 2],
+    ]) {
+      run(0, {}, '--full');
+      const change = { TF_A: a, TF_B: b };
+      const actual = run(code, change).selection;
+      assert.equal(actual.rediscover.length, 2);
+      const reference = run(code, change, '--full');
+      if (code === 1) compareFailure({ selection: actual }, reference);
+      if (code !== 2) assert.equal(actual.executed, 1);
+    }
+    console.log(engine, 'rediscovered skips and aggregate status passed');
+  }
+  for (const meta of ['(import.meta)', '(import.meta as any)']) {
+    const { write, run } = project('vitest');
+    write('A.js', 'export {default} from "./value.ts"');
+    write('value.ts', `export default ${meta}.env.VITE_TF_PROBE`);
+    run(0, {}, '--full');
+    assert.equal(run(0, { VITE_TF_PROBE: '' }).selection.executed, 1);
+    assert.equal(run(0).selection.executed, 1);
+    const env = { VITE_TF_PROBE: '1' };
+    const actual = run(1, env);
+    assert.equal(actual.selection.reused, 1);
+    compareFailure(actual, run(1, env, '--full'));
+    // A failure can introduce an unowned read of the source for diagnostics.
+    // Recovery must run the reader even if that evidence widens the scope.
+    assert.ok(
+      run(0).selection.results.some((t) => t.file === 'A.test.js' && t.status === 'passed'),
+    );
   }
   for (const mode of ['manifest', 'setupFiles', 'setupFilesAfterEnv']) {
     const { dir, write, run } = project('jest');
