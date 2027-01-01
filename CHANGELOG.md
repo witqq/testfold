@@ -2,6 +2,14 @@
 
 Notable changes to Testfold are documented here. The project follows Semantic Versioning.
 
+## 0.9.0 — 2027-01-01
+
+- Declare shared suite inputs and explicitly independent paths. Known configuration, readers, rules and inventory changes take priority. Unresolved dependencies still trigger broad selection.
+- Index repeatable Node commands and Vitest groups with `incremental.unit: 'command'`. Use `beforeReuse` to validate readiness before accepting previous passes. Suite failures without a failed case ID now invalidate the result.
+- Compare observed IDs, status and attempt evidence with a full run. Inspect retained passes and skips separately. Large plans finish writing to slow pipes.
+- Refresh Vitest 5 transforms after inherited alias changes, including on explicit filters. Vitest command units require the current `testfold/vitest` reporter before JSON and disk transform caching disabled.
+- Repeat incomplete coverage even when the tree is unchanged. Expect a full run when upgrading history.
+
 ## 0.8.0 — 2026-12-31
 
 - Select affected Vitest files using the running project's resolved imports, including aliases generated from TypeScript paths. Changes to shared setup and uncertain dependencies can still require a full run.
