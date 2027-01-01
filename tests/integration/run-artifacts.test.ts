@@ -1,11 +1,11 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, readFileSync, watch, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
 import { setupTestEnvironment } from '../helpers/test-environment.js';
 
 const command = `
-  import { existsSync, watch, writeFileSync } from 'node:fs';
+  import { existsSync, writeFileSync } from 'node:fs';
   import { join } from 'node:path';
   const { TESTFOLD_RUN_ID: runId, TESTFOLD_RESULT_FILE: result, TESTFOLD_ARTIFACTS_DIR: dir } = process.env;
   const filter = process.argv[2].split('=')[1];
@@ -20,9 +20,9 @@ const command = `
     }]
   }));
   console.log(marker);
-  const gate = watch(process.env.GATE_DIR, release);
+  const gate = setInterval(release, 25);
   function release() {
-    if (existsSync(label + '.go')) gate.close();
+    if (existsSync(label + '.go')) clearInterval(gate);
   }
   writeFileSync(label + '.ready', '');
   release();
@@ -38,7 +38,7 @@ function start(cwd: string, filter: string, label: string) {
     [resolve('dist/cli/index.js'), '-c', 'config.mjs', '-g', filter],
     {
       cwd,
-      env: { ...process.env, GATE_DIR: gateDir, GATE_LABEL: marker },
+      env: { ...process.env, GATE_LABEL: marker },
       stdio: ['ignore', 'ignore', 'pipe'],
     },
   );
@@ -46,7 +46,8 @@ function start(cwd: string, filter: string, label: string) {
   const done = once(cli, 'close').then(([code]) => ({ code, stderr }));
   const release = () => writeFileSync(marker + '.go', '');
   const ready = new Promise<string>((resolveReady) => {
-    const watcher = watch(gateDir, check);
+    // A directory event can be lost even when both marker files exist.
+    const timer = setInterval(check, 25);
     cli.stderr.setEncoding('utf8').on('data', (chunk) => {
       stderr += chunk;
       check();
@@ -54,12 +55,12 @@ function start(cwd: string, filter: string, label: string) {
     function check() {
       const announcement = /^TESTFOLD_RUN:(.+)\n/m.exec(stderr)?.[1];
       if (announcement && existsSync(marker + '.ready')) {
-        watcher.close();
+        clearInterval(timer);
         resolveReady(announcement);
       }
     }
     check();
-    cli.once('close', () => watcher.close());
+    cli.once('close', () => clearInterval(timer));
   });
   return {
     filter,

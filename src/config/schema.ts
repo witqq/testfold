@@ -41,6 +41,14 @@ export const SuiteSchema = z
           .object({
             unit: z.literal('command').optional(),
             inputs: z.array(inputPattern).optional(),
+            environment: z
+              .array(
+                z
+                  .string()
+                  .regex(/^[^=\x00]+$/)
+                  .refine((key) => !!key.trim()),
+              )
+              .optional(),
             independent: z.array(inputPattern).optional(),
             independentProjects: z.boolean().optional(),
             nativeRetriesDisabled: z.boolean().optional(),

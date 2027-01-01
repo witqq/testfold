@@ -119,6 +119,8 @@ export interface TestResult {
 export interface SuiteResult {
   selection?: {
     reason: string;
+    /** Why a completed run cannot supply reusable results. */
+    notCached?: string;
     /** Project-relative cause of an expanded selection, when known. */
     cause?: { file: string; setting?: string; dependency?: string };
     /** Planning snapshot shared by indexed suites in this invocation. */

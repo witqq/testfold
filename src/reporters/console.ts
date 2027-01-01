@@ -118,6 +118,7 @@ export class ConsoleReporter implements Reporter {
 
       const color = suite.success ? colors.reset : colors.red;
       console.log(`${color}${name}${passed}${failed}${skipped}${time}${colors.reset}`);
+      if (suite.selection?.notCached) console.log('  Not cached: ' + suite.selection.notCached);
     }
 
     console.log(`${colors.gray}${'─'.repeat(55)}${colors.reset}`);

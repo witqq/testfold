@@ -97,6 +97,22 @@ Testfold scans working files including uncommitted additions and deletions. Keep
 
 A failed `afterSuite` check is an infrastructure failure (exit 2), even alongside failed assertions. A timeout still takes priority (3). If your guard only mirrors an existing assertion failure, remove that redundant check or return `{ ok: false, confirmsTestFailure: true }` for that case alone to retain exit 1. Never use this flag for cleanup, missing tests or other independent errors.
 
+### Declare environment inputs
+
+List inherited variables that can affect each suite, including setup, hooks, child processes and tools. Testfold leaves the process environment intact. Only the declared names and their values contribute to the environment fingerprint. Omitting the list is equivalent to an empty list.
+
+```ts
+incremental: {
+  environment: ['TZ', 'FEATURE_ORDERS', 'DATABASE_SCHEMA_VERSION'],
+}
+```
+
+Adding, changing or removing a listed variable reruns that suite. An empty value differs from an absent variable. A change to an unrelated job ID alone leaves the cache valid. The suite's explicit `env`, resolved configuration and selected environment file remain inputs. Use `env` to set values and `incremental.environment` to track inherited values.
+
+**Migration from 0.9.0 and earlier.** Review inherited inputs before relying on reuse. Local runs previously hashed most of the environment. Portable history previously added `CI`, `NODE_ENV`, `NODE_OPTIONS`, `TZ`, `LANG`, `LC_ALL` and `TEST_BASE_URL` automatically. Declare those that matter, including runtime settings such as locale and executable search paths. A missing declaration can hide a failure. When you cannot establish the inputs, use `incremental: false` or run with `--full`.
+
+Verify your list by changing a real input, inspecting `--plan`, and comparing the resulting test IDs and outcomes with `--full`. Repeat with the variable unset. Use the same environment for the comparison.
+
 ### Declare dependencies between suites
 
 Set these options on each indexed suite. For `inputs` and `independent`, use project-relative paths with forward slashes and no `./` prefix. Paths without a star are literal. For example, `fixtures/[id].json` matches that exact filename. Use `*` and `**` for simple globs. Do not combine them with brackets, braces, parentheses or question marks. Verify that the files are inside the scan and that changes in both directions match an unfiltered `--full` run.
@@ -214,7 +230,7 @@ console.log(
 process.exitCode = result.exitCode;
 ```
 
-- Use a unique project identifier. Change the profile for different images, browsers, services, callback inputs or other runtime differences. Portable mode accepts your guarantee that hooks and adapters behave consistently across instances. List every additional environment variable that affects results. Testfold includes Node version, platform, architecture, configuration, file hashes, `CI`, `NODE_ENV`, `NODE_OPTIONS`, `TZ`, `LANG`, `LC_ALL` and `TEST_BASE_URL`. A new hostname, checkout path or job ID alone can reuse history. Absolute paths embedded in configuration can still invalidate it.
+- Use a unique project identifier. Change the profile for different images, browsers, services, callback inputs or other runtime differences. Portable mode accepts your guarantee that hooks and adapters behave consistently across instances. List shared CI inputs in `portable.environment`. Testfold combines them with each suite’s [environment inputs](#declare-environment-inputs). It also tracks Node version, platform, architecture, configuration and file hashes. A new hostname, checkout path or job ID alone can reuse history. Absolute paths embedded in configuration can still invalidate it.
 - After the run, upload only `<result.runDir>/portable.json` if present. Include confirmed assertion failures so the next job retries them. Never transfer SQLite, logs, or permissions for external actions. The JSON contains test identities, paths, dependency and coverage data, hashes and outcomes. Use it only if these are safe for all readers. Avoid inputs whose hashes could reveal sensitive data.
 - On a PR accept only the target branch's trusted CI run at the base commit. Check the repository, workflow, event, branch, commit, run attempt, Node lane and artifact digest. A checksum alone cannot authenticate the producer. Never accept PR uploads as a branch baseline. Give tests no publishing credentials. On a missing, cancelled or unverified latest attempt start cold. Do not fall back to an older success.
 - Schedule unfiltered full runs with `FULL_TESTS=true` to renew the baseline. Use the same switch for a manual comparison. Check actual IDs in `selection.attempts` against the full reference and include transfer time. If the exported file is missing, inspect infrastructure failures, filters, external suites and incomplete coverage. Look for `Cold index` or `Environment or config changed` in the next plan. With no confirmed state, the next clean runner checks the whole suite.
@@ -278,7 +294,9 @@ Testfold uses the configured parallel setting unless you pass `--parallel` or `-
 
 ### Incremental runs
 
-When upgrading from 0.9.0 or earlier, expect one fresh run. Local history now accounts for all process environment variables and files previously skipped by workspace name. Even a change to a shell variable can trigger a run. [Portable history](#share-history-between-ci-runners) keeps its explicit environment contract.
+When upgrading from 0.9.0 or earlier, [declare environment inputs](#declare-environment-inputs) and expect one fresh run. Workspace names no longer exclude files from selection.
+
+Use `--plan` to see the decision without running tests and `--explain` to print it before execution. The console and `summary.json` show the selection reason. A change to a declared variable reports `Declared environment changed`. A different suite configuration or Node runtime reports `Configuration or runtime changed`. If inputs changed during a full run, check `suites[].selection.notCached` for the first changed path. Move disposable output into the artifact directory and rerun on stable inputs.
 
 Large local workspaces increase scan time. Git ignore rules do not exclude inputs. Put disposable output in the configured artifact tree or outside the project. Use a private directory per invocation for concurrent writers. Keep inputs stable while tests run. If an input changes during partial execution, repeat the run on a stable tree.
 
