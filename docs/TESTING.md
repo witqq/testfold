@@ -346,6 +346,8 @@ After building, run `npm run test:environment`. The CLI fixture checks parameter
 
 Run a child through a computed module name, `createRequire`, a callback that receives the loader, Jest `requireActual` and Vitest `importActual`. Compare each failure with `--full` while a separate suite reading a fixed JSON path remains reusable.
 
+Compare importing a build helper with invoking it from configuration and hooks. Include a child with an empty environment. Check the same Jest test file during discovery and when the test explicitly reads its own source. Only the latter should contribute a filesystem dependency on itself.
+
 Check a TypeScript type member and a cast of the global object alongside a real environment read. Simulate an event without a matching checksum while an unrelated file uses a dynamic key. Expect `Incomplete read journal` in the result and the next plan, then verify recovery after a complete run.
 
 ## Vitest selection

@@ -6,7 +6,9 @@ import type { Suite } from '../config/types.js';
 import { z } from 'zod';
 
 const records = z.array(
-  z.tuple([z.enum(['file', 'directory', 'copy', 'unknown']), z.string()]).rest(z.string()),
+  z
+    .tuple([z.enum(['file', 'directory', 'copy', 'unknown', 'child', 'jest-module']), z.string()])
+    .rest(z.string()),
 );
 
 // Resolve a copied tree against the same inventory used for change detection.
@@ -64,6 +66,17 @@ export function incorporateReads(dir: string, state: Index, checks: { file: stri
       )
         throw Error('Incomplete read journal');
       for (const [kind, file, ...frames] of records.parse(lines.map((line) => JSON.parse(line)))) {
+        if (kind === 'child') {
+          const source = frames.find((f) => Object.hasOwn(state.inputs.files, f)) ?? '*';
+          const owners = frames.filter((f) => tests.has(f));
+          const children: Record<string, string[]> = (state.children ??= Object.create(null));
+          const prior = Object.hasOwn(children, source) ? children[source]! : [];
+          children[source] = [...new Set([...prior, ...(owners.length ? owners : [''])])];
+          continue;
+        }
+        // A runner opening the test it is about to execute is inventory
+        // evidence. Keep other modules and application reads of the same path.
+        if (kind === 'jest-module' && tests.has(file) && !frames.length) continue;
         if (kind === 'unknown') {
           state.unresolvedRead ??= frames.find((frame) => Object.hasOwn(state.inputs.files, frame));
           state.incomplete = true;

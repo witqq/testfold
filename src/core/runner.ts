@@ -118,11 +118,13 @@ export class TestRunner {
     const verifyLoad = cliLoads.get(this);
     if (!options.plan && this.config.hooks?.beforeSnapshot) {
       verifyLoad?.verify(resolve(cwd, this.config.artifactsDir));
-      await this.config.hooks.beforeSnapshot({
-        suites: suitesToRun.map((s) => s.name),
-        groups: suiteNames?.filter((name) => Object.hasOwn(this.config.groups ?? {}, name)) ?? [],
-        env: options.env,
-      });
+      const prepare = () =>
+        this.config.hooks!.beforeSnapshot!({
+          suites: suitesToRun.map((s) => s.name),
+          groups: suiteNames?.filter((name) => Object.hasOwn(this.config.groups ?? {}, name)) ?? [],
+          env: options.env,
+        });
+      await (verifyLoad ? verifyLoad.reads.observeChildren(prepare) : prepare());
     }
     const session = new Session(
       this.config,

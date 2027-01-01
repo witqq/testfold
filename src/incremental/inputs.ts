@@ -44,6 +44,7 @@ export interface Inputs {
   base: string[];
   shared?: string[];
   sharedUnknown?: boolean;
+  sharedChild?: boolean;
   settings?: Record<string, FrameworkKey>;
   /** Uncertainty that a transformed ESM graph cannot resolve. */
   opaque?: string[];
@@ -475,6 +476,7 @@ export interface Index {
   missingViteGraph?: boolean;
   unresolvedRead?: string;
   incompleteJournal?: boolean;
+  children?: Record<string, string[]>;
   inputs: Inputs;
   environment: string;
   configuration: string;

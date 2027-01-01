@@ -35,6 +35,7 @@ const schema = z.object({
     base: z.array(path),
     shared: z.array(path),
     sharedUnknown: z.literal(false),
+    sharedChild: z.boolean().optional(),
     settings: z.record(path, z.enum(frameworkKeys)).optional(),
     opaque: z.array(path).optional(),
     typeOnly: edges.optional(),
@@ -45,6 +46,7 @@ const schema = z.object({
   reads: z.record(path, z.array(z.union([path, z.literal('')]))),
   incomplete: z.boolean(),
   incompleteJournal: z.boolean().optional(),
+  children: z.record(path, z.array(z.union([path, z.literal('')]))).optional(),
   pending: z.array(z.string()),
   pendingFiles: z.array(path).optional(),
 });

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 const parent = resolve('agent_temp_files_local');
 mkdirSync(parent, { recursive: true });
 const cwd = mkdtempSync(join(parent, 'environment-'));
@@ -37,6 +38,15 @@ function run(code, args = [], env = {}) {
 }
 const plan = (env = {}) => run(0, ['--plan'], env)[0];
 const full = () => run(0, ['--full'])[0];
+function lastIndex() {
+  const db = new DatabaseSync(join(cwd, 'test-results/.incremental/v1.sqlite'), { readOnly: true });
+  try {
+    return JSON.parse(db.prepare('SELECT state FROM runs ORDER BY seq DESC LIMIT 1').get().state)
+      .index;
+  } finally {
+    db.close();
+  }
+}
 function rejectsLikeFull(checkNeighbor = false) {
   const env = { [variable]: bad };
   const [actual, neighbor] = run(1, [], env);
@@ -65,7 +75,31 @@ try {
    });`;
   write('case.test.js', fixture);
   full();
+  assert(!lastIndex().reads['case.test.js']?.includes(''));
   assert.equal(run(0)[0].reused, 1);
+  write(
+    'case.test.js',
+    fixture + "\ntest('read self',()=>void require('node:fs').readFileSync(__filename))",
+  );
+  full();
+  assert.deepEqual(lastIndex().reads['case.test.js'], ['case.test.js']);
+  write('case.test.js', fixture);
+  write(
+    'build.cjs',
+    "const cp=require('node:child_process');module.exports=()=>cp.execFileSync(process.execPath,['-e','void 0'],{env:{}})",
+  );
+  for (const point of ['import', 'config', 'beforeSnapshot', 'beforeSuite']) {
+    write(
+      'test-runner.config.mjs',
+      `import build from './build.cjs';
+      ${point === 'config' ? 'build();' : ''}
+      export default {suites:['jest'],hooks:{${point.startsWith('before') ? point + ':async()=>{build()}' : ''}}}`,
+    );
+    full();
+    assert.equal(!!lastIndex().inputs.sharedChild, point !== 'import', point);
+  }
+  rmSync(join(cwd, 'test-runner.config.mjs'));
+  rmSync(join(cwd, 'build.cjs'));
   write('other.js', `const name='${variable}';module.exports=process.env[name]`);
   write('unused.js', 'module.exports=process.env.TESTFOLD_UNRELATED');
   full();
@@ -155,9 +189,11 @@ try {
     ['jest', 'jest[method](mod)'],
     ['jest', '(jest)[method](mod)'],
     ['jest', '((api)=>api[method](mod))(jest)'],
+    ['jest', "require('@jest/globals').jest[method](mod)"],
     ['vitest', '(await vi.importActual(mod))'],
     ['vitest', '(await vi[method](mod))'],
     ['vitest', '(await ((api)=>api[method](mod))(vi))'],
+    ['vitest', '(await V.vi[method](mod))'],
   ]) {
     const vitest = engine === 'vitest';
     write('package.json', JSON.stringify({ type: vitest ? 'module' : 'commonjs' }));
@@ -173,7 +209,7 @@ try {
     );
     write(
       'case.test.js',
-      `${vitest ? "import {vi,test,expect} from 'vitest';" : ''}const mod='node:child_process';
+      `${vitest ? "import {vi,test,expect} from 'vitest';import * as V from 'vitest';" : ''}const mod='node:child_process';
       const method=${vitest ? "'importActual'" : "'requireActual'"};
       test('child',async()=>expect(${load}.execFileSync(process.execPath,
         ['-p','process.env.${variable} || String(0)']).toString().trim()).toBe('0'))`,

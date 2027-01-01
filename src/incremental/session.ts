@@ -227,7 +227,7 @@ export class Session {
         policy.adapter ||
         Object.values(s.environments ?? {}).some((env) => env.urlExtractor);
       const configuration = hash([
-        'config-v24-scoped-environment',
+        'config-v25-scoped-environment',
         callbacks && !portable ? this.instance : undefined,
         extra,
         s,
@@ -345,6 +345,11 @@ export class Session {
           } else for (const key of reads) keys.add(key);
         }
         const names = [...keys].sort();
+        if (automatic && !dynamic) {
+          const child = Object.keys(state?.children ?? {})[0];
+          if (inputs.sharedChild || state?.inputs.sharedChild || child)
+            dynamic = { file: child ?? runnerConfig ?? '*', setting: 'Observed child process' };
+        }
         target.variables = names.map((key) => hashes.get(key)!);
         target.environment = hash([configuration, target.variables]);
         return { dynamic, names };
@@ -543,6 +548,7 @@ export class Session {
       vitest: j.plan.selected ? j.previous?.vitest : undefined,
       missingViteGraph: j.plan.selected ? j.previous?.missingViteGraph : undefined,
       unresolvedRead: j.plan.selected ? j.previous?.unresolvedRead : undefined,
+      children: j.plan.selected ? structuredClone(j.previous?.children) : undefined,
       inputs: this.inputs!,
       tests: j.plan.selected ? [...j.previous!.tests] : [],
       hits: j.plan.selected ? { ...j.previous!.hits } : {},
