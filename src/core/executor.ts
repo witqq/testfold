@@ -48,17 +48,10 @@ export interface ExecuteResult {
 
 const MAX_BUFFER = 50 * 1024 * 1024; // 50MB
 
-/**
- * Resolve path prefixes in pass-through arguments
- * Arguments that look like test file prefixes are resolved to full paths
- */
 function resolvePassThroughPaths(args: string[], testsDir: string): string[] {
+  // Only the framework knows which options take values and how many.
+  if (args.some((arg) => arg.startsWith('-'))) return args;
   return args.map((arg) => {
-    // Skip flags (starts with -)
-    if (arg.startsWith('-')) {
-      return arg;
-    }
-
     // Skip if already looks like a full path (contains / or \)
     if (arg.includes('/') || arg.includes('\\')) {
       return arg;
@@ -164,6 +157,22 @@ export function localCommand(suite: Suite, cwd: string) {
   return existsSync(resolve(cwd, bin)) ? bin + command.slice(tool.length) : command;
 }
 
+export function buildCommand(
+  suite: Suite,
+  options: Pick<
+    ExecuteOptions,
+    'cwd' | 'testsDir' | 'grep' | 'grepInvert' | 'file' | 'passThrough' | 'exactArgs'
+  >,
+) {
+  const workers = suite.workers && buildWorkersArg(suite.type, suite.workers);
+  return appendShellArgs(localCommand(suite, options.cwd), [
+    ...buildFilterArgs(suite.type, options),
+    ...(workers ? [workers] : []),
+    ...resolvePassThroughPaths(options.passThrough ?? [], options.testsDir ?? options.cwd),
+    ...(options.exactArgs ?? []),
+  ]);
+}
+
 export async function executeCommand(
   suite: Suite,
   options: ExecuteOptions,
@@ -171,24 +180,7 @@ export async function executeCommand(
   const startTime = Date.now();
 
   return new Promise((resolve, reject) => {
-    // Build command with filter and pass-through arguments
-    const filterArgs = buildFilterArgs(suite.type, options);
-    const passThrough = options.passThrough ?? [];
-
-    // Resolve path prefixes in pass-through arguments
-    const testsDir = options.testsDir ?? options.cwd;
-    const resolvedPassThrough = resolvePassThroughPaths(passThrough, testsDir);
-
-    // Build workers flag if suite has workers config
-    const workersArg = suite.workers ? buildWorkersArg(suite.type, suite.workers) : null;
-
-    const appendedArgs = [
-      ...filterArgs,
-      ...(workersArg ? [workersArg] : []),
-      ...resolvedPassThrough,
-      ...(options.exactArgs ?? []),
-    ];
-    const actualCommand = appendShellArgs(localCommand(suite, options.cwd), appendedArgs);
+    const actualCommand = buildCommand(suite, options);
     if (!actualCommand) {
       resolve({
         exitCode: 1,

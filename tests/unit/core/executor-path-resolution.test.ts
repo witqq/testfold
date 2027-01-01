@@ -4,6 +4,7 @@
 
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { executeCommand } from '../../../src/core/executor.js';
 import { resolvePathPrefix } from '../../../src/utils/path-resolver.js';
 
 describe('Executor Path Resolution', () => {
@@ -54,43 +55,42 @@ describe('Executor Path Resolution', () => {
     });
   });
 
-  describe('executor behavior expectations', () => {
-    // These tests document the expected behavior of executor path resolution
+  async function argv(passThrough: string[]) {
+    const result = await executeCommand(
+      {
+        name: 'probe',
+        type: 'custom',
+        command: 'node -e "console.log(JSON.stringify(process.argv.slice(1)))" --',
+        resultFile: 'probe.json',
+      },
+      { cwd: testDir, logFile: join(testDir, 'probe.log'), passThrough },
+    );
+    expect(result.exitCode).toBe(0);
+    return JSON.parse(result.stdout);
+  }
 
-    it('should resolve single-match prefixes to full paths', () => {
-      // When user runs: testfold unit -- user
-      // Expected: "user" should be resolved to full path
-      const prefix = 'user';
-      const matches = resolvePathPrefix(prefix, { baseDir: testDir });
+  it('expands only unique prefixes in a positional list', async () => {
+    expect(await argv(['user', 'auth', 'e2e/login.spec.ts'])).toEqual([
+      join(testDir, 'unit', 'user.test.ts'),
+      'auth',
+      'e2e/login.spec.ts',
+    ]);
+  });
 
-      expect(matches.length).toBe(1);
-      // Executor should use matches[0] instead of "user"
-    });
-
-    it('should keep multi-match prefixes unchanged', () => {
-      // When user runs: testfold unit -- auth
-      // Expected: "auth" should remain as-is (too ambiguous)
-      const prefix = 'auth';
-      const matches = resolvePathPrefix(prefix, { baseDir: testDir });
-
-      expect(matches.length).toBeGreaterThan(1);
-      // Executor should keep "auth" unchanged when multiple matches
-    });
-
-    it('should skip flags', () => {
-      // Flags like --verbose should never be resolved
-      const flag = '--verbose';
-
-      // Skip flags that start with -
-      expect(flag.startsWith('-')).toBe(true);
-    });
-
-    it('should skip paths with slashes', () => {
-      // Full paths should never be resolved
-      const fullPath = 'tests/unit/auth.test.ts';
-
-      // Skip paths that contain /
-      expect(fullPath.includes('/')).toBe(true);
-    });
+  it('leaves the framework in charge of mixed positional arguments and option values', async () => {
+    const args = [
+      'user',
+      '--profile',
+      'login',
+      'user',
+      '-t',
+      'user',
+      '--label=login',
+      'two words',
+      '',
+      '--',
+      'login',
+    ];
+    expect(await argv(args)).toEqual(args);
   });
 });

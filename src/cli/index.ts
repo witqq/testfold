@@ -13,12 +13,7 @@ import { selectSuites, suitePaths } from '../config/defaults.js';
 import { parseArgs } from './args.js';
 import { TestRunner } from '../core/runner.js';
 import { loadConfig, resolveConfigPath } from '../config/loader.js';
-import {
-  localCommand,
-  appendShellArgs,
-  buildFilterArgs,
-  buildWorkersArg,
-} from '../core/executor.js';
+import { buildCommand } from '../core/executor.js';
 
 const packageRoot = fileURLToPath(new URL('../../', import.meta.url));
 
@@ -116,20 +111,15 @@ function printDryRun(
   console.log(`\nDry Run: ${suitesToRun.length} suite(s) would execute\n`);
 
   for (const suite of suitesToRun) {
-    const filterArgs = buildFilterArgs(suite.type, {
+    const fullCommand = buildCommand(suite, {
+      cwd: process.cwd(),
+      testsDir: config.testsDir,
       grep: args.grep,
       grepInvert: args.grepInvert,
       file: suite.files ? undefined : args.file,
+      passThrough: args.passThrough,
+      exactArgs: suitePaths(suite, args.file),
     });
-
-    const workersArg = suite.workers ? buildWorkersArg(suite.type, suite.workers) : null;
-
-    const fullCommand = appendShellArgs(localCommand(suite, process.cwd()), [
-      ...filterArgs,
-      ...suitePaths(suite, args.file),
-      ...(workersArg ? [workersArg] : []),
-      ...args.passThrough,
-    ]);
 
     console.log(`  ${suite.name} (${suite.type}):`);
     console.log(`    $ ${fullCommand}`);

@@ -229,6 +229,31 @@ try {
   }
   for (const file of ['playwright.config.mjs', 'setup.spec.js', 'client.spec.js'])
     rmSync(join(root, file));
+  mkdirSync(join(root, 'tests'));
+  const matched = 'tests/mobile-navigation.spec.js';
+  const other = 'tests/landing.spec.js';
+  write(matched, pw + "test('mobile navigation',()=>{})");
+  write(other, pw + "test('mobile landing',()=>{})");
+  const grep = ['--', '--grep', 'mobile'];
+  const both = run(0, ...grep).suites[0].selection.results;
+  assert.deepEqual(both.map((t) => t.file).sort(), [other, matched]);
+  assert.match(run(0, '--dry-run', ...grep).stdout, /--grep mobile/);
+  assert.match(run(0, '--dry-run', '--', 'mobile').stdout, /tests\/mobile-navigation.spec.js/);
+  assert.deepEqual(
+    run(0, '--', 'mobile').suites[0].selection.results,
+    both.filter((t) => t.file === matched),
+  );
+  write(other, pw + "test('mobile landing',()=>expect(1).toBe(2))");
+  const rejectedMobile = run(1, ...grep).suites[0].selection.results;
+  assert.deepEqual(rejectedMobile.map((t) => t.id).sort(), both.map((t) => t.id).sort());
+  assert.equal(rejectedMobile.find((t) => t.file === other).status, 'failed');
+  const mixed = run(1, '--', other, '-g', 'mobile').suites[0].selection.results;
+  assert.deepEqual(
+    mixed,
+    rejectedMobile.filter((t) => t.file === other),
+  );
+  rmSync(join(root, matched));
+  rmSync(join(root, other));
   manifest('node --test');
   write(
     'direct.mjs',
