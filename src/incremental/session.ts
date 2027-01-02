@@ -1,3 +1,4 @@
+import { collectCalls, narrow } from './functions.js';
 import { suitePaths } from '../config/defaults.js';
 import { restore, publish } from './portable.js';
 import { mkdirSync, readFileSync, existsSync, writeFileSync } from 'node:fs';
@@ -253,7 +254,7 @@ export class Session {
         policy.adapter ||
         Object.values(s.environments ?? {}).some((env) => env.urlExtractor);
       const configuration = hash([
-        'config-v39-selection',
+        'config-v40-selection',
         callbacks && !portable ? this.instance : undefined,
         extra,
         s,
@@ -430,7 +431,7 @@ export class Session {
         runnerConfig,
         changed: job.changedEnvironment ?? [],
       });
-      job.plan = details.plan;
+      job.plan = narrow(details.plan, job.previous, inputs, ownership, policy, details.changes);
       job.causes = details.causes;
       job.changes = details.changes;
       if (
@@ -618,6 +619,7 @@ export class Session {
       jestSetup: j.plan.selected ? j.previous?.jestSetup?.slice() : undefined,
       inputs: this.inputs!,
       tests: j.plan.selected ? [...j.previous!.tests] : [],
+      calls: j.plan.selected ? structuredClone(j.previous?.calls) : undefined,
       hits: j.plan.selected ? { ...j.previous!.hits } : {},
       reads: Object.assign(Object.create(null), j.plan.selected ? j.previous!.reads : {}),
       pending: [],
@@ -798,6 +800,7 @@ export class Session {
       )
         return false;
       if (!tests) state.tests = checks;
+      if (this.callFiles.size) collectCalls(join(dir, 'calls'), state, ran);
       const parsed = result.testResults?.filter((t) => t.status !== 'skipped');
       if (parsed?.length === ran.length)
         for (const [i, t] of ran.entries()) {

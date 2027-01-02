@@ -20,6 +20,14 @@ Testfold runs Jest, Vitest, Playwright, Node’s built-in test runner and custom
 
 An unknown change can trigger a full suite. Testfold cannot detect every hidden input. If a service, environment variable or external tool can change an outcome, declare the dependency, validate it before reuse or keep the suite on full runs.
 
+### One function changes in a shared module
+
+Run your usual Testfold command. In Jest and Vitest, four tests in one file can call four different functions in a single module. With a verified baseline, editing the body of one independent function can run just its caller and reuse the other three. Look for `Executed changed function in` in `--explain`. If the function also ran during initialization, Testfold keeps the wider selection.
+
+This optimization works automatically for a limited set of direct synchronous `test` or `it` cases with literal names, simple `expect` assertions and named computations. It needs both a stable test inventory and V8 call evidence. Complex expressions, setup hooks, concurrent tests, missing counters, explicit grouping rules and changes to imports can keep selection at file or suite level. Existing coverage and debugger sessions take precedence. After a failure, recovery can run the whole affected file.
+
+Use `--full` to compare IDs and outcomes. A smaller selection can still take as long as a full run when most of the time goes into starting the framework. Compare wall time for your normal command, including indexing.
+
 ### Example from the browser and Docker tests
 
 Two Playwright scenarios exercised a Node server and SQLite database in Docker. One local run on macOS with Node 24 measured the time inside `runner.run()`, including setup when needed.

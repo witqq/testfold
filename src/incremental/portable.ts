@@ -1,3 +1,4 @@
+import { shapeSchema, traceSchema } from './functions.js';
 import { readFileSync, writeFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
@@ -20,6 +21,7 @@ const path = z
 const digest = z.string().regex(/^[0-9a-f]{64}$/);
 const edges = z.record(path, z.array(path));
 const schema = z.object({
+  calls: traceSchema.optional(),
   vitest: z
     .object({
       isolated: z.boolean().optional(),
@@ -34,6 +36,7 @@ const schema = z.object({
   configuration: digest,
   variables: z.array(digest).optional(),
   inputs: z.object({
+    shapes: z.record(path, shapeSchema).optional(),
     files: z.record(path, digest),
     edges,
     unknown: z.array(path),

@@ -119,13 +119,71 @@ for (const engine of ['jest', 'vitest'])
       assert(trace.outside.includes(callKey(module(i), 'seed')));
       for (const j of ids) if (i !== j) assert(!calls.includes(callKey(module(j), 'score' + j)));
     }
+    assert.equal(run(0).reused, 4);
+    const outcome = (r) => r.results.map((t) => [t.id, t.status, r.attempts[t.id]]).sort();
+    const update = (i, from, to) =>
+      write(module(i), readFileSync(at(module(i)), 'utf8').replace(from, to));
     if (layout === 'module') {
+      // Preserve observations for the untouched cases between partial runs.
+      for (const i of [1, 3]) {
+        update(i, 'shared(' + i + ')', 'shared(' + i + ' + 0)');
+        const edit = run(0);
+        assert.equal(edit.executed, 1);
+        assert.equal(edit.results[0].id, start.results.find((t) => t.titles[0] === 'case ' + i).id);
+      }
+      fixture();
+      run(0);
+    }
+    {
       fixture(1);
       const failure = run(1);
+      assert.equal(
+        failure.executed,
+        1,
+        JSON.stringify({ reason: failure.reason, causes: failure.causes }),
+      );
+      assert.equal(failure.reused, 3);
       const full = run(1, '--full');
       const failures = (r) => r.results.filter((t) => t.status === 'failed').map((t) => t.id);
       assert.deepEqual(failures(failure), [start.results.find((t) => t.titles[0] === 'case 2').id]);
       assert.deepEqual(failures(full), failures(failure));
+      fixture();
+      run(0);
+    }
+    for (const args of [
+      [0, 1, 0],
+      [0, 0, 1],
+    ]) {
+      fixture(...args);
+      const wide = run(1);
+      assert.equal(wide.executed, 4);
+      assert.deepEqual(outcome(wide), outcome(run(1, '--full')));
+      fixture();
+      run(0);
+    }
+    if (layout === 'module') {
+      // An active coverage collector owns V8. Absence of our evidence
+      // must expand the next edit, even if all four assertions passed.
+      const saved = process.env.NODE_V8_COVERAGE;
+      try {
+        process.env.NODE_V8_COVERAGE = at('test-results/coverage');
+        run(0, '--full');
+      } finally {
+        if (saved === undefined) delete process.env.NODE_V8_COVERAGE;
+        else process.env.NODE_V8_COVERAGE = saved;
+      }
+      fixture(1);
+      assert.equal(run(1).executed, 4);
+      fixture();
+      run(0);
+      // Even a local edit may start mutating shared state.
+      update(1, 'return shared(1)', 'globalThis.changed=true;return shared(1)');
+      assert.equal(run(0).executed, 4);
+      fixture();
+      write(file, readFileSync(at(file), 'utf8') + "\ntest('added',()=>expect(score1()).toBe(2))");
+      const added = run(1);
+      assert.equal(added.executed, 5);
+      assert.deepEqual(outcome(added), outcome(run(1, '--full')));
       fixture();
       write(
         file,

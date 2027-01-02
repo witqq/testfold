@@ -1,3 +1,4 @@
+import { shape, type Shape, type Trace } from './functions.js';
 import { nodeTestCommand } from '../config/defaults.js';
 import { fixedLoader, fixedRequire } from './fixed-require.js';
 import { environmentNames, environmentScan } from './environment.js';
@@ -47,6 +48,7 @@ interface ModuleRequest {
 }
 
 export interface Inputs {
+  shapes?: Record<string, Shape>;
   files: Record<string, string>;
   edges: Record<string, string[]>;
   unknown: string[];
@@ -256,6 +258,7 @@ export function snapshot(
         .split('\0')
         .filter(Boolean)
     : [];
+  const shapes: Record<string, Shape> = Object.create(null);
   const packages = new Map<string, string | undefined>();
   const opaque = new Set<string>();
   const nativeRequests = new Set<string>();
@@ -285,6 +288,7 @@ export function snapshot(
       previous.edges[file]
     ) {
       edges[file] = previous.edges[file];
+      if (previous.shapes?.[file]) shapes[file] = previous.shapes[file]!;
       if (Object.hasOwn(previous.envReads!, file)) envReads[file] = previous.envReads![file]!;
       if (previous.dynamicSites?.[file]) dynamicSites[file] = previous.dynamicSites[file]!;
       if (previous.typeOnly[file]) typeOnly[file] = previous.typeOnly[file]!;
@@ -610,6 +614,10 @@ export function snapshot(
     const erased = [...types].filter((f) => !imports.has(f));
     if (erased.length) typeOnly[file] = erased;
     edges[file] = [...imports, ...erased];
+    if (candidates && !opaque.has(file)) {
+      const parsed = shape(ts, ast, file);
+      if (parsed) shapes[file] = parsed;
+    }
   }
   scan?.flush();
   return {
@@ -617,6 +625,7 @@ export function snapshot(
     edges,
     unknown: [...new Set(unknown)],
     base: baseFiles,
+    shapes,
     settings,
     opaque: [...opaque],
     nativeRequests: [...nativeRequests],
@@ -630,6 +639,7 @@ export function snapshot(
 }
 
 export interface Index {
+  calls?: Trace;
   vitest?: ViteGraph;
   missingViteGraph?: boolean;
   unresolvedRead?: string;
