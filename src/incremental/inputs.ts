@@ -933,6 +933,10 @@ export function choose(
     ...state.pending,
     ...state.tests.filter((t) => t.status === 'failed').map((t) => t.id),
   ]);
+  // Files in a shared worker can communicate through cached module state.
+  // A reader of the value need not import the file that initialized it.
+  if (vite && !vite.isolated && (dirty.size || chosen.size || rediscover.size))
+    return full('Vitest files share a worker context');
   let cause: Plan['cause'];
   const reasons = chosen.size ? ['failed or unfinished'] : [];
   if (state.missingViteGraph) return full('Incomplete Vitest dependency graph');

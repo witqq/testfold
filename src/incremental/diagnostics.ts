@@ -31,7 +31,7 @@ export function refineSelection(plan: Plan, evidence: Evidence) {
   const files = new Set<string>(scope?.localGaps ? scope.gapOwners : []);
   let local =
     automatic &&
-    !!scope &&
+    !!scope?.isolated &&
     (!scope.uncertain || scope.localGaps) &&
     policy.unit !== 'command' &&
     !policy.external &&

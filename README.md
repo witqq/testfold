@@ -153,6 +153,8 @@ When several files need rediscovery, Testfold can pass them to Jest or Vitest to
 
 Isolated Jest and Vitest workers can also track the keys actually read by `process.env[name]`. On a warm index a changed key reruns its reading files, including cases that may share a cached value. Importing an unused function need not invalidate the result. A missing variable and an empty value are distinct. A missing worker record, shared setup, enumeration or replacement of the environment can prevent this optimization. Existing explicit environment contracts still apply.
 
+Vitest files with `isolate: false` can share module state. When a change or an unfinished test requires execution, Testfold runs the suite together.
+
 Use `--plan` to see why a suite will run. Passing the process or its environment to other code, indirect evaluation and global aliases such as `globalThis.global` can require a full suite run.
 
 Testfold also reruns the suite when a loader can hide executable dependencies. Examples include a computed `require(name)`, passing `require` to a callback, unverified loaders from `node:module`, importing a child process API, and using `getBuiltinModule` through the process object or a named import. The scanner also checks Jest and Vitest loaders such as `jest.requireActual` and `vi.importActual`. Passing the framework object to a callback can also prevent reuse because the callback can invoke a loader indirectly. A direct `require('./data.json')` keeps its ordinary file dependency. When the dependency graph is incomplete, `cause.dependency` can point to the module that prevented narrowing. Verify a change with `--full` before relying on reuse.

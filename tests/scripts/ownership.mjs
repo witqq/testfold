@@ -90,6 +90,38 @@ function compareFailure(actual, reference) {
   assert.deepEqual(failed(actual), failed(reference));
 }
 try {
+  // A and B share a module instance in a non-isolated worker. A change
+  // in the producer must run the consumer, even without a direct import.
+  {
+    const { write, run } = project('vitest');
+    write(
+      'vitest.config.js',
+      `import { BaseSequencer } from 'vitest/node'
+      export default { test: { isolate:false, maxWorkers:1, fileParallelism:false,
+        sequence:{sequencer:class extends BaseSequencer {
+          async sort(files){return files.sort((a,b)=>a.moduleId.localeCompare(b.moduleId))}
+        }}
+      }}`,
+    );
+    write('state.js', 'export const state={}');
+    const api = "import {test,expect} from 'vitest';import {state} from './state.js';";
+    write(
+      'A.test.js',
+      api +
+        "import fs from 'node:fs';test('producer',()=>{fs.watch('.').close();state.value=process.env.TF_A})",
+    );
+    write(
+      'B.test.js',
+      api + "test('consumer',()=>{expect(state).toHaveProperty('value',undefined)})",
+    );
+    run(0, {}, '--full');
+    const env = { TF_A: 'bad' };
+    compareFailure(run(1, env), run(1, env, '--full'));
+    write('A.test.js', api + "test('producer',()=>{state.value=undefined})");
+    run(0, {}, '--full');
+    write('A.test.js', api + "test('producer',()=>{state.value=1})");
+    compareFailure(run(1), run(1, {}, '--full'));
+  }
   // Environment files can be loaded without going through Node's JS fs methods.
   {
     const { write, run } = project('vitest');
