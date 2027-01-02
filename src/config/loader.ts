@@ -6,41 +6,32 @@ import { existsSync } from 'node:fs';
 import { basename, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ConfigSchema, type ValidatedConfig } from './schema.js';
-import { discover, defineConfig, type ProjectConfig } from './defaults.js';
+import { configFiles, discover, defineConfig, type ProjectConfig } from './defaults.js';
 export { defineConfig };
 
-const CONFIG_FILES = [
-  'test-runner.config.ts',
-  'test-runner.config.js',
-  'test-runner.config.mjs',
-  'test-runner.config.cjs',
-  'test-runner.config.mts',
-  'test-runner.config.cts',
-];
-
-export function resolveConfigPath(configPath?: string): string {
+export function resolveConfigPath(configPath?: string, explainExplicit = false): string {
   const cwd = process.cwd();
+  const explicit = configPath && resolve(cwd, configPath);
+  if (explicit && !existsSync(explicit)) throw new Error(`Config file not found: ${explicit}`);
+  if (explicit && !explainExplicit) return explicit;
 
-  // If explicit path provided, use it
-  if (configPath) {
-    const fullPath = resolve(cwd, configPath);
-    if (!existsSync(fullPath)) {
-      throw new Error(`Config file not found: ${fullPath}`);
-    }
-    return fullPath;
+  const [legacy, current] = configFiles.map((names) =>
+    names.find((name) => existsSync(resolve(cwd, name))),
+  );
+  if (legacy && current) {
+    const choice = explicit
+      ? `${configPath} because -c overrides automatic discovery`
+      : `${legacy} to preserve the existing configuration`;
+    console.warn(
+      `Testfold found both ${legacy} and ${current}. Using ${choice}. Node may also discover ${legacy} as a test.`,
+    );
   }
-
-  // Search for config file
-  for (const filename of CONFIG_FILES) {
-    const fullPath = resolve(cwd, filename);
-    if (existsSync(fullPath)) {
-      return fullPath;
-    }
-  }
-
+  if (explicit) return explicit;
+  const file = legacy ?? current;
+  if (file) return resolve(cwd, file);
   const manifest = resolve(cwd, 'package.json');
   if (existsSync(manifest)) return manifest;
-  throw new Error(`No config file found. Create one of: ${CONFIG_FILES.join(', ')}`);
+  throw new Error('No config file found. Create testfold.config.ts or specify a file with -c.');
 }
 
 export async function loadConfig(configPath?: string): Promise<ValidatedConfig> {

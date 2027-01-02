@@ -1,5 +1,5 @@
 import { shape, type Shape, type Trace } from './functions.js';
-import { nodeTestCommand } from '../config/defaults.js';
+import { isRunnerConfig, nodeTestCommand } from '../config/defaults.js';
 import { fixedLoader, fixedRequire } from './fixed-require.js';
 import { environmentNames, environmentScan } from './environment.js';
 import { execFileSync } from 'node:child_process';
@@ -556,7 +556,7 @@ export function snapshot(
         (factories ??= []).push(n);
       if (
         global &&
-        !file.startsWith('test-runner.config.') &&
+        !isRunnerConfig(file) &&
         ts.isStringLiteralLike(n) &&
         !typeSpecifiers.has(n) &&
         !inventoryPatterns.has(n)
@@ -729,7 +729,7 @@ export function environmentScope(
   for (const file of Object.keys(inputs.files)) {
     if (
       (!explicit && engine === 'jest' && /^jest\.config\./.test(file)) ||
-      (!runnerConfig && file.startsWith('test-runner.config.')) ||
+      (!runnerConfig && isRunnerConfig(file)) ||
       policy.inputs?.some((p) => declaredMatch(file, p)) ||
       policy.rules?.some((rule) => ruleMatches(file, rule.input))
     )
@@ -1120,7 +1120,7 @@ export function choose(
       const globals = Object.keys(inputs.files).filter(
         (f) =>
           (vite
-            ? !runnerConfig && f.startsWith('test-runner.config.')
+            ? !runnerConfig && isRunnerConfig(f)
             : scope?.isolated
               ? scope.roots.has(f) && scope.ownership(f).scope === 'suite'
               : globalInput.test(f) || (!command && !traversed.has(f))) &&

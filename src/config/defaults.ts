@@ -3,6 +3,14 @@ import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { Config, Suite } from './types.js';
 
+// Keep existing projects on their original config. Node's default test-*
+// pattern also matches the legacy name, so recommend testfold.config.ts.
+export const configFiles = ['test-runner', 'testfold'].map((name) =>
+  ['ts', 'js', 'mjs', 'cjs', 'mts', 'cts'].map((ext) => `${name}.config.${ext}`),
+);
+const runnerConfigs = new Set(configFiles.flat());
+export const isRunnerConfig = (path: string) => runnerConfigs.has(path);
+
 const packages = {
   jest: 'jest',
   vitest: 'vitest',
@@ -93,7 +101,7 @@ export function discover(manifest: string): Config {
   const deps = { ...dependencies, ...devDependencies };
   const script = scripts.test?.trim();
   const message =
-    'Cannot infer one test command. Keep your existing checks and define suites in test-runner.config.ts. See testfold --help.';
+    'Cannot infer one test command. Keep your existing checks and define suites in testfold.config.ts. See testfold --help.';
   if (scripts.pretest || scripts.posttest) throw Error(message);
   const match =
     /^(jest(?: --runInBand)?|vitest(?: run)?|playwright test|node --test)(?: --config[ =]([\w./-]+))?$/.exec(

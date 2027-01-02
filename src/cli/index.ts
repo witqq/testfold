@@ -44,7 +44,7 @@ async function main(signal: AbortSignal): Promise<void> {
     )
       throw Error('Choose one selection mode and at most one nonempty --base');
     // Load config
-    const configPath = resolveConfigPath(args.config);
+    const configPath = resolveConfigPath(args.config, true);
     const verifyLoad = args.dryRun ? undefined : watchConfigLoad(process.cwd(), configPath);
     const reads = new SharedReads();
     const config = verifyLoad
@@ -148,7 +148,10 @@ Usage:
   testfold [suites or groups...] [options] [-- pass-through-args]
 
 Options:
-  --config, -c <path>     Config file path (default: test-runner.config.ts)
+  --config, -c <path>     Override automatic config discovery
+                          New projects: testfold.config.ts
+                          Search: test-runner.config.*, testfold.config.*, package.json
+                          Extensions: ts, js, mjs, cjs, mts, cts
   --env, -e <name>        Environment name (local, staging, prod)
   --reporter, -r <name>   Override config reporters (comma-separated or repeated)
                           Built-in: console, json, markdown-failures, timing,

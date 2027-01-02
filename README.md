@@ -86,13 +86,17 @@ The reporters you enable determine which files are present. Start with `summary.
 
 ## Setup
 
-To select a framework explicitly, put this in `test-runner.config.ts` at the project root. No reporter setup is needed for the preset.
+To select a framework explicitly, put this in `testfold.config.ts` at the project root. No reporter setup is needed for the preset.
 
 ```ts
 import { defineConfig } from 'testfold';
 
 export default defineConfig({ suites: ['vitest'] });
 ```
+
+An explicit `-c <path>` takes priority. Without it, Testfold looks in the working directory for `test-runner.config.*` first to preserve existing configurations, then `testfold.config.*`, then the test script in `package.json`. Each filename uses the extension order `ts`, `js`, `mjs`, `cjs`, `mts`, `cts`. When both names are present, Testfold reports its choice and loads only that config.
+
+Node can discover `test-runner.config.ts` as an empty test because it matches `test-*`. [Rename the existing file](MIGRATION.md#choose-a-config-filename) when using Node test discovery.
 
 Available presets are `jest`, `vitest`, `playwright` and `node`. Add options only where the project needs them. For example, run two independent Vitest partitions together with `npx testfold fast` or one with `npx testfold pricing`.
 
@@ -489,7 +493,7 @@ Run with: `testfold -e staging`
 For other test frameworks, supply a custom parser. For exact selection also supply an [engine adapter](https://github.com/witqq/testfold/blob/master/docs/ARCHITECTURE.md#engine-adapters).
 
 ```typescript
-// test-runner.config.ts
+// testfold.config.ts
 import type { Config } from 'testfold';
 
 export default {

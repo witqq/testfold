@@ -54,7 +54,27 @@ try {
       }),
     );
   manifest('npm run prepare && jest');
-  assert.match(run(2, '--plan').stderr, /Cannot infer/);
+  assert.match(run(2, '--plan').stderr, /Cannot infer.*testfold\.config\.ts/);
+  assert.match(run(0, '--help').stdout, /testfold\.config\.ts/);
+  const legacy = 'test-runner.config.cts';
+  const current = 'testfold.config.ts';
+  write(legacy, "console.error('loaded legacy'); module.exports={suites:['jest']}");
+  write(current, "console.error('loaded current'); export default {suites:['node']}");
+  const automaticChoice = run(0, '--dry-run');
+  assert.match(automaticChoice.stderr, /Using test-runner\.config\.cts to preserve/);
+  assert.deepEqual(automaticChoice.stderr.match(/loaded (legacy|current)/g), ['loaded legacy']);
+  const explicit = run(0, '-c', current, '--dry-run');
+  assert.match(explicit.stderr, /Using testfold\.config\.ts because -c/);
+  assert.deepEqual(explicit.stderr.match(/loaded (legacy|current)/g), ['loaded current']);
+  rmSync(join(root, legacy));
+  // Node also discovers test-*. No exception for empty files is needed.
+  write('real.test.cjs', "require('node:test').test('real',()=>{})");
+  assert.equal(run(0).suites[0].selection.executed, 1);
+  assert.equal(run(0).suites[0].selection.reused, 1);
+  write('empty.test.cjs', '');
+  assert.match(run(2).stdout, /Empty test file/);
+  for (const file of [current, 'real.test.cjs', 'empty.test.cjs', 'test-results'])
+    rmSync(join(root, file), { recursive: true });
   manifest('jest --runInBand');
   write('rate.js', 'module.exports=1');
   write('tax.js', "module.exports=require('./rate')");
