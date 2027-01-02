@@ -341,7 +341,7 @@ export class Session {
         policy.adapter ||
         Object.values(s.environments ?? {}).some((env) => env.urlExtractor);
       const configuration = hash([
-        'config-v49-process-methods',
+        'config-v50-observed-keys',
         callbacks && !portable ? this.instance : undefined,
         extra,
         s,
@@ -459,7 +459,7 @@ export class Session {
           (site) => site.kind === 'Computed process environment key',
         ),
       );
-      const values = computed.length
+      const values = automatic
         ? new Map(Object.entries(process.env).map(([name, value]) => [keyDigest(name), value]))
         : undefined;
       function keyValue(id: string) {
@@ -473,46 +473,46 @@ export class Session {
         if (
           values &&
           state &&
-          !state.vitest?.config.length &&
-          !state.vitest?.setup.length &&
           scope?.isolated &&
           !state.incompleteJournal &&
           process.platform !== 'win32'
         ) {
           const binding = target === state;
           if (binding) state.observedValues = Object.create(null);
-          const covered = new Map<string, Set<string> | undefined>();
+          // Positive observations count even if the AST never saw process.env
+          // (for example, a process listener can read it through this).
+          const observed = new Map<string, Set<string>>();
+          const incomplete = new Set<string>();
           for (const t of state.tests) {
             const trace = state.caseReads?.[t.file];
             const record = trace?.tests[t.id];
-            if (!trace || !record || t.attempts.length !== 1 || t.status === 'skipped') {
-              covered.set(t.file, undefined);
-              continue;
-            }
-            if (!covered.has(t.file)) covered.set(t.file, new Set(trace.shared.keys));
-            const keys = covered.get(t.file);
-            if (keys) for (const id of record.keys) keys.add(id);
+            if (!record || t.attempts.length !== 1 || t.status === 'skipped')
+              incomplete.add(t.file);
+            if (!trace) continue;
+            if (!observed.has(t.file)) observed.set(t.file, new Set(trace.shared.keys));
+            const keys = observed.get(t.file)!;
+            if (record) for (const id of record.keys) keys.add(id);
           }
+          for (const [owner, keys] of observed) {
+            for (const id of keys) {
+              const value = keyValue(id);
+              if (binding) state.observedValues![id] = value;
+              else if (state.observedValues?.[id] !== value) scope.changedReaders.add(owner);
+            }
+          }
+          // Only complete observations can clear a static uncertainty.
           for (const [file] of computed) {
+            if (state.vitest?.config.length || state.vitest?.setup.length) break;
+            if (state.inputs.files[file] !== inputs.files[file]) continue;
             const owners = scope.ownership(file);
             if (owners.scope !== 'files' || !owners.owners.length || !state.observedValues)
               continue;
             // A missing trace in one isolated owner cannot vouch for that file,
             // but it need not discard another owner's complete journal.
-            const untracked: string[] = [];
-            scope.untrackedReaders.set(file, untracked);
-            for (const owner of owners.owners) {
-              const keys = covered.get(owner);
-              if (!keys) {
-                untracked.push(owner);
-                continue;
-              }
-              for (const id of keys) {
-                const value = keyValue(id);
-                if (binding) state.observedValues[id] = value;
-                else if (state.observedValues[id] !== value) scope.changedReaders.add(owner);
-              }
-            }
+            scope.untrackedReaders.set(
+              file,
+              owners.owners.filter((owner) => !observed.has(owner) || incomplete.has(owner)),
+            );
           }
         }
         const keys = new Set(required);

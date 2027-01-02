@@ -367,6 +367,26 @@ printf '%s' "$value"`,
     const replaced = run(1, { TF_A: '1' });
     assert.equal(replaced.selection.reused, 1);
     compareFailure(replaced, run(1, { TF_A: '1' }, '--full'));
+    if (engine === 'vitest') {
+      write(
+        'A.test.js',
+        `import {test,expect} from 'vitest';
+        test('listener',()=>{
+          const original=process.cpuUsage;
+          process.once('installMetrics',function(){
+            this.cpuUsage=function(){return {user:Number(this.env.TF_A||0),system:0}}
+          });
+          process.once('restoreMetrics',function(){this.cpuUsage=original});
+          try {process.emit('installMetrics');expect(process.cpuUsage().user).toBe(0)}
+          finally {process.emit('restoreMetrics')}
+        })`,
+      );
+      run(0, {}, '--full');
+      const listener = run(1, { TF_A: '1' });
+      assert.equal(listener.selection.reused, 1);
+      assert(listener.selection.causes.some((c) => c.reason === 'Observed environment changed'));
+      compareFailure(listener, run(1, { TF_A: '1' }, '--full'));
+    }
   }
   {
     const { write, run } = project('vitest');

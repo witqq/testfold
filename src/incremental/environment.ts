@@ -141,7 +141,9 @@ function readEnvironment(
       !!call &&
       ts.isCallExpression(call) &&
       call.expression === member &&
-      !ts.isExpressionStatement(call.parent)
+      // A discarded result still lets a listener receive process as this.
+      // loadEnvFile is tracked separately as a filesystem read.
+      (!ts.isExpressionStatement(call.parent) || key !== 'loadEnvFile')
     );
   }
   // A replacement method can read this.env even if the original only
