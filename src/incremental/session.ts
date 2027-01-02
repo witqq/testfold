@@ -231,7 +231,7 @@ export class Session {
         policy.adapter ||
         Object.values(s.environments ?? {}).some((env) => env.urlExtractor);
       const configuration = hash([
-        'config-v36-fixed-loaders',
+        'config-v37-worker-inputs',
         callbacks && !portable ? this.instance : undefined,
         extra,
         s,

@@ -308,6 +308,14 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
         return;
       }
       const spec = n.text;
+      // esbuild resolves entry points and stdin imports in a Go service.
+      // Neither Vite transformations nor Node fs events cover those reads.
+      if (!erased && spec === 'esbuild') {
+        unknown.push(file);
+        opaque.add(file);
+        mark(n, 'External bundler inputs: esbuild');
+        return;
+      }
       function unresolvedImport() {
         unknown.push(file);
         if (native) nativeRequests.add(file);

@@ -322,3 +322,117 @@ for (const [mode, op] of Object.entries(scenarios)) {
   }
   rmSync(cwd, { recursive: true });
 }
+
+// A private search is disposable. Crossing a link or leaving the search
+// root must keep the ordinary fallback, even with the same patterns.
+{
+  const cwd = mkdtempSync(join(parent, 'glob-'));
+  const write = (name, contents) => writeFileSync(join(cwd, name), contents);
+  write('package.json', '{"type":"module"}');
+  const runner = new TestRunner(
+    {
+      artifactsDir: 'out',
+      reporters: ['json'],
+      suites: [
+        {
+          type: 'vitest',
+          name: 'glob',
+          command: 'node ../../node_modules/' + commands.vitest,
+          resultFile: 'results.json',
+        },
+      ],
+    },
+    cwd,
+  );
+  for (const mode of ['private', 'link', 'escape', 'recursive']) {
+    write(
+      'search.test.js',
+      `import {test,expect} from 'vitest';import fs from 'node:fs';import path from 'node:path';
+      test('search',()=>{
+        const cwd=fs.mkdtempSync(path.resolve('out/home-'));
+        fs.mkdirSync(cwd+'/records/2026/01',{recursive:true});
+        fs.writeFileSync(cwd+'/records/2026/01/file-7','');
+        ${mode === 'link' ? "fs.symlinkSync(process.cwd(),cwd+'/archive','dir')" : ''}
+        const names=fs.globSync(['records/????/??/file-*','archive/file-*'],{cwd});
+        expect(names).toContain('records/2026/01/file-7');
+        ${mode === 'escape' ? "fs.globSync('../../*.js',{cwd})" : mode === 'recursive' ? "fs.globSync('**/file-*',{cwd})" : ''}
+      })`,
+    );
+    const cold = await runner.run(undefined, { full: true });
+    assert.equal(cold.exitCode, 0, JSON.stringify(cold.suites[0].failures));
+    const repeat = await runner.run();
+    assert.equal(repeat.exitCode, 0);
+    assert.equal(
+      repeat.suites[0].selection.reused,
+      mode === 'private' ? 1 : 0,
+      mode + ' ' + repeat.suites[0].selection.reason,
+    );
+  }
+  rmSync(cwd, { recursive: true });
+}
+
+// A direct Vite edge must not hide either entry form resolved in Go.
+{
+  const cwd = mkdtempSync(join(parent, 'bundle-'));
+  const write = (f, s) => writeFileSync(join(cwd, f), s);
+  write('package.json', '{"type":"module"}');
+  write('score.ts', 'export const score=7');
+  write('app.ts', "export {score} from './score'");
+  const imports = "import {test,expect} from 'vitest';";
+  write(
+    'direct.test.ts',
+    imports + "import {score} from './score';test('direct',()=>expect(score).toBe(7))",
+  );
+  write('other.test.ts', imports + "test('other',()=>expect(true).toBe(true))");
+  write(
+    'build.ts',
+    `import {build} from 'esbuild';
+    export async function score(entry) {
+      const r=await build({bundle:true,write:false,format:'iife',globalName:'Game',...entry});
+      return Function(r.outputFiles[0].text+';return Game.score')();
+    }`,
+  );
+  for (const [name, entry] of Object.entries({
+    stdin: `stdin:{contents:"export {score} from './app'",resolveDir:process.cwd(),loader:'ts'}`,
+    entry: "entryPoints:['app.ts']",
+  }))
+    write(
+      name + '.test.ts',
+      imports +
+        `import {score} from './build';test('${name}',async()=>expect(await score({${entry}})).toBe(7))`,
+    );
+  const runner = new TestRunner(
+    {
+      artifactsDir: 'out',
+      reporters: ['json'],
+      suites: [
+        {
+          type: 'vitest',
+          name: 'bundle',
+          command:
+            'node ../../node_modules/' +
+            commands.vitest.replace(
+              '--reporter=json',
+              '--reporter=testfold/vitest --reporter=json',
+            ),
+          resultFile: 'results.json',
+          incremental: { environment: [] },
+        },
+      ],
+    },
+    cwd,
+  );
+  assert.equal((await runner.run()).exitCode, 0);
+  write('score.ts', 'export const score=8');
+  const failures = async (full) => {
+    const result = await runner.run(undefined, { full });
+    assert.equal(result.exitCode, 1);
+    assert.equal(result.suites[0].failed, 3);
+    return result.suites[0].selection.results
+      .filter((t) => t.status === 'failed')
+      .map((t) => t.id)
+      .sort();
+  };
+  assert.deepEqual(await failures(false), await failures(true));
+  rmSync(cwd, { recursive: true });
+}

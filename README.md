@@ -233,6 +233,10 @@ Investigate the cause first. Compare with `--full` on the same inputs before nar
 
 **Playwright reruns only in CI?** Check for `Observed child process` in `--plan`. Playwright can run Git to collect commit and diff metadata on CI. Automatic tracking cannot prove what a child process reads. If tests, fixtures and reporters can all work without that metadata, set `captureGitInfo: { commit: false, diff: false }` in the Playwright config. Compare two runs with the same configuration. Keep collection enabled if anything depends on it.
 
+**Why did a file search trigger a rerun?** Testfold cannot always trace Node glob searches. A simple relative `fs.globSync` search with just `{ cwd }` in a private subdirectory of `artifactsDir` can reuse results when the search stays inside generated output. Recursive patterns, parent traversal and symlinks along the search path keep the conservative fallback. Keep real inputs outside the artifact directory.
+
+**Why does an esbuild test run after an unrelated edit?** The Go service can read source files through entry points or imports in stdin. Those reads can be absent from both the Vite graph and the Node read journal. Testfold treats imports of `esbuild` as an incomplete dependency graph. Declaring environment variables cannot prove which files the bundler used.
+
 **Read all causes together.** The original `reason` and `cause` remain available. In `causes[]`, each entry describes its `source`, `reason` and `scope`. A file and line, setting or dependency provide context when available. `files` lists known test files in `owners`, `suite` indicates shared scope and `unknown` indicates missing attribution. Check `sharedBy` for common roots. Owners describe individual inputs. Other causes can still require the entire suite. With an incomplete graph, a dependency shown beside a potential environment read identifies a gap that widened the search. It does not establish a direct import.
 
 `observedReads` maps project-relative paths to readers. An empty string indicates a read without a verified test caller. An absent path says nothing about unexecuted branches. A static import alone does not establish execution.
