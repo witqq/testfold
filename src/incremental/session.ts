@@ -620,10 +620,18 @@ export class Session {
       state.incomplete ||
       state.environment !== job.environment ||
       state.configuration !== job.configuration ||
-      state.tests.some((t) => t.status !== 'passed' || t.attempts.length !== 1)
+      state.tests.some(
+        (t) => t.status !== 'passed' || !t.attempts.length || t.attempts.at(-1) !== 'passed',
+      )
     )
       return;
+    // A retry can replace the first attempt's evidence. Keep the outcomes,
+    // but never present the final attempt as a trace of the whole run.
+    const single = state.tests.every((t) => t.attempts.length === 1);
+    const calls = single ? state.calls : undefined;
+    const reads = single ? state.caseReads : undefined;
     return {
+      observationGaps: reportedGaps(state),
       // Resolver evidence and parser uncertainty are distinct from cache eligibility.
       graphGaps: job.graphGaps,
       causes: job.causes,
@@ -633,23 +641,25 @@ export class Session {
       // Filesystem events name reading files, not individual assertions.
       readersByFile: state.reads,
       sharedInputs: Object.fromEntries(
-        Object.entries(state.caseReads ?? {}).map(([file, value]) => [file, value.shared]),
+        Object.entries(reads ?? {}).map(([file, value]) => [file, value.shared]),
       ),
-      outside: state.calls?.outside,
-      tests: state.tests.map(({ id, file, titles, status, duration }) => ({
+      outside: calls?.outside,
+      tests: state.tests.map(({ id, file, project, titles, status, duration, attempts }) => ({
         id,
         file,
+        project,
         titles,
+        attempts,
         status,
         duration,
-        calls: state.calls?.tests[id],
-        inputs: state.caseReads?.[file]?.tests[id],
-        hits: state.hits[id],
+        calls: calls?.tests[id],
+        inputs: reads?.[file]?.tests[id],
+        hits: single ? state.hits[id] : undefined,
       })),
       complete: {
-        graph: job.graphGaps?.length === 0,
-        calls: state.tests.every((t) => !!state.calls?.tests[t.id]),
-        readsById: state.tests.every((t) => !!state.caseReads?.[t.file]?.tests[t.id]),
+        graph: single && job.graphGaps?.length === 0,
+        calls: state.tests.every((t) => !!calls?.tests[t.id]),
+        readsById: state.tests.every((t) => !!reads?.[t.file]?.tests[t.id]),
       },
     };
   }

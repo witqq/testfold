@@ -15,6 +15,8 @@ import {
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
+import { ObservationPlan, TestRunner } from '../../dist/core/runner.js';
+
 const root = resolve('agent_temp_files_local');
 mkdirSync(root, { recursive: true });
 const cwd = mkdtempSync(join(root, 'retry-'));
@@ -72,6 +74,17 @@ assert.equal(retried.selection.flaky.length, 1);
 assert.deepEqual(retried.selection.attempts[retried.selection.flaky[0]], ['failed', 'passed']);
 assert.equal(JSON.parse(readFileSync(retried.selection.attemptsFiles[0])).numFailedTests, 1);
 assert.equal(JSON.parse(readFileSync(retried.selection.attemptsFiles[1])).numPassedTests, 1);
+const history = new ObservationPlan();
+const runner = await TestRunner.fromConfigFile(path('test-runner.config.mjs'), cwd);
+await runner.run(undefined, history);
+const evidence = history.suites.get('retry');
+assert.deepEqual(evidence.tests.find((t) => t.id === retried.selection.flaky[0]).attempts, [
+  'failed',
+  'passed',
+]);
+assert.deepEqual(evidence.complete, { graph: false, calls: false, readsById: false });
+assert(evidence.tests.every((t) => !t.calls && !t.inputs && !t.hits));
+assert.equal(calls(), 'aab');
 const journal = new DatabaseSync(path('out/.incremental/v1.sqlite'));
 assert.deepEqual(
   journal

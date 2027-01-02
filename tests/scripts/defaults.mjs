@@ -13,6 +13,8 @@ import {
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { defineConfig, parseArgs, selectSuites } from 'testfold';
 
+import { ObservationPlan, TestRunner } from '../../dist/core/runner.js';
+
 const parent = resolve('agent_temp_files_local');
 mkdirSync(parent, { recursive: true });
 const root = mkdtempSync(join(parent, 'defaults-'));
@@ -272,6 +274,28 @@ try {
   write('client.spec.js', pw + "test('ready',()=>{})");
   const joint = run(0, '--full').suites[0].selection;
   assert.equal(joint.executed, 2);
+  const observation = new ObservationPlan();
+  const inspect = async (cwd) => {
+    const runner = await TestRunner.fromConfigFile(join(cwd, 'package.json'), cwd);
+    await runner.run(undefined, observation);
+    return observation.suites.get('playwright');
+  };
+  const recorded = await inspect(root);
+  assert.deepEqual(
+    recorded.tests.map(({ id, project, attempts }) => [id, project, attempts]).sort(),
+    joint.results.map(({ id, project }) => [id, project, ['passed']]).sort(),
+  );
+  // An identical manifest in a different root must not inherit the first inventory.
+  const otherRoot = mkdtempSync(join(parent, 'empty-history-'));
+  try {
+    mkdirSync(join(otherRoot, 'node_modules'));
+    symlinkSync(resolve('node_modules/.bin'), join(otherRoot, 'node_modules/.bin'), 'dir');
+    for (const f of ['package.json', 'playwright.config.mjs', 'client.spec.js', 'setup.spec.js'])
+      copyFileSync(join(root, f), join(otherRoot, f));
+    assert.equal(await inspect(otherRoot), undefined);
+  } finally {
+    rmSync(otherRoot, { recursive: true, force: true });
+  }
   assert.equal(run(0).suites[0].selection.reused, 2);
   write('client.spec.js', pw + "test('ready',()=>expect(1).toBe(2))");
   const failedClient = run(1).suites[0];

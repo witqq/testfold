@@ -140,6 +140,7 @@ for (const engine of ['jest', 'vitest'])
       assert.deepEqual(evidence?.complete, { graph: true, calls: true, readsById: true });
       for (const test of evidence.tests) {
         assert.equal(test.status, 'passed');
+        assert.deepEqual(test.attempts, ['passed']);
         assert(test.duration >= 0);
         assert.deepEqual(test.calls, trace.tests[test.id]);
       }
@@ -350,7 +351,9 @@ for (const engine of ['jest', 'vitest'])
       `,
       );
       run(0, '--full');
-      assert.equal((await inspect())?.complete.readsById, false);
+      const late = await inspect();
+      assert.equal(late.complete.readsById, false);
+      assert(late.observationGaps[file].includes('Late callback'));
       write(
         file,
         header +
