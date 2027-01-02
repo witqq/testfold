@@ -258,23 +258,27 @@ try {
   sources.set('one.ts', 'invalid');
   await assert.rejects(run(0, true), /Server build differs/);
   assert.equal(stops, prior + 1);
-  for (cleanupFailure of ['throw', 'guard']) {
-    let report;
-    await assert.rejects(
-      runner.run(undefined, {
-        full: true,
-        onRunStart: ({ runDir }) => {
-          report = join(runDir, 'summary.json');
-        },
-      }),
-      /Server build differs[\s\S]*failed to drain/,
-    );
-    const summary = JSON.parse(readFileSync(report, 'utf8'));
-    assert.equal(summary.exitCode, 2);
-    const errors = summary.errors;
-    assert.match(errors[0], /Server build differs/);
-    assert.equal(errors[1], 'failed to drain');
+  async function doubleFailure(filtered) {
+    for (cleanupFailure of ['throw', 'guard']) {
+      let report;
+      await assert.rejects(
+        runner.run(undefined, {
+          ...(filtered ? { file: 'api.test.cjs' } : { full: true }),
+          onRunStart: ({ runDir }) => {
+            report = join(runDir, 'summary.json');
+          },
+        }),
+        /Server build differs[\s\S]*failed to drain/,
+      );
+      const summary = JSON.parse(readFileSync(report, 'utf8'));
+      assert.equal(summary.exitCode, 2);
+      if (filtered) assert.equal(summary.suites[0].selection.executed, 2);
+      const errors = summary.errors;
+      assert.match(errors[0], /Server build differs/);
+      assert.equal(errors[1], 'failed to drain');
+    }
   }
+  await doubleFailure(false);
   cleanupFailure = undefined;
   assert.equal(stops, prior + 3);
   sources.clear();
@@ -284,6 +288,8 @@ try {
     /Server build differs from project input: one.ts/,
   );
   await assert.rejects(run(0, true), /Server build differs from project input: one.ts/);
+  await doubleFailure(true);
+  cleanupFailure = undefined;
   rmSync(join(cwd, 'one.ts'));
   await assert.rejects(
     run(0, false, 'api.test.cjs'),

@@ -392,7 +392,7 @@ export class Orchestrator {
           suite,
         );
       } catch (error) {
-        if (!combining) throw error;
+        if (!combining && !(suite.incremental && suite.incremental.coverage)) throw error;
         guardResult = { ok: false, error: error instanceof Error ? error.message : String(error) };
       }
       if (

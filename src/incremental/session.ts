@@ -1136,24 +1136,20 @@ export class Session {
   }
   finish(results: AggregatedResults) {
     if (!this.history) return;
-    if (this.inputs) this.shared.apply(this.inputs);
-    const changed = this.inputs && changedInput(this.cwd, this.root, this.inputs);
-    const stable = this.inputs && changed === undefined;
-    if (!stable && this.partial)
-      throw Error('Project inputs changed during partial execution. Run again.');
+    // Validate all services before writing any successful history. A
+    // failing teardown must not hide a mismatch on another suite.
+    const errors: Error[] = [];
     for (const [name, j] of this.jobs) {
       const result = results.suites.find((r) => r.name === name);
       if (!result) continue;
-
-      if (!j.seq) continue;
-      const state = stable && results.exitCode <= 1 && j.next;
-      if (state && state.inputs.sharedUnknown) state.incomplete = true;
       // Check the actual server sources even on a filtered invocation,
       // which deliberately has no reusable index.
-      if (j.policy.coverage && j.marker) {
+      if (!j.policy.coverage || !j.marker) continue;
+      try {
         const report = collect(j.dir!, this.cwd, j.checks ?? [], j.jestCoverage, j.serviceRevision);
         const files = j.serviceSources ? verifySources(this.cwd, j.serviceSources) : [];
-        if (state && j.checks) {
+        if (j.next && j.checks) {
+          const state = j.next;
           state.serviceSources = files;
           if (
             files.some((f) => !Object.hasOwn(state.inputs.files, f)) ||
@@ -1182,7 +1178,37 @@ export class Session {
               ];
             }
         }
+      } catch (error) {
+        const cause = error instanceof Error ? error : new Error(String(error));
+        errors.push(cause);
+        result.success = false;
+        result.failed++;
+        result.errorCategory = 'infra_error';
+        result.failures.unshift({
+          testName: 'Server coverage',
+          filePath: '',
+          error: cause.message,
+        });
       }
+    }
+    if (errors.length) {
+      const messages = results.suites
+        .flatMap((r) => r.failures.map((f) => f.error))
+        .filter(Boolean);
+      throw new AggregateError(errors, messages.join('\n'));
+    }
+    if (this.inputs) this.shared.apply(this.inputs);
+    const changed = this.inputs && changedInput(this.cwd, this.root, this.inputs);
+    const stable = this.inputs && changed === undefined;
+    if (!stable && this.partial)
+      throw Error('Project inputs changed during partial execution. Run again.');
+    for (const [name, j] of this.jobs) {
+      const result = results.suites.find((r) => r.name === name);
+      if (!result) continue;
+
+      if (!j.seq) continue;
+      const state = stable && results.exitCode <= 1 && j.next;
+      if (state && state.inputs.sharedUnknown) state.incomplete = true;
       if (state) j.bindEnvironment?.(state);
       if (result.selection && !selected(this.options)) {
         if (changed)
