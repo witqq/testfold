@@ -221,6 +221,8 @@ Run `npx testfold --plan` for each suite’s decision and supporting evidence on
 
 Investigate the cause first. Compare with `--full` on the same inputs before narrowing selection. If it remains unclear whether the behavior is shared by design, ask the project owner.
 
+**Playwright reruns only in CI?** Check for `Observed child process` in `--plan`. Playwright can run Git to collect commit and diff metadata on CI. Automatic tracking cannot prove what a child process reads. If tests, fixtures and reporters can all work without that metadata, set `captureGitInfo: { commit: false, diff: false }` in the Playwright config. Compare two runs with the same configuration. Keep collection enabled if anything depends on it.
+
 **Read all causes together.** The original `reason` and `cause` remain available. In `causes[]`, each entry describes its `source`, `reason` and `scope`. A file and line, setting or dependency provide context when available. `files` lists known test files in `owners`, `suite` indicates shared scope and `unknown` indicates missing attribution. Check `sharedBy` for common roots. Owners describe individual inputs. Other causes can still require the entire suite. With an incomplete graph, a dependency shown beside a potential environment read identifies a gap that widened the search. It does not establish a direct import.
 
 `observedReads` maps project-relative paths to readers. An empty string indicates a read without a verified test caller. An absent path says nothing about unexecuted branches. Plans use saved evidence. A completed indexed run can include newly collected reads.

@@ -151,9 +151,30 @@ try {
   rmSync(join(root, 'check.test.js'));
   rmSync(join(root, 'direct.mjs'));
   manifest('playwright test');
-  write('browser.spec.js', "const {test}=require('@playwright/test');test('project',async()=>{})");
+  const pw = "const {test,expect}=require('@playwright/test');";
+  const captureCommit = (commit) =>
+    write('playwright.config.mjs', `export default {captureGitInfo:{commit:${commit},diff:false}}`);
+  // Playwright can collect Git metadata by default on CI. Keep the inputs
+  // of this test identical across runners, then exercise the Git subprocess.
+  captureCommit(false);
+  const projectTest = pw + "test('project',async()=>{})";
+  write('browser.spec.js', projectTest);
   assert.equal(run(0).suites[0].selection.executed, 1);
-  assert.equal(run(0).suites[0].selection.reused, 1);
+  const cachedBrowser = run(0).suites[0];
+  assert.equal(cachedBrowser.selection.reused, 1);
+  assert.equal(cachedBrowser.selection.executed, 0);
+  assert(!cachedBrowser.processes?.length);
+  write('browser.spec.js', pw + "test('project',async()=>expect(1).toBe(2))");
+  const changedBrowser = run(1).suites[0].selection;
+  assert.equal(changedBrowser.results[0].status, 'failed');
+  assert.deepEqual(changedBrowser.results, run(1, '--full').suites[0].selection.results);
+  write('browser.spec.js', projectTest);
+  captureCommit(true);
+  assert.equal(run(0).suites[0].selection.executed, 1);
+  const withGit = run(0).suites[0].selection;
+  assert.equal(withGit.reused, 0);
+  assert.equal(withGit.executed, 1);
+  assert(withGit.causes.some((cause) => cause.reason === 'Observed child process'));
   rmSync(join(root, 'browser.spec.js'));
   write(
     'playwright.config.mjs',
@@ -166,7 +187,6 @@ try {
     'test-runner.config.mjs',
     "export default {suites:[{type:'playwright',incremental:false}]}",
   );
-  const pw = "const {test,expect}=require('@playwright/test');";
   write('setup.spec.js', pw + "test('ready',()=>{})");
   write(
     'client.spec.js',
