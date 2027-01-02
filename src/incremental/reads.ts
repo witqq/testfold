@@ -1,10 +1,20 @@
 import { createHash } from 'node:crypto';
 import { mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { keyDigest } from '../instrumentation/case-inputs.js';
+import type { Check } from './engine.js';
 import type { Index } from './inputs.js';
 import type { Suite } from '../config/types.js';
 import { z } from 'zod';
 
+const digest = z.string().regex(/^[a-f0-9]{64}$/);
+const observedInputs = z.object({ keys: z.array(digest), files: z.array(z.string()) });
+const observation = z.object({
+  valid: z.boolean(),
+  separator: z.enum([' ', ' > ']),
+  shared: observedInputs,
+  cases: z.array(z.tuple([digest, observedInputs])),
+});
 const records = z.array(
   z
     .tuple([
@@ -14,6 +24,7 @@ const records = z.array(
         'copy',
         'unknown',
         'child',
+        'inputs',
         'jest-module',
         'resolution',
         'setup',
@@ -45,7 +56,11 @@ export function observeCommand(command: Suite, dir: string, root: string, ignore
   };
 }
 
-export function incorporateReads(dir: string, state: Index, checks: { file: string }[]) {
+export function incorporateReads(dir: string, state: Index, checks: Check[]) {
+  const current: NonNullable<Index['caseReads']> = Object.create(null);
+  const seen = new Set<string>();
+  for (const check of checks)
+    if (check.status !== 'skipped' && state.caseReads) delete state.caseReads[check.file];
   try {
     const tests = new Set(checks.map((t) => t.file));
     const files = readdirSync(dir);
@@ -80,6 +95,31 @@ export function incorporateReads(dir: string, state: Index, checks: { file: stri
       const importers = new Map<string, Set<string>>();
       const modules = new Set<string>();
       for (const [kind, file, ...frames] of records.parse(lines.map((line) => JSON.parse(line)))) {
+        if (kind === 'inputs') {
+          const data = observation.parse(JSON.parse(frames[0]!));
+          const group = checks.filter((t) => t.file === file && t.status !== 'skipped');
+          // Names in the runner hook are flattened. Ambiguous or repeated
+          // names cannot be mapped back to a unique report identity.
+          const ids = new Map(group.map((t) => [keyDigest(t.titles.join(data.separator)), t.id]));
+          const tests: Record<string, typeof data.shared> = Object.create(null);
+          if (
+            !seen.has(file) &&
+            data.valid &&
+            group.length &&
+            group.length === ids.size &&
+            data.cases.length === group.length &&
+            group.every((t) => t.attempts.length === 1)
+          ) {
+            for (const [name, reads] of data.cases) {
+              const id = ids.get(name);
+              if (id) tests[id] = reads;
+            }
+            if (Object.keys(tests).length === group.length)
+              current[file] = { tests, shared: data.shared };
+          } else delete current[file];
+          seen.add(file);
+          continue;
+        }
         if (kind === 'setup') {
           if (Object.hasOwn(state.inputs.files, file)) {
             const paths = (state.jestSetup ??= []);
@@ -156,6 +196,8 @@ export function incorporateReads(dir: string, state: Index, checks: { file: stri
         for (const parent of importers.get(file) ?? ['']) readers.add(parent);
       }
     }
+    if (Object.keys(current).length)
+      state.caseReads = Object.assign(Object.create(null), state.caseReads, current);
     // Store separate edges. Static graph entries may be reused on later scans.
     for (const [file, owners] of observed) {
       const prior = Object.hasOwn(state.reads, file) ? state.reads[file]! : [];

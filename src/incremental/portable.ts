@@ -20,7 +20,11 @@ const path = z
   .refine((p) => !/^([/\\]|[a-z]:)/i.test(p) && !p.includes('\\') && !p.split('/').includes('..'));
 const digest = z.string().regex(/^[0-9a-f]{64}$/);
 const edges = z.record(path, z.array(path));
+const observed = z.object({ keys: z.array(digest), files: z.array(path) });
 const schema = z.object({
+  caseReads: z
+    .record(path, z.object({ shared: observed, tests: z.record(digest, observed) }))
+    .optional(),
   calls: traceSchema.optional(),
   vitest: z
     .object({

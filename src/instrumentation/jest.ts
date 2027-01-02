@@ -1,3 +1,4 @@
+import { inputsKey, type InputProcess } from './case-inputs.js';
 import { observeCalls } from './calls.js';
 import { createRequire } from 'node:module';
 import { realpathSync } from 'node:fs';
@@ -49,7 +50,23 @@ export function observeJest(
         return false;
       }
     }
-    if (output && typeof Runtime.prototype.setGlobalsForRuntime === 'function') {
+    const observer = (process as InputProcess)[inputsKey];
+    // Jest runs setupFiles before registering its test hooks. Start at sandbox
+    // initialization so their reads stay separate from individual cases.
+    const active = new WeakMap<object, ReturnType<NonNullable<typeof observer>['open']>>();
+    if (observer && typeof Runtime.prototype.installGetBuiltinModule === 'function') {
+      Runtime.prototype.installGetBuiltinModule = new Proxy(
+        Runtime.prototype.installGetBuiltinModule,
+        {
+          apply(fn: () => void, self, args: []) {
+            const result = Reflect.apply(fn, self, args);
+            active.set(self, observer.open(self._testPath, self._environment?.global?.process));
+            return result;
+          },
+        },
+      );
+    }
+    if (typeof Runtime.prototype.setGlobalsForRuntime === 'function') {
       type Globals = {
         beforeEach(fn: () => void): void;
         afterEach(fn: () => void): void;
@@ -62,6 +79,7 @@ export function observeJest(
           const [api] = args;
           const runtime = self as {
             _testPath?: string;
+            _environment?: { global?: { process?: NodeJS.Process } };
             teardown(): void;
             _globalConfig?: { collectCoverage?: boolean };
             _config?: {
@@ -70,26 +88,36 @@ export function observeJest(
               setupFilesAfterEnv?: string[];
             };
           };
-          if (
-            typeof runtime.teardown !== 'function' ||
-            !runtime._config?.transform?.every(standardTransform) ||
-            runtime._globalConfig?.collectCoverage ||
-            runtime._config?.setupFiles?.length ||
-            runtime._config?.setupFilesAfterEnv?.length
-          )
-            return result;
-          const trace = observeCalls(root, output, runtime._testPath);
-          if (trace) {
+          if (typeof runtime.teardown !== 'function') return result;
+          const inputs =
+            active.get(runtime) ??
+            (!runtime._config?.setupFiles?.length
+              ? observer?.open(runtime._testPath, runtime._environment?.global?.process)
+              : undefined);
+          const trace =
+            output &&
+            runtime._config?.transform?.every(standardTransform) &&
+            !runtime._globalConfig?.collectCoverage &&
+            !runtime._config?.setupFiles?.length &&
+            !runtime._config?.setupFilesAfterEnv?.length
+              ? observeCalls(root, output, runtime._testPath)
+              : undefined;
+          if (trace || inputs) {
             api.beforeEach(() => {
               const state = api.expect.getState();
-              trace.before(state.testPath, state.currentTestName);
+              inputs?.begin(state.currentTestName);
+              trace?.before(state.testPath, state.currentTestName);
             });
-            api.afterEach(() => trace.after());
+            api.afterEach(() => {
+              trace?.after();
+              inputs?.end();
+            });
             // Jest runs afterAll in registration order. Runtime teardown
             // follows the last user hook, including hooks in nested suites.
             const teardown = runtime.teardown.bind(runtime);
             runtime.teardown = () => {
-              trace.finish();
+              inputs?.finish();
+              trace?.finish();
               return teardown();
             };
           }

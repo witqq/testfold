@@ -657,7 +657,12 @@ export function snapshot(
   };
 }
 
+export interface CaseReads {
+  keys: string[];
+  files: string[];
+}
 export interface Index {
+  caseReads?: Record<string, { shared: CaseReads; tests: Record<string, CaseReads> }>;
   calls?: Trace;
   vitest?: ViteGraph;
   missingViteGraph?: boolean;

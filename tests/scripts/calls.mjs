@@ -12,6 +12,7 @@ import {
 } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { keyDigest } from '../../dist/instrumentation/case-inputs.js';
 import { callKey } from '../../dist/instrumentation/calls.js';
 import { ObservationPlan, TestRunner } from '../../dist/core/runner.js';
 const parent = resolve('agent_temp_files_local');
@@ -86,7 +87,12 @@ for (const engine of ['jest', 'vitest'])
         cwd,
         encoding: 'utf8',
         timeout: 45000,
-        env: { ...process.env, TESTFOLD_KEEP: '1', TESTFOLD_CI_PROFILE: '' },
+        env: {
+          ...process.env,
+          TESTFOLD_KEEP: '1',
+          TESTFOLD_CI_PROFILE: '',
+          TESTFOLD_CASE_MISSING: undefined,
+        },
       });
       assert.equal(child.status, expected, child.stderr + child.stdout);
       const result = JSON.parse(child.stdout.split('TESTFOLD_RESULT:').at(-1));
@@ -131,7 +137,7 @@ for (const engine of ['jest', 'vitest'])
       const prior = runs();
       await runner.run(undefined, history);
       const [evidence] = history.suites.values();
-      assert.deepEqual(evidence?.complete, { graph: true, calls: true, readsById: false });
+      assert.deepEqual(evidence?.complete, { graph: true, calls: true, readsById: true });
       for (const test of evidence.tests) {
         assert.equal(test.status, 'passed');
         assert(test.duration >= 0);
@@ -274,6 +280,54 @@ for (const engine of ['jest', 'vitest'])
       const transformed = run(1);
       assert.equal(transformed.executed, 4);
       assert.deepEqual(outcome(transformed), outcome(run(1, '--full')));
+    }
+    if (layout === 'separate') {
+      const header = vite
+        ? "import {test,expect,describe} from 'vitest';import fs from 'node:fs';"
+        : "const fs=require('node:fs');";
+      write('input.txt', 'yes');
+      const runner = await TestRunner.fromConfigFile(at('package.json'), cwd);
+      const inspect = async () => {
+        const observation = new ObservationPlan();
+        await runner.run(undefined, observation);
+        return [...observation.suites.values()][0];
+      };
+      for (const reverse of [false, true]) {
+        const tests = [
+          "test('one',()=>expect(cached()).toBe('yes'))",
+          "test('two',()=>expect(cached()).toBe('yes'))",
+        ];
+        if (reverse) tests.reverse();
+        write(
+          file,
+          header +
+            `
+          const shared=process.env.TESTFOLD_CASE_SHARED;
+          let value;
+          function cached(){
+            if (value===undefined) {
+              if (process.env.TESTFOLD_CASE_MISSING !== undefined) throw Error('unexpected key');
+              value=fs.readFileSync('input.txt','utf8');
+            }
+            return value;
+          }
+          describe('pair',()=>{${tests.join(';')}});
+        `,
+        );
+        run(0, '--full');
+        const result = await inspect();
+        assert(result?.complete.readsById);
+        assert(result.sharedInputs[file].keys.includes(keyDigest('TESTFOLD_CASE_SHARED')));
+        const first = result.tests.find((t) => t.titles.at(-1) === (reverse ? 'two' : 'one'));
+        assert(first.inputs.files.includes('input.txt'));
+        assert(first.inputs.keys.includes(keyDigest('TESTFOLD_CASE_MISSING')));
+        assert(!result.tests.find((t) => t.id !== first.id).inputs.files.includes('input.txt'));
+        write('input.txt', 'bad');
+        const changed = run(1);
+        assert.equal(changed.executed, 2);
+        assert.deepEqual(outcome(changed), outcome(run(1, '--full')));
+        write('input.txt', 'yes');
+      }
     }
     rmSync(cwd, { recursive: true });
   }

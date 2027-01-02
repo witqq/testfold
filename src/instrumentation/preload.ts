@@ -1,3 +1,4 @@
+import { inputsKey, workerInputs } from './case-inputs.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { appendFileSync, writeFileSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
@@ -128,10 +129,16 @@ if (directory && root && ignored) {
         }
       }
     };
+    const inputs = workerInputs(root, append);
+    Object.defineProperty(process, inputsKey, { value: inputs, configurable: true });
     const record = (kind: string, file: string) => {
       const event = { kind };
       const owner = caller(root, event);
-      if (owner) append([event.kind, file, ...owner]);
+      if (owner) {
+        if (owner.length && (kind === 'file' || kind === 'directory'))
+          inputs.read(kind === 'directory' ? file + '/' : file);
+        append([event.kind, file, ...owner]);
+      }
     };
     observeJest(
       root,

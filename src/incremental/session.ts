@@ -258,7 +258,7 @@ export class Session {
         policy.adapter ||
         Object.values(s.environments ?? {}).some((env) => env.urlExtractor);
       const configuration = hash([
-        'config-v43-env-file',
+        'config-v44-case-inputs',
         callbacks && !portable ? this.instance : undefined,
         extra,
         s,
@@ -483,6 +483,9 @@ export class Session {
       vitest: state.vitest,
       // Filesystem events name reading files, not individual assertions.
       readersByFile: state.reads,
+      sharedInputs: Object.fromEntries(
+        Object.entries(state.caseReads ?? {}).map(([file, value]) => [file, value.shared]),
+      ),
       outside: state.calls?.outside,
       tests: state.tests.map(({ id, file, titles, status, duration }) => ({
         id,
@@ -491,12 +494,13 @@ export class Session {
         status,
         duration,
         calls: state.calls?.tests[id],
+        inputs: state.caseReads?.[file]?.tests[id],
         hits: state.hits[id],
       })),
       complete: {
         graph: job.graphGaps?.length === 0,
         calls: state.tests.every((t) => !!state.calls?.tests[t.id]),
-        readsById: false as const,
+        readsById: state.tests.every((t) => !!state.caseReads?.[t.file]?.tests[t.id]),
       },
     };
   }
@@ -671,6 +675,7 @@ export class Session {
       jestSetup: j.plan.selected ? j.previous?.jestSetup?.slice() : undefined,
       inputs: this.inputs!,
       tests: j.plan.selected ? [...j.previous!.tests] : [],
+      caseReads: j.plan.selected ? structuredClone(j.previous?.caseReads) : undefined,
       calls: j.plan.selected ? structuredClone(j.previous?.calls) : undefined,
       hits: j.plan.selected ? { ...j.previous!.hits } : {},
       reads: Object.assign(Object.create(null), j.plan.selected ? j.previous!.reads : {}),

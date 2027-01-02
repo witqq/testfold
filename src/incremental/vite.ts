@@ -18,7 +18,7 @@ export interface ViteGraph {
 const calls = fileURLToPath(new URL('../instrumentation/vitest-calls.js', import.meta.url));
 export default class Dependencies implements Reporter {
   onInit(ctx: Vitest) {
-    if (!process.env.TESTFOLD_CALL_EVENTS || ctx.projects.length !== 1) return;
+    if (!process.env.TESTFOLD_READ_EVENTS || ctx.projects.length !== 1) return;
     const project = ctx.projects[0]!;
     if (
       project.browser ||
