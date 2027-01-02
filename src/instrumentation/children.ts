@@ -22,15 +22,19 @@ function tagLaunch(args: unknown[]) {
   const options = args[pos] as import('node:child_process').ExecFileSyncOptions | undefined;
   if (args.length > pos + 1 || (options !== undefined && (!options || typeof options !== 'object')))
     return;
-  if (options && Object.getOwnPropertyDescriptor(options, 'env')?.get) return;
-  const env = options?.env ?? process.env;
+  // Inspect data descriptors only. Reading a getter before Node enumerates
+  // the environment could change both its result and the launched command.
+  const entry = options && Object.getOwnPropertyDescriptor(options, 'env');
+  if (options && 'env' in options && (!entry?.enumerable || !('value' in entry))) return;
+  const env = entry?.value ?? process.env;
+  if (typeof env !== 'object' || 'TESTFOLD_PARENT_LAUNCH' in env) return;
+  const events = Object.getOwnPropertyDescriptor(env, 'TESTFOLD_READ_EVENTS')?.value;
+  const flags = Object.getOwnPropertyDescriptor(env, 'NODE_OPTIONS')?.value;
   if (
-    typeof env !== 'object' ||
-    !env.TESTFOLD_READ_EVENTS ||
-    env.TESTFOLD_READ_EVENTS !== process.env.TESTFOLD_READ_EVENTS ||
-    typeof env.NODE_OPTIONS !== 'string' ||
-    !(env.NODE_OPTIONS === preload || env.NODE_OPTIONS.startsWith(preload + ' ')) ||
-    'TESTFOLD_PARENT_LAUNCH' in env
+    !events ||
+    events !== process.env.TESTFOLD_READ_EVENTS ||
+    typeof flags !== 'string' ||
+    !(flags === preload || flags.startsWith(preload + ' '))
   )
     return;
   const launch = randomUUID();
@@ -42,7 +46,13 @@ function tagLaunch(args: unknown[]) {
       enumerable: true,
     },
   });
-  args[pos] = { ...options, env: tagged };
+  // Keep the original receiver for own and inherited accessors.
+  args[pos] = {
+    ...options,
+    env: new Proxy(tagged, {
+      get: (target, key) => Reflect.get(target, key, env),
+    }),
+  };
   return launch;
 }
 

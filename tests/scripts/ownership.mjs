@@ -90,6 +90,34 @@ function compareFailure(actual, reference) {
   assert.deepEqual(failed(actual), failed(reference));
 }
 try {
+  {
+    const { dir, write, run } = project('jest');
+    const source = `const { execFileSync,spawnSync } = require('node:child_process');
+      test('receiver',()=>{
+        const env=Object.freeze({...process.env,get MODE(){
+          return Object.hasOwn(this,'PATH')?'original':'changed';
+        }});
+        const args=['-p','process.env.MODE'];
+        const options=Object.freeze({env,encoding:'utf8'});
+        expect(execFileSync(process.execPath,args,options).trim()).toBe('original');
+        expect(spawnSync(process.execPath,args,options).stdout.trim()).toBe('original');
+        let reads=0;
+        const withGetter={...env,get NODE_OPTIONS(){reads++;return process.env.NODE_OPTIONS}};
+        execFileSync(process.execPath,args,{env:withGetter});
+        expect(reads).toBe(1);
+      })`;
+    for (const code of [0, 1]) {
+      write('A.test.js', code ? source.replaceAll("toBe('original')", "toBe('changed')") : source);
+      const direct = spawnSync(
+        process.execPath,
+        [resolve('node_modules/jest/bin/jest.js'), '--runInBand'],
+        { cwd: dir, encoding: 'utf8', env: { ...process.env, TF_B: undefined }, timeout: 45000 },
+      );
+      assert.equal(direct.status, code, direct.stderr);
+      const result = run(code, {}, '--full');
+      assert.equal(result.selection.results.filter((t) => t.status === 'failed').length, code);
+    }
+  }
   for (const engine of ['vitest', 'jest']) {
     const { write, run } = project(engine);
     const v = engine === 'vitest';
