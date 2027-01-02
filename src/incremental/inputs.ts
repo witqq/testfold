@@ -151,15 +151,14 @@ export function snapshot(
     unknown: string[] = [];
   let unsupported: string | undefined;
   const unsupportedEntries: string[] = [];
+  const fingerprint = (path: string) =>
+    createHash('sha256').update(String(lstatSync(path).mode) + '\0');
+  files['./'] = fingerprint(cwd).digest('hex');
   walk(
     cwd,
     artifacts,
     (path, file, regular) => {
-      if (regular)
-        files[file] = createHash('sha256')
-          .update(String(lstatSync(path).mode) + '\0')
-          .update(readFileSync(path))
-          .digest('hex');
+      if (regular) files[file] = fingerprint(path).update(readFileSync(path)).digest('hex');
       else {
         unsupported ??= file;
         unsupportedEntries.push(file);
@@ -167,14 +166,14 @@ export function snapshot(
       }
     },
     (file) => {
-      files[file + '/'] = createHash('sha256').update('directory').digest('hex');
+      files[file + '/'] = fingerprint(join(cwd, file)).digest('hex');
     },
   );
   for (const name of ['.package-lock.json', '.modules.yaml', '.yarn-state.yml']) {
     const file = 'node_modules/' + name,
       path = resolve(cwd, file);
     if (existsSync(path) && lstatSync(path).isFile())
-      files[file] = createHash('sha256').update(readFileSync(path)).digest('hex');
+      files[file] = fingerprint(path).update(readFileSync(path)).digest('hex');
   }
   // Check configuration keys, never package names or arbitrary text values.
   const settings: Record<string, FrameworkKey> = Object.create(null);
@@ -866,6 +865,9 @@ export function choose(
     return full('Failed, skipped or unfinished command');
   const vite = state.vitest;
   for (const f of inputs.base) dirty.add(f);
+  // Directory permissions also affect readers of every descendant.
+  const directory = [...dirty].find((f) => f.endsWith('/'));
+  if (directory) return full('Directory changed', { file: directory });
   const rediscover = new Set<string>(state.pendingFiles);
   const chosen = new Set([
     ...state.pending,
@@ -930,7 +932,7 @@ export function choose(
           for (const graph of [before, inputs])
             if (Object.hasOwn(graph.edges, f))
               for (const dep of graph.edges[f] ?? []) {
-                if (vite && graph.typeOnly?.[f]?.includes(dep)) continue;
+                if ((vite || scope?.isolated) && graph.typeOnly?.[f]?.includes(dep)) continue;
                 seen.add(dep);
               }
         }
@@ -958,7 +960,7 @@ export function choose(
       const tests = new Set(state.tests.map((t) => t.file));
       const roots = state.tests.map((t) => [t.file, ...(state.hits[t.id] ?? [])].map(closure));
       const traversed = new Set<string>();
-      if (!vite && !command)
+      if (!vite && !scope?.isolated && !command)
         for (const members of reach.values()) for (const file of members) traversed.add(file);
       // Compiler presets can have arbitrary names. Their recorded edges
       // outrank independence even when there is no Vite project.
@@ -1009,9 +1011,6 @@ export function choose(
         // The actual Jest resolver already attested these imports, including
         // mapper order. Never extend that proof to an unobserved request.
         for (const file of scope.roots) if (!scope.gaps.has(file)) unresolved.delete(file);
-        // Traversal for source edits also includes erased type edges.
-        // Only modules in the runtime graph can introduce loader gaps.
-        for (const file of traversed) if (!scope.roots.has(file)) unresolved.delete(file);
       }
       // Testfold loads its own config outside Vite. A helper can feed a hook
       // and also be imported by a single test. The hook affects the suite.
@@ -1149,7 +1148,11 @@ export function choose(
           scope?.isolated &&
           scope.localGaps &&
           !scope.roots.has(file) &&
-          (!source.test(file) || !vite) &&
+          (!source.test(file) ||
+            (!vite &&
+              ![before, inputs].some((graph) =>
+                Object.values(graph.typeOnly ?? {}).some((deps) => deps.includes(file)),
+              ))) &&
           !globalInput.test(file) &&
           !policy.inputs?.length &&
           !policy.independent?.length &&

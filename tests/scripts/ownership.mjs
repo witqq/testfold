@@ -96,13 +96,14 @@ try {
         : "const fs=require('node:fs');";
     if (engine === 'jest')
       write('jest.config.cjs', "module.exports={testEnvironment:'node',transform:{}}");
+    mkdirSync(join(dir, 'private'), { mode: 0o700 });
     write('guide.md', 'small');
     chmodSync(join(dir, 'guide.md'), 0o755);
     write('notes.md', 'small');
     write(
       'A.test.js',
       api +
-        "const row={paths:[]};test('size',()=>{expect(fs.statSync('guide.md').size).toBe(5);if(process.platform!=='win32')expect(fs.statSync('guide.md').mode & 64).toBe(64)})",
+        "const row={paths:[]};test('size',()=>{expect(fs.statSync('guide.md').size).toBe(5);if(process.platform!=='win32'){expect(fs.statSync('guide.md').mode & 64).toBe(64); expect(fs.statSync('private').mode & 63).toBe(0)}})",
     );
     run(0);
     write('notes.md', 'longer');
@@ -111,6 +112,10 @@ try {
       chmodSync(join(dir, 'guide.md'), 0o644);
       compareFailure(run(1), run(1, {}, '--full'));
       chmodSync(join(dir, 'guide.md'), 0o755);
+      run(0);
+      chmodSync(join(dir, 'private'), 0o755);
+      compareFailure(run(1), run(1, {}, '--full'));
+      chmodSync(join(dir, 'private'), 0o700);
       run(0);
     }
     write('guide.md', 'longer');
