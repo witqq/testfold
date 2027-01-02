@@ -810,7 +810,8 @@ export function environmentScope(
     if (file === './') continue;
     const observed = engine === 'jest' ? state.resolutions?.[file] : undefined;
     const fixed = inputs.requests?.[file]?.filter((r) => r.kind === fixedLoader);
-    if (((fixed?.length && observed) || deferred.has(file)) && !opaque.has(file)) {
+    const lazy = engine === 'jest' && inputs.requests?.[file]?.some((r) => r.literal);
+    if (((fixed?.length && observed) || lazy) && !opaque.has(file)) {
       sameTree ??=
         !inputs.base.length &&
         (inputs === state.inputs ||
@@ -855,16 +856,14 @@ export function environmentScope(
     const lookups = deferred.get(file);
     if (
       sameTree &&
-      lookups &&
+      lazy &&
       gaps.has(file) &&
       !opaque.has(file) &&
       !inputs.nativeRequests?.includes(file) &&
-      inputs.requests?.[file]?.every(
-        (r) => r.literal && !observed?.[r.id]?.length && lookups.has(r.id),
-      )
+      inputs.requests?.[file]?.every((r) => r.literal && !observed?.[r.id]?.length)
     ) {
       candidates.add(file);
-      for (const targets of lookups.values())
+      for (const targets of lookups?.values() ?? [])
         for (const target of targets.values()) if (target) edge(file, target);
     }
     for (const graph of graphs)
@@ -907,17 +906,22 @@ export function environmentScope(
       )
       .map((t) => t.file),
   );
+  const unconfirmed = new Map<string, string[]>();
   if (isolated) {
     for (const file of candidates) {
       const { scope, owners } = ownership(file);
-      if (scope !== 'files' || owners.some((owner) => incomplete.has(owner))) continue;
-      if (
-        [...deferred.get(file)!.values()].every(
-          (targets) =>
-            new Set(targets.values()).size === 1 && owners.every((owner) => targets.get(owner)),
-        )
-      )
-        gaps.delete(file);
+      const lookups = inputs.requests![file]!.map((r) => deferred.get(file)?.get(r.id));
+      // Never borrow a sibling's lookup. Disagreement invalidates the
+      // whole group, while a missing record only invalidates its owner.
+      const missing =
+        scope !== 'files' ||
+        lookups.some((targets) => !targets || new Set(targets.values()).size !== 1)
+          ? owners
+          : owners.filter(
+              (owner) => incomplete.has(owner) || lookups.some((targets) => !targets?.get(owner)),
+            );
+      if (scope !== 'files' || missing.length) unconfirmed.set(file, missing);
+      else gaps.delete(file);
     }
   }
   const gapOwners = new Set<string>();
@@ -926,7 +930,7 @@ export function environmentScope(
     [...gaps].every((file) => {
       const reader = ownership(file);
       if (reader.scope !== 'files') return false;
-      for (const path of reader.owners) gapOwners.add(path);
+      for (const path of unconfirmed.get(file) ?? reader.owners) gapOwners.add(path);
       return true;
     });
   // Child launches are recorded separately by the preloaded worker.
@@ -954,6 +958,7 @@ export function environmentScope(
     isolated,
     localGaps,
     gapOwners,
+    unconfirmed,
   };
 }
 
@@ -1088,6 +1093,15 @@ export function choose(
     return full('Vitest files share a worker context');
   let cause: Plan['cause'];
   const reasons = chosen.size ? ['failed or unfinished'] : [];
+  if (scope?.unconfirmed.size) {
+    if (!scope.localGaps) return full('Incomplete dependency graph');
+    for (const check of state.tests) {
+      if (!scope.gapOwners.has(check.file)) continue;
+      chosen.add(check.id);
+      rediscover.add(check.file);
+    }
+    reasons.push('Incomplete dependency graph');
+  }
   if (state.missingViteGraph) return full('Incomplete Vitest dependency graph');
   if (state.unresolvedRead)
     return full('Unresolved filesystem read', { file: state.unresolvedRead });

@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
+import { DatabaseSync } from 'node:sqlite';
+import { hash } from '../../dist/incremental/engine.js';
 import {
   chmodSync,
   copyFileSync,
@@ -93,7 +95,7 @@ function compareFailure(actual, reference, count = 1) {
 }
 try {
   {
-    const { write, run } = project('jest');
+    const { dir, write, run } = project('jest');
     const esm = { NODE_OPTIONS: '--experimental-vm-modules' };
     write('testfold.config.mjs', "export default {suites:[{name:'unit',type:'jest',workers:2}]}");
     const config = (target) =>
@@ -121,9 +123,25 @@ try {
     const reader = `import {read} from './loader.ts';
       test('value',async()=>expect(await read(process.env.TF_A?undefined:7)).toBe(7))`;
     write('left.test.ts', reader);
-    write('right.test.ts', reader);
+    const neighbor = "import '@sample/tools';" + reader;
+    write('right.test.ts', neighbor);
     const base = run(0, esm, '--full').selection;
-    assert(!base.observedReads['first.ts']);
+    assert(base.observedReads['first.ts'].includes('right.test.ts'));
+    assert(!base.observedReads['first.ts'].includes('loader.ts'));
+    const baseline = new Map(
+      base.results.map((t) => [t.id, [t.file, t.titles, t.status, base.attempts[t.id]]]),
+    );
+    function check(actual, env, expected) {
+      const reference = run(1, env, '--full');
+      compareFailure(actual, reference, expected);
+      function outcomes({ selection: s }) {
+        return new Map([
+          ...(s.reusedIds ?? []).map((id) => [id, baseline.get(id)]),
+          ...s.results.map((t) => [t.id, [t.file, t.titles, t.status, s.attempts[t.id]]]),
+        ]);
+      }
+      assert.deepEqual(outcomes(actual), outcomes(reference));
+    }
     for (let i = 0; i < 2; i++) {
       const warm = run(0, esm).selection;
       assert.deepEqual(
@@ -132,21 +150,71 @@ try {
       );
       assert.equal(warm.reused, 3);
     }
+    // No unrelated dynamic access should be needed to trigger the fallback.
+    write('A.test.js', "test('enumerate',()=>expect(true).toBe(true))");
+    run(0, esm, '--full');
+    // Simulate a historical record without independent evidence, then
+    // drop just the neighbor's lookup without changing its module reads.
+    const db = new DatabaseSync(join(dir, 'test-results/.incremental/v1.sqlite'));
+    try {
+      const row = db.prepare('SELECT seq,state FROM runs ORDER BY seq DESC LIMIT 1').get();
+      const put = db.prepare('UPDATE runs SET state=? WHERE seq=?');
+      for (const missing of [['left.test.ts', 'right.test.ts'], ['right.test.ts']]) {
+        const data = JSON.parse(row.state);
+        for (const f of missing) {
+          assert.equal(data.index.caseReads[f].deferred.length, 1);
+          delete data.index.caseReads[f].deferred;
+        }
+        data.digest = hash(data.index);
+        put.run(JSON.stringify(data), row.seq);
+        const plan = run(0, esm, '--plan').selection;
+        assert.deepEqual(plan.rediscover.sort(), missing.sort());
+        assert.deepEqual(
+          plan.causes.find((c) => c.file === 'loader.ts' && c.source === 'import').owners.sort(),
+          missing.sort(),
+        );
+      }
+    } finally {
+      db.close();
+    }
+    const lost = run(0, esm).selection;
+    assert.deepEqual(lost.results.map((t) => t.file).sort(), ['right.test.ts']);
+    write(
+      'A.test.js',
+      "test('enumerate',()=>expect(Object.keys(process.env).length).toBeGreaterThan(0))",
+    );
+    run(0, esm, '--full');
     const active = { ...esm, TF_A: '1' };
     const first = run(1, active);
     assert.equal(first.selection.reused, 1);
-    compareFailure(first, run(1, active, '--full'), 2);
+    check(first, active, 2);
     write('first.ts', 'export const value=7');
     run(0, active, '--full');
     config('second');
     const switched = run(1, active);
     assert.equal(switched.selection.reused, 0);
-    compareFailure(switched, run(1, active, '--full'), 2);
-    // One reader's incomplete observations cannot be repaired by its sibling.
-    write('right.test.ts', 'Object.keys(process.env);' + reader);
+    check(switched, active, 2);
+    // A gap keeps its own reader in the run without invalidating its sibling.
+    write(
+      'right.test.ts',
+      'Object.keys(process.env);' + neighbor.replace('TF_A', 'TF_DIRECT_VALUE'),
+    );
     run(0, esm, '--full');
-    assert.equal(run(0, esm).selection.reused, 1);
-    compareFailure(run(1, active), run(1, active, '--full'), 2);
+    assert.equal(run(0, esm).selection.reused, 2);
+    const onlyRight = { ...esm, TF_DIRECT_VALUE: 'on' };
+    const incomplete = run(1, onlyRight);
+    assert.equal(incomplete.selection.reused, 2);
+    check(incomplete, onlyRight, 1);
+    write('setup.ts', "import {read} from './loader.ts';globalThis.fallback=read");
+    run(0, esm, '--full');
+    assert.equal(run(0, esm).selection.reused, 0);
+    write(
+      'setup.ts',
+      "import {read} from './loader.ts';if(await read()!==7)throw Error('setup failed')",
+    );
+    const setupFailure = run(2, esm).selection;
+    assert.equal(setupFailure.reused, 0);
+    assert.deepEqual(setupFailure.attempts, run(2, esm, '--full').selection.attempts);
   }
   {
     const { dir, write, run } = project('jest');

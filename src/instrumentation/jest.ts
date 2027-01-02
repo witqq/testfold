@@ -58,6 +58,26 @@ export function observeJest(
         return false;
       }
     }
+    // Another module in this sandbox may have loaded the same target.
+    // Identify the caller by its VM module, not by the target's presence.
+    function watchImports(loader?: { dynamicImport?: (...args: unknown[]) => unknown }) {
+      if (!output || typeof loader?.dynamicImport !== 'function') return;
+      const calls = new WeakMap<object, Set<string>>();
+      let valid = true;
+      const hook = new Proxy(loader.dynamicImport, {
+        apply(fn, receiver, args) {
+          const [name, issuer] = args;
+          if (issuer && typeof issuer === 'object' && typeof name === 'string') {
+            if (!calls.has(issuer)) calls.set(issuer, new Set());
+            calls.get(issuer)!.add(name);
+          } else valid = false;
+          return Reflect.apply(fn, receiver, args);
+        },
+      });
+      if (!Reflect.set(loader, 'dynamicImport', hook)) return;
+      return (issuer: object, name: string) =>
+        valid && loader.dynamicImport === hook && !calls.get(issuer)?.has(name);
+    }
     // Use the same issuer, resolver and ESM conditions as a real import, but
     // bypass our resolution recorder. A lookup must never stand in for a load.
     async function deferredImports(
@@ -75,6 +95,7 @@ export function observeJest(
         registries: { esModuleRegistry: Map<string, { status: string }> };
       },
       results: DeferredImport[],
+      dormant: NonNullable<ReturnType<typeof watchImports>>,
     ) {
       try {
         const config = self._config;
@@ -105,10 +126,11 @@ export function observeJest(
         const seen = new Set<string>();
         for (const [file, id, start, end] of deferred) {
           const path = resolve(root, file);
+          const issuer = registry.get(pathToFileURL(path).href);
           if (
             local(path) !== file ||
             !matchesTransform.test(path) ||
-            registry.get(pathToFileURL(path).href)?.status !== 'evaluated'
+            issuer?.status !== 'evaluated'
           )
             continue;
           const key = file + ':' + id;
@@ -116,7 +138,7 @@ export function observeJest(
           seen.add(key);
           if (!sources.has(file)) sources.set(file, read(path, 'utf8'));
           const name = sources.get(file)!.slice(start, end);
-          if (keyDigest(name) !== id) continue;
+          if (keyDigest(name) !== id || !dormant(issuer, name)) continue;
           const target = await resolveEsm.call(
             resolution.resolver,
             path,
@@ -124,7 +146,9 @@ export function observeJest(
             resolution.esmResolveOptions,
           );
           const to = local(target);
-          if (to && !registry.has(pathToFileURL(target).href)) results.push([file, id, to]);
+          const loaded = registry.get(pathToFileURL(target).href);
+          if (to && (!loaded || loaded.status === 'evaluated') && dormant(issuer, name))
+            results.push([file, id, to]);
         }
       } catch {
         // A missing module, unsupported runtime or incomplete manifest leaves
@@ -148,6 +172,7 @@ export function observeJest(
             const inputs = observer.open(self._testPath, env?.global?.process);
             if (inputs) {
               active.set(self, inputs);
+              const dormant = watchImports(self.esmLoader);
               type Block = { name: string; parent?: Block };
               const handle = env.handleTestEvent;
               env.handleTestEvent = function (
@@ -195,9 +220,9 @@ export function observeJest(
                 if (event.name === 'test_fn_success' || event.name === 'test_fn_failure')
                   http?.end();
                 const handled = handle?.call(this, event, state);
-                if (event.name === 'run_finish' && output)
+                if (event.name === 'run_finish' && dormant)
                   return Promise.resolve(handled).then(() =>
-                    deferredImports(self, inputs.deferred),
+                    deferredImports(self, inputs.deferred, dormant),
                   );
                 return handled;
               };

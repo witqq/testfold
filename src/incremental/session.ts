@@ -341,7 +341,7 @@ export class Session {
         policy.adapter ||
         Object.values(s.environments ?? {}).some((env) => env.urlExtractor);
       const configuration = hash([
-        'config-v53-jest-deferred-imports',
+        'config-v54-jest-deferred-owners',
         callbacks && !portable ? this.instance : undefined,
         extra,
         s,

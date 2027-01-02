@@ -190,6 +190,7 @@ export function refineSelection(plan: Plan, evidence: Evidence) {
         line: site?.line,
         setting: site?.kind,
         ...owners(file),
+        ...(scope?.unconfirmed.has(file) ? { owners: scope.unconfirmed.get(file) } : {}),
       });
   }
   if (state && !scope && (dirty.size || automatic))
