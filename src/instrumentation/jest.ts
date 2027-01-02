@@ -60,7 +60,37 @@ export function observeJest(
         {
           apply(fn: () => void, self, args: []) {
             const result = Reflect.apply(fn, self, args);
-            active.set(self, observer.open(self._testPath, self._environment?.global?.process));
+            const env = self._environment;
+            const inputs = observer.open(self._testPath, env?.global?.process);
+            if (inputs) {
+              active.set(self, inputs);
+              type Block = { name: string; parent?: Block };
+              const handle = env.handleTestEvent;
+              env.handleTestEvent = function (
+                event: {
+                  name: string;
+                  test: {
+                    fn: (...args: unknown[]) => unknown;
+                    name: string;
+                    parent?: Block;
+                  };
+                },
+                state: unknown,
+              ) {
+                if (event.name === 'test_fn_start' && typeof event.test.fn === 'function') {
+                  const names = [event.test.name];
+                  for (let parent = event.test.parent; parent?.parent; parent = parent.parent)
+                    names.unshift(parent.name);
+                  const title = names.join(' ');
+                  event.test.fn = new Proxy(event.test.fn, {
+                    apply(original, receiver, parameters) {
+                      return inputs.run(title, () => Reflect.apply(original, receiver, parameters));
+                    },
+                  });
+                }
+                return handle?.call(this, event, state);
+              };
+            }
             return result;
           },
         },
@@ -89,11 +119,7 @@ export function observeJest(
             };
           };
           if (typeof runtime.teardown !== 'function') return result;
-          const inputs =
-            active.get(runtime) ??
-            (!runtime._config?.setupFiles?.length
-              ? observer?.open(runtime._testPath, runtime._environment?.global?.process)
-              : undefined);
+          const inputs = active.get(runtime);
           const trace =
             output &&
             runtime._config?.transform?.every(standardTransform) &&
@@ -105,7 +131,6 @@ export function observeJest(
           if (trace || inputs) {
             api.beforeEach(() => {
               const state = api.expect.getState();
-              inputs?.begin(state.currentTestName);
               trace?.before(state.testPath, state.currentTestName);
             });
             api.afterEach(() => {

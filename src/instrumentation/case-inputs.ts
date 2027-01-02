@@ -1,7 +1,7 @@
 // The preloaded worker owns the journal. Test environments supply their own
 // process object (Jest creates one per sandbox) and lifecycle boundaries.
 import { createHash } from 'node:crypto';
-import { createHook, executionAsyncResource } from 'node:async_hooks';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { isAbsolute, relative } from 'node:path';
 
 export const inputsKey = Symbol.for('testfold.case-inputs');
@@ -19,23 +19,16 @@ export function workerInputs(root: string, append: (event: string[]) => void) {
   let common: ReturnType<typeof reads> | undefined;
   let active: ReturnType<typeof reads> | undefined;
   let invalidate: (() => void) | undefined;
-  // A timer or promise started by A may run while the runner is executing B.
-  // Preserve the originating case across further continuations without
-  // retaining completed resources or treating a hook boundary as proof.
-  const owners = new WeakMap<object, ReturnType<typeof reads>>();
-  const hook = createHook({
-    init(_id, _type, _trigger, resource) {
-      const owner = owners.get(executionAsyncResource()) ?? active;
-      if (owner) owners.set(resource, owner);
-    },
-  });
+  // Only the test invocation establishes an owner. A callback created by
+  // shared setup stays shared even when it fires during another test.
+  const context = new AsyncLocalStorage<ReturnType<typeof reads>>();
   function destination() {
-    const origin = owners.get(executionAsyncResource());
+    const origin = context.getStore();
     if (origin && origin !== active) {
       invalidate?.();
       return;
     }
-    return active ?? common;
+    return origin ?? common;
   }
   return {
     read(file: string) {
@@ -108,19 +101,21 @@ export function workerInputs(root: string, append: (event: string[]) => void) {
       }
       invalidate = lost;
       common = shared;
-      hook.enable();
       return {
-        begin(name?: string) {
-          if (!name || active || tests.has(name)) return lost();
+        run<T>(name: string | undefined, invoke: () => T): T {
+          if (!name || active || tests.has(name)) {
+            lost();
+            return invoke();
+          }
           active = reads();
           tests.set(name, active);
+          return context.run(active, invoke);
         },
         end() {
           if (!active) lost();
           active = undefined;
         },
         finish() {
-          hook.disable();
           if (active || target.env !== proxy) lost();
           if (target.env === proxy) target.env = env;
           active = undefined;

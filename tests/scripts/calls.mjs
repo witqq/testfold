@@ -283,7 +283,7 @@ for (const engine of ['jest', 'vitest'])
     }
     if (layout === 'separate') {
       const header = vite
-        ? "import {test,expect,describe} from 'vitest';import fs from 'node:fs';"
+        ? "import {test,expect,describe,beforeAll} from 'vitest';import fs from 'node:fs';"
         : "const fs=require('node:fs');";
       write('input.txt', 'yes');
       const runner = await TestRunner.fromConfigFile(at('package.json'), cwd);
@@ -351,6 +351,28 @@ for (const engine of ['jest', 'vitest'])
       );
       run(0, '--full');
       assert.equal((await inspect())?.complete.readsById, false);
+      write(
+        file,
+        header +
+          `
+        let ready,finished;
+        const gate=new Promise(r=>{ready=r});
+        const done=new Promise(r=>{finished=r});
+        beforeAll(()=>{setTimeout(async()=>{
+          await gate;
+          void process.env.TESTFOLD_SHARED_LATE;
+          fs.readFileSync('input.txt');
+          finished();
+        },0)});
+        test('waiter',async()=>{ready();await done});
+      `,
+      );
+      run(0, '--full');
+      const delayed = await inspect();
+      assert(delayed.sharedInputs[file].keys.includes(keyDigest('TESTFOLD_SHARED_LATE')));
+      assert(delayed.sharedInputs[file].files.includes('input.txt'));
+      assert(!delayed.tests[0].inputs.keys.includes(keyDigest('TESTFOLD_SHARED_LATE')));
+      assert(!delayed.tests[0].inputs.files.includes('input.txt'));
     }
     rmSync(cwd, { recursive: true });
   }
