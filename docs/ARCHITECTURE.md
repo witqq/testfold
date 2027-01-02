@@ -159,7 +159,7 @@ interface Reporter {
 
 ### Engine adapters
 
-The internal `ObservationPlan` uses the same read-only planning path as `TestRunner`. Only an unchanged, reusable suite with successful single attempts can supply observations. A missing entry requires fresh evidence. Call records and coverage hits use test IDs. Filesystem observations retain their reader paths, including the empty shared reader. They cannot establish which assertion read a file. Call completeness means every test supplied a record, and does not certify execution of individual source lines.
+The internal `ObservationPlan` uses the same read-only planning path as `TestRunner`. Only an unchanged, reusable suite with successful single attempts can supply observations. A missing entry requires fresh evidence. Call records and coverage hits use test IDs. Filesystem observations retain their reader paths, including the empty shared reader. They cannot establish which assertion read a file. Graph completeness covers known resolution gaps in the suite scope. A cached outcome can still have unresolved imports. Call completeness means every test supplied a record, and does not certify execution of individual source lines.
 
 Testfold batches whole-file discovery unless a safe retry policy permits checkpoints between files. Each checkpoint and the final check rescan names, contents and permissions without rebuilding the dependency graph. A change during partial execution invalidates the run.
 

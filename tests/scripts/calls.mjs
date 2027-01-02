@@ -131,7 +131,7 @@ for (const engine of ['jest', 'vitest'])
       const prior = runs();
       await runner.run(undefined, history);
       const [evidence] = history.suites.values();
-      assert.deepEqual(evidence?.complete, { calls: true, readsById: false });
+      assert.deepEqual(evidence?.complete, { graph: true, calls: true, readsById: false });
       for (const test of evidence.tests) {
         assert.equal(test.status, 'passed');
         assert(test.duration >= 0);

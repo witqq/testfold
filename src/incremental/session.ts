@@ -49,6 +49,7 @@ type Job = {
   changedEnvironment?: string[];
   causes?: ReturnType<typeof refineSelection>['causes'];
   changes?: number;
+  graphGaps?: string[];
   bindEnvironment?: (state: Index) => void;
   plan: Plan;
   previous?: Index;
@@ -438,6 +439,7 @@ export class Session {
       });
       job.plan = narrow(details.plan, job.previous, inputs, ownership, policy, details.changes);
       job.causes = details.causes;
+      if (o.plan && ownership) job.graphGaps = [...ownership.gaps];
       job.changes = details.changes;
       if (
         !o.rebuildIndex &&
@@ -473,6 +475,9 @@ export class Session {
     )
       return;
     return {
+      // Resolver evidence and parser uncertainty are distinct from cache eligibility.
+      graphGaps: job.graphGaps,
+      causes: job.causes,
       edges: state.inputs.edges,
       resolutions: state.resolutions,
       vitest: state.vitest,
@@ -489,6 +494,7 @@ export class Session {
         hits: state.hits[id],
       })),
       complete: {
+        graph: job.graphGaps?.length === 0,
         calls: state.tests.every((t) => !!state.calls?.tests[t.id]),
         readsById: false as const,
       },

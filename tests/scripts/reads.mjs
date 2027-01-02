@@ -13,6 +13,7 @@ import {
 } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { TestRunner } from 'testfold';
+import { ObservationPlan } from '../../dist/core/runner.js';
 const parent = resolve('agent_temp_files_local');
 mkdirSync(parent, { recursive: true });
 const commands = {
@@ -424,6 +425,11 @@ for (const [mode, op] of Object.entries(scenarios)) {
     cwd,
   );
   assert.equal((await runner.run()).exitCode, 0);
+  const audit = new ObservationPlan();
+  await runner.run(undefined, audit);
+  const evidence = audit.suites.get('bundle');
+  assert.equal(evidence?.complete.graph, false);
+  assert(evidence.graphGaps.includes('build.ts'));
   write('score.ts', 'export const score=8');
   const failures = async (full, count = 3) => {
     const result = await runner.run(undefined, { full });
