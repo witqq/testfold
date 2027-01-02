@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { URL } from 'node:url';
 
@@ -129,6 +130,57 @@ for (const forbidden of [
 ]) {
   assert(!publishSource.includes(forbidden), `publication excludes ${forbidden}`);
 }
+// Exercise the actual branch with shell functions, never the real publisher.
+const begin = publishRuns.indexOf('versions="$(npm view testfold versions');
+const end = publishRuns.indexOf('registry_response=""', begin);
+assert(begin > 0 && end > begin, 'registry preflight precedes polling');
+const preflight = publishRuns.slice(begin, end);
+function checkPreflight(mode, allowed, upload = false) {
+  const result = spawnSync(
+    'bash',
+    [
+      '-euo',
+      'pipefail',
+      '-c',
+      `
+    version=1.2.3
+    tarball=fixture.tgz
+    expected_sha256=accepted
+    RUNNER_TEMP=.
+    npm() {
+      if [[ "$1" = publish ]]; then echo MOCK_UPLOAD; return 0; fi
+      if [[ "$2" = testfold ]]; then
+        case "$MODE" in
+          offline) return 1 ;;
+          malformed) echo '{}' ;;
+          empty) echo '[]' ;;
+          absent) echo '["1.2.2"]' ;;
+          *) echo '["1.2.2","1.2.3"]' ;;
+        esac
+      else
+        if [[ "$MODE" = interrupted ]]; then return 1; fi
+        echo '"https://example.invalid/testfold.tgz"'
+      fi
+    }
+    parse_registry_url() { echo 'https://example.invalid/testfold.tgz'; }
+    curl() { return 0; }
+    shasum() { if [[ "$MODE" = conflict ]]; then echo different; else echo accepted; fi; }
+    ${preflight}
+  `,
+    ],
+    { encoding: 'utf8', env: { PATH: process.env.PATH, MODE: mode } },
+  );
+  assert(
+    !result.error && result.status !== null && (result.status === 0) === allowed,
+    'preflight status for ' + mode + ': ' + result.stderr,
+  );
+  assert(result.stdout.includes('MOCK_UPLOAD') === upload, 'publication decision for ' + mode);
+}
+for (const mode of ['offline', 'malformed', 'empty', 'interrupted', 'conflict'])
+  checkPreflight(mode, false);
+checkPreflight('present', true);
+checkPreflight('absent', true, true);
+
 assertPinnedActions(publish, 'publication workflow');
 
 console.log('GitHub Actions release contracts are valid.');
