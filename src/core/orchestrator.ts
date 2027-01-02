@@ -302,14 +302,10 @@ export class Orchestrator {
       if (notify) for (const reporter of this.reporters) reporter.onSuiteComplete(suite, result);
       return result;
     }
-    // Run before hook and check guard result
+    let serviceGuard: GuardResult | undefined;
     if (this.config.hooks?.beforeSuite) {
       const guardResult = await this.observed(() => this.config.hooks!.beforeSuite!(suite), suite);
-      this.session?.verifyService(
-        suite,
-        'start',
-        guardResult?.ok === true ? guardResult : undefined,
-      );
+      if (guardResult?.ok === true) serviceGuard = guardResult;
       if (
         guardResult &&
         typeof guardResult === 'object' &&
@@ -323,7 +319,20 @@ export class Orchestrator {
 
     const execute = (target: Suite, args: string[], rediscover?: boolean) =>
       this.runCommand(target, args, rediscover);
-    const result = this.session ? await this.session.run(suite, execute) : await execute(suite, []);
+    let result: SuiteResult;
+    try {
+      this.session?.verifyService(suite, 'start', serviceGuard);
+      result = this.session ? await this.session.run(suite, execute) : await execute(suite, []);
+    } catch (error) {
+      // The service has already started. A failed build check or a thrown
+      // invocation must still drain it before propagating the failure.
+      if (this.config.hooks?.beforeSuite && this.config.hooks.afterSuite) {
+        this.session?.invalidate(suite);
+        const failure = this.guardFailure(suite, false, 'beforeSuite', 'Service or command failed');
+        await this.observed(() => this.config.hooks!.afterSuite!(suite, failure), suite);
+      }
+      throw error;
+    }
     if (
       suite.files &&
       result.errorCategory !== 'timeout' &&

@@ -17,21 +17,25 @@ const record = z.object({
   requests: z.array(token),
 });
 class StaleBuild extends Error {}
-function inputPath(cwd: string, file: string) {
-  const path = resolve(cwd, file);
-  if (
-    !file ||
-    !path.startsWith(resolve(cwd) + '/') ||
-    relative(realpathSync(cwd), realpathSync(path)).replaceAll('\\', '/') !==
-      file.replace(/\/$/, '')
-  )
-    throw Error('Invalid service input');
-  return path;
+function sourceDigest(cwd: string, file: string) {
+  try {
+    const path = resolve(cwd, file);
+    if (
+      file &&
+      path.startsWith(resolve(cwd) + '/') &&
+      relative(realpathSync(cwd), realpathSync(path)).replaceAll('\\', '/') === file
+    )
+      return digest(readFileSync(path, 'utf8'));
+  } catch {
+    // A vanished or inaccessible source is a build mismatch even when
+    // selection was explicitly filtered and no history will be saved.
+  }
+  throw new StaleBuild('Server build differs from project input: ' + file);
 }
 export function verifySources(cwd: string, sources: readonly (readonly [string, string])[]) {
   const seen = new Set<string>();
   for (const [file, expected] of sources) {
-    if (seen.has(file) || digest(readFileSync(inputPath(cwd, file), 'utf8')) !== expected)
+    if (seen.has(file) || sourceDigest(cwd, file) !== expected)
       throw new StaleBuild('Server build differs from project input: ' + file);
     seen.add(file);
   }
@@ -77,8 +81,7 @@ export function collect(
       if ((hit.kind !== 'hit' && hit.kind !== 'startup') || !hit.source) continue;
       const [file] = hit.files;
       if (!file || hit.files.length !== 1) return;
-      const path = inputPath(cwd, file);
-      if (!revisions.has(file)) revisions.set(file, digest(readFileSync(path, 'utf8')));
+      if (!revisions.has(file)) revisions.set(file, sourceDigest(cwd, file));
       if (revisions.get(file) !== hit.source)
         throw new StaleBuild('Server build differs from project input: ' + file);
     }

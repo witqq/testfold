@@ -32,6 +32,7 @@ let reportBuild = true;
 let omit = false;
 let readiness = true;
 let guardCalls = 0;
+let stops = 0;
 
 let mount;
 
@@ -91,6 +92,7 @@ const runner = new TestRunner(
         server.postMessage('stop');
         [requests] = await replies;
         assert.deepEqual(await stopped, [0]);
+        stops++;
       },
     },
   },
@@ -165,6 +167,19 @@ try {
   assert.deepEqual(shared.results, (await run(1, true)).results);
   write('startup.ts', init);
   await run(0, true);
+  const lazy = good + "; export async function pending(){return import('external-package')}";
+  write('one.ts', lazy);
+  await run(0, true);
+  write('one.ts', lazy.replace("'ok'", "'wrong'"));
+  const local = await run(1);
+  assert.equal(local.executed, 1);
+  assert.equal(local.reused, 1);
+  assert.deepEqual(
+    local.results,
+    (await run(1, true)).results.filter((t) => t.status === 'failed'),
+  );
+  write('one.ts', good);
+  await run(0, true);
   // Removing the import also changes the resolution evidence.
   write('one.ts', "export function answer(){return 'wrong'}");
   const graphChange = await run(1);
@@ -217,14 +232,23 @@ try {
   assert.equal((await run(0, true)).notCached, 'Incomplete coverage');
   write('api.test.cjs', cases);
   // Also check stale handler bytes independently of the build manifest.
-  sources.clear();
   stale = true;
+  const prior = stops;
+  sources.set('one.ts', 'invalid');
+  await assert.rejects(run(0, true), /Server build differs/);
+  assert.equal(stops, prior + 1);
+  sources.clear();
   write('one.ts', good + ' // different revision');
   await assert.rejects(
     run(0, false, 'api.test.cjs'),
     /Server build differs from project input: one.ts/,
   );
   await assert.rejects(run(0, true), /Server build differs from project input: one.ts/);
+  rmSync(join(cwd, 'one.ts'));
+  await assert.rejects(
+    run(0, false, 'api.test.cjs'),
+    /Server build differs from project input: one.ts/,
+  );
 } finally {
   await server?.terminate();
   rmSync(cwd, { recursive: true, force: true });

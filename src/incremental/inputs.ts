@@ -1088,6 +1088,7 @@ export function choose(
       // verified service image. Only handler edits may use this evidence.
       // Local edges and shared reads still take precedence.
       const served = new Set(state.served);
+      const pendingHandlers = new Set<string>();
       if (policy.coverage && state.serviceRevision && [...dirty].every((f) => served.has(f))) {
         for (const file of served) {
           const prior = before.requests?.[file];
@@ -1099,10 +1100,12 @@ export function choose(
               (g) => g.opaque?.includes(file) || g.nativeRequests?.includes(file),
             ) &&
             current.every(
-              (req, i) => req.staticImport && prior[i]?.staticImport && req.id === prior[i]?.id,
+              (req, i) => req.staticImport === prior[i]?.staticImport && req.id === prior[i]?.id,
             )
-          )
-            unresolved.delete(file);
+          ) {
+            if (current.every((req) => req.staticImport)) unresolved.delete(file);
+            else pendingHandlers.add(file);
+          }
         }
       }
       if (scope?.isolated && !vite) {
@@ -1198,7 +1201,20 @@ export function choose(
         }
       for (const [i, groups] of roots.entries()) {
         for (const group of groups) {
-          const dependency = [...unresolved].find((f) => group.has(f));
+          // A deferred import can still depend on the edit. Rerun every
+          // observed caller of that handler, never an unrelated client.
+          if (
+            pendingHandlers.size &&
+            [...pendingHandlers].some(
+              (f) => group.has(f) && state.hits[state.tests[i]!.id]?.includes(f),
+            )
+          )
+            chosen.add(state.tests[i]!.id);
+          const dependency = [...unresolved].find(
+            (f) =>
+              group.has(f) &&
+              !(pendingHandlers.has(f) && state.hits[state.tests[i]!.id]?.includes(f)),
+          );
           if (!dependency) continue;
           const file = state.tests[i]!.file;
           if (!scope?.localGaps || scope.ownership(dependency).scope !== 'files')
