@@ -93,30 +93,42 @@ function compareFailure(actual, reference, count = 1) {
 }
 try {
   if (process.platform !== 'win32') {
-    const { write, run } = project('vitest');
-    const child = spawn(process.execPath, ['-e', 'process.stdin.resume()']);
-    const exited = once(child, 'exit');
-    try {
-      for (const [file, binding, module, call] of [
-        ['A', 'kill', 'node:process', 'kill'],
-        ['alias', 'kill as probe', 'process', 'probe'],
-      ]) {
-        write(
-          file + '.test.js',
-          `import {test,expect} from 'vitest';
-           import {${binding}} from '${module}';
-           test('alive',()=>expect(${call}(${child.pid},0)).toBe(true))`,
+    for (const engine of ['jest', 'vitest']) {
+      const { write, run } = project(engine);
+      const env = engine === 'jest' ? { NODE_OPTIONS: '--experimental-vm-modules' } : {};
+      const api = engine === 'jest' ? '' : "import {test,expect} from 'vitest';";
+      const bindings = [
+        "import {kill} from 'node:process'; const probe=kill",
+        "import {kill as probe} from 'process'",
+        "import * as proc from 'node:process'; const probe=proc.kill",
+        "import proc from 'process'; const probe=proc['kill']",
+        'const {kill:probe}=process',
+        'const pass=fn=>fn; const probe=pass(process.kill)',
+      ];
+      write(
+        'A.test.js',
+        api +
+          "const process={kill:()=>true}; const probe=process.kill;test('local',()=>expect(probe()).toBe(true))",
+      );
+      const child = spawn(process.execPath, ['-e', 'process.stdin.resume()']);
+      const exited = once(child, 'exit');
+      try {
+        bindings.forEach((binding, i) =>
+          write(
+            'probe' + i + '.test.mjs',
+            api + binding + ';test("alive",()=>expect(probe(' + child.pid + ',0)).toBe(true))',
+          ),
         );
+        run(0, env, '--full');
+      } finally {
+        child.stdin.end();
+        assert.equal((await exited)[0], 0);
       }
-      run(0, {}, '--full');
-    } finally {
-      child.stdin.end();
-      assert.equal((await exited)[0], 0);
+      assert.throws(() => process.kill(child.pid, 0), { code: 'ESRCH' });
+      const actual = run(1, env);
+      assert.equal(actual.selection.reused, 2);
+      compareFailure(actual, run(1, env, '--full'), bindings.length);
     }
-    assert.throws(() => process.kill(child.pid, 0), { code: 'ESRCH' });
-    const actual = run(1);
-    assert.equal(actual.selection.reused, 1);
-    compareFailure(actual, run(1, {}, '--full'), 2);
   }
   for (const engine of ['vitest', 'jest']) {
     const { write, run } = project(engine);

@@ -279,6 +279,10 @@ function readEnvironment(
     const meta = ts.isMetaProperty(n) && importMeta(n);
     if (meta || (reference && processObject(n))) {
       const key = property(parent, target);
+      if (!meta && key === 'kill') {
+        mark(n, 'Process state or signal: kill');
+        continue;
+      }
       const scalar = meta
         ? key === 'resolve'
         : key === 'cwd' ||

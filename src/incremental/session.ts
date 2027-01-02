@@ -341,7 +341,7 @@ export class Session {
         policy.adapter ||
         Object.values(s.environments ?? {}).some((env) => env.urlExtractor);
       const configuration = hash([
-        'config-v51-process-bindings',
+        'config-v52-process-method-references',
         callbacks && !portable ? this.instance : undefined,
         extra,
         s,
