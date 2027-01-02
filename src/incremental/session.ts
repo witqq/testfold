@@ -474,6 +474,7 @@ export class Session {
           values &&
           state &&
           !state.vitest?.config.length &&
+          !state.vitest?.setup.length &&
           scope?.isolated &&
           !state.incompleteJournal &&
           process.platform !== 'win32'

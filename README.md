@@ -153,6 +153,8 @@ When several files need rediscovery, Testfold can pass them to Jest or Vitest to
 
 Isolated Jest and Vitest workers can also track the keys actually read by `process.env[name]`. On a warm index a changed key reruns its reading files, including cases that may share a cached value. Importing an unused function need not invalidate the result. A missing variable and an empty value are distinct. A missing worker record, shared setup, enumeration or replacement of the environment can prevent this optimization. Existing explicit environment contracts still apply.
 
+With Vitest setup files, Testfold can associate an asynchronous launch with the test that issued it. Setup dependencies remain shared. Testfold does not use partial setup observations to narrow computed environment keys or function calls.
+
 Vitest files with `isolate: false` can share module state. When a change or an unfinished test requires execution, Testfold runs the suite together.
 
 Use `--plan` to see why a suite will run. Passing the process or its environment to other code, indirect evaluation and global aliases such as `globalThis.global` can require a full suite run.
@@ -171,7 +173,7 @@ The CommonJS form `const { createRequire } = require('node:module')` with `creat
 
 In automatic mode, Testfold also observes calls to the standard Node child process APIs in test workers, configuration and hooks. It records the launch in the caller, even when the child replaces its environment. Command arguments and variable values stay out of the event. With complete records from isolated workers, importing a child process API alone need not rerun a file. Files that launched commands still run. Jest and Vitest can rediscover several such files together even when checkpointing is enabled.
 
-On POSIX, a synchronous command that inherits the Node preload can receive a temporary `TESTFOLD_PARENT_LAUNCH` identifier. Shells and native programs can see it. The Node preload consumes it before application code runs. It links a descendant’s reads to the original launch even when a shell sits between Node processes. A missing link leaves ownership uncertain. A previous run cannot rule out an unexecuted branch, so a potential loader can still require execution.
+On POSIX, a synchronous command that inherits the Node preload can receive a temporary `TESTFOLD_PARENT_LAUNCH` identifier. Shells and native programs can see it. Testfold skips tagging for dynamic options such as getters and proxies. The launch still counts. The Node preload consumes it before application code runs. It links a descendant’s reads to the original launch even when a shell sits between Node processes. A missing link leaves ownership uncertain. A previous run cannot rule out an unexecuted branch, so a potential loader can still require execution.
 
 If `selection.notCached` or the next plan says `Incomplete read journal`, Testfold could not verify all filesystem observations. Check for interrupted workers or cleanup of the run directory while tests are running. The next run repeats the suite. A complete run restores the evidence needed for reuse.
 

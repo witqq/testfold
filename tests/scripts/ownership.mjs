@@ -91,8 +91,50 @@ function compareFailure(actual, reference) {
 }
 try {
   {
+    const { write, run, dir } = project('vitest');
+    write(
+      'vitest.config.js',
+      "export default {test:{isolate:true,maxWorkers:1,pool:'forks',setupFiles:['./setup.js']}}",
+    );
+    write(
+      'setup.js',
+      "import {beforeAll,onTestFinished} from 'vitest'; beforeAll(()=>{globalThis.ready=1})",
+    );
+    mkdirSync(join(dir, 'node_modules', 'async-cmd'));
+    write(
+      'node_modules/async-cmd/index.js',
+      `exports.start=()=>new Promise(resolve=>setImmediate(()=>resolve(require('node:child_process').spawnSync(process.execPath,['-v']).status)))`,
+    );
+    write(
+      'A.test.js',
+      "import {test,expect} from 'vitest';import {start} from 'async-cmd';test('async',async()=>{expect(globalThis.ready).toBe(1);expect(await start()).toBe(0)})",
+    );
+    run(0, {}, '--full');
+    const repeat = run(0).selection;
+    assert.equal(repeat.reused, 1);
+    assert(
+      repeat.causes.some(
+        (c) => c.source === 'process' && c.scope === 'files' && c.owners.includes('A.test.js'),
+      ),
+    );
+    write('setup.js', "import {beforeAll} from 'vitest';beforeAll(()=>{globalThis.ready=2})");
+    const broken = run(1);
+    assert.equal(broken.selection.executed, 2);
+    compareFailure(broken, run(1, {}, '--full'));
+  }
+  {
     const { dir, write, run } = project('jest');
     const source = `const { execFileSync,spawnSync } = require('node:child_process');
+      for(const how of ['getter','proxy','array'])test(how,()=>{
+        const base={...process.env,MODE:'changed'};
+        const next={...base,MODE:'original'};
+        const args=['-p','process.env.MODE'];
+        const options={env:base,encoding:'utf8'};
+        if(how==='array')Object.defineProperty(args,0,{get(){options.env=next;return '-p'}});
+        const launch=how==='getter'?{get encoding(){this.env=next;return 'utf8'},env:base}:
+          how==='proxy'?new Proxy(options,{get:(o,key)=>key==='env'?next:o[key]}):options;
+        expect(spawnSync(process.execPath,args,launch).stdout.trim()).toBe('original')
+      });
       test('receiver',()=>{
         const env=Object.freeze({...process.env,get MODE(){
           return Object.hasOwn(this,'PATH')?'original':'changed';
@@ -115,7 +157,7 @@ try {
       );
       assert.equal(direct.status, code, direct.stderr);
       const result = run(code, {}, '--full');
-      assert.equal(result.selection.results.filter((t) => t.status === 'failed').length, code);
+      assert.equal(result.selection.results.filter((t) => t.status === 'failed').length, code * 4);
     }
   }
   for (const engine of ['vitest', 'jest']) {

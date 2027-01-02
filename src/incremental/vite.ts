@@ -24,8 +24,7 @@ export default class Dependencies implements Reporter {
       project.browser ||
       !project.config.isolate ||
       project.config.coverage?.enabled ||
-      project.config.sequence.hooks !== 'stack' ||
-      project.config.setupFiles.length
+      project.config.sequence.hooks !== 'stack'
     )
       return;
     try {

@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto';
+import { isProxy } from 'node:util/types';
 import { fileURLToPath } from 'node:url';
 import childProcess from 'node:child_process';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { syncBuiltinESMExports } from 'node:module';
+import { observedEnvironments } from './case-inputs.js';
 
 type Observer = (pid?: number | string) => void;
 const scoped = new AsyncLocalStorage<Observer>();
@@ -16,18 +18,31 @@ let installed = false;
 // relying on timestamps, consecutive PIDs or command names.
 const preload =
   '--require=' + JSON.stringify(fileURLToPath(new URL('./bootstrap.cjs', import.meta.url)));
+
+// Node evaluates arguments and copies options before picking the environment.
+// Never preselect it if that evaluation can run user code.
+function dataOnly(input: object) {
+  if (isProxy(input)) return false;
+  const descriptors = Object.getOwnPropertyDescriptors(input);
+  return Reflect.ownKeys(descriptors).every((key) => 'value' in Reflect.get(descriptors, key));
+}
 function tagLaunch(args: unknown[]) {
-  if (process.platform === 'win32') return;
+  if (process.platform === 'win32' || isProxy(args[1])) return;
   const pos = Array.isArray(args[1]) ? 2 : 1;
+  if (pos === 2 && !dataOnly(args[1] as object)) return;
   const options = args[pos] as import('node:child_process').ExecFileSyncOptions | undefined;
   if (args.length > pos + 1 || (options !== undefined && (!options || typeof options !== 'object')))
     return;
-  // Inspect data descriptors only. Reading a getter before Node enumerates
-  // the environment could change both its result and the launched command.
+  if (options && !dataOnly(options)) return;
   const entry = options && Object.getOwnPropertyDescriptor(options, 'env');
   if (options && 'env' in options && (!entry?.enumerable || !('value' in entry))) return;
   const env = entry?.value ?? process.env;
-  if (typeof env !== 'object' || 'TESTFOLD_PARENT_LAUNCH' in env) return;
+  if (
+    typeof env !== 'object' ||
+    (isProxy(env) && !observedEnvironments.has(env)) ||
+    'TESTFOLD_PARENT_LAUNCH' in env
+  )
+    return;
   const events = Object.getOwnPropertyDescriptor(env, 'TESTFOLD_READ_EVENTS')?.value;
   const flags = Object.getOwnPropertyDescriptor(env, 'NODE_OPTIONS')?.value;
   if (

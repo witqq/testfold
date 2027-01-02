@@ -5,6 +5,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { isAbsolute, relative } from 'node:path';
 
 export const inputsKey = Symbol.for('testfold.case-inputs');
+export const observedEnvironments = new WeakSet<object>();
 export type InputObserver = ReturnType<typeof workerInputs>;
 export type InputProcess = NodeJS.Process & { [inputsKey]?: InputObserver };
 
@@ -102,6 +103,7 @@ export function workerInputs(root: string, append: (event: string[]) => void) {
       try {
         target.env = proxy;
         if (target.env !== proxy) return;
+        observedEnvironments.add(proxy);
       } catch {
         return;
       }
