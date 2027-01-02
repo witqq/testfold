@@ -822,6 +822,7 @@ export class Session {
       jestSetup: j.plan.selected ? j.previous?.jestSetup?.slice() : undefined,
       inputs: this.inputs!,
       tests: j.plan.selected ? [...j.previous!.tests] : [],
+      observationGaps: j.plan.selected ? structuredClone(j.previous?.observationGaps) : undefined,
       caseReads: j.plan.selected ? structuredClone(j.previous?.caseReads) : undefined,
       calls: j.plan.selected ? structuredClone(j.previous?.calls) : undefined,
       hits: j.plan.selected ? { ...j.previous!.hits } : {},

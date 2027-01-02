@@ -261,6 +261,16 @@ export function refineSelection(plan: Plan, evidence: Evidence) {
       if (sites?.length ?? reads === null) {
         for (const site of sites?.length ? sites : [undefined]) {
           const pending = scope?.untracked(file, site?.kind);
+          for (const owner of pending ?? [])
+            for (const setting of state.observationGaps?.[owner] ?? [])
+              add({
+                file: owner,
+                owners: [owner],
+                source: 'history',
+                scope: 'files',
+                reason: 'Incomplete test observations',
+                setting,
+              });
           add(
             {
               file,

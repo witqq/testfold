@@ -19,25 +19,9 @@ let installed = false;
 const preload =
   '--require=' + JSON.stringify(fileURLToPath(new URL('./bootstrap.cjs', import.meta.url)));
 
-// Node evaluates arguments and copies options before picking the environment.
-// Never preselect it if that evaluation can run user code.
-function dataOnly(input: object) {
-  if (isProxy(input)) return false;
-  const descriptors = Object.getOwnPropertyDescriptors(input);
-  return Reflect.ownKeys(descriptors).every((key) => 'value' in Reflect.get(descriptors, key));
-}
-function tagLaunch(args: unknown[]) {
-  if (process.platform === 'win32' || isProxy(args[1])) return;
-  const pos = Array.isArray(args[1]) ? 2 : 1;
-  if (pos === 2 && !dataOnly(args[1] as object)) return;
-  const options = args[pos] as import('node:child_process').ExecFileSyncOptions | undefined;
-  if (args.length > pos + 1 || (options !== undefined && (!options || typeof options !== 'object')))
-    return;
-  if (options && !dataOnly(options)) return;
-  const entry = options && Object.getOwnPropertyDescriptor(options, 'env');
-  if (options && 'env' in options && (!entry?.enumerable || !('value' in entry))) return;
-  const env = entry?.value ?? process.env;
+function taggedEnvironment(env: NodeJS.ProcessEnv, launch: string) {
   if (
+    !env ||
     typeof env !== 'object' ||
     (isProxy(env) && !observedEnvironments.has(env)) ||
     'TESTFOLD_PARENT_LAUNCH' in env
@@ -52,23 +36,58 @@ function tagLaunch(args: unknown[]) {
     !(flags === preload || flags.startsWith(preload + ' '))
   )
     return;
-  const launch = randomUUID();
-  // Node enumerates inherited environment properties too. Keep the caller's
-  // options and environment untouched, including frozen objects.
   const tagged = Object.create(env, {
     TESTFOLD_PARENT_LAUNCH: {
       value: 'testfold-v1:' + process.pid + ':' + launch,
       enumerable: true,
     },
   });
-  // Keep the original receiver for own and inherited accessors.
-  args[pos] = {
-    ...options,
-    env: new Proxy(tagged, {
-      get: (target, key) => Reflect.get(target, key, env),
-    }),
-  };
-  return launch;
+  return new Proxy(tagged, { get: (target, key) => Reflect.get(target, key, env) });
+}
+
+// Node can run user code while normalizing argv. Let Node choose when to copy
+// the options and read every property on its original receiver. A fresh target
+// lets us add the marker without writing to frozen caller objects.
+function tagLaunch(args: unknown[]) {
+  if (process.platform === 'win32' || isProxy(args[1])) return;
+  const pos = Array.isArray(args[1]) ? 2 : 1;
+  const options = args[pos] === undefined ? Object.create(null) : args[pos];
+  if (
+    args.length > pos + 1 ||
+    !options ||
+    typeof options !== 'object' ||
+    isProxy(options) ||
+    Array.isArray(options)
+  )
+    return;
+  let launch: string | undefined;
+  let tagged: NodeJS.ProcessEnv | undefined;
+  args[pos] = new Proxy(Object.create(null), {
+    ownKeys() {
+      const keys = Reflect.ownKeys(options);
+      if (keys.every((key) => 'value' in Object.getOwnPropertyDescriptor(options, key)!)) {
+        const entry = Object.getOwnPropertyDescriptor(options, 'env');
+        if (entry?.enumerable || !('env' in options)) {
+          const id = randomUUID();
+          tagged = taggedEnvironment(entry?.value ?? process.env, id);
+          if (tagged) {
+            launch = id;
+            if (!entry) keys.push('env');
+          }
+        }
+      }
+      return keys;
+    },
+    getOwnPropertyDescriptor(_, key) {
+      if (key === 'env' && tagged) return { enumerable: true, configurable: true };
+      const descriptor = Object.getOwnPropertyDescriptor(options, key);
+      return descriptor && { ...descriptor, configurable: true };
+    },
+    get(_, key) {
+      return key === 'env' && tagged ? tagged : Reflect.get(options, key);
+    },
+  });
+  return () => launch;
 }
 
 function install() {
@@ -86,7 +105,7 @@ function install() {
           return result;
         } finally {
           const child = name === 'spawn' ? self : name === 'spawnSync' ? result : undefined;
-          capture?.(launch ?? (child as { pid?: number } | undefined)?.pid);
+          capture?.(launch?.() ?? (child as { pid?: number } | undefined)?.pid);
         }
       },
     });

@@ -1,3 +1,4 @@
+import { observationGaps } from '../instrumentation/case-inputs.js';
 import { shapeSchema, traceSchema } from './functions.js';
 import { readFileSync, writeFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
@@ -22,6 +23,7 @@ const digest = z.string().regex(/^[0-9a-f]{64}$/);
 const edges = z.record(path, z.array(path));
 const observed = z.object({ keys: z.array(digest), files: z.array(path) });
 const schema = z.object({
+  observationGaps: z.record(path, z.array(z.enum(observationGaps))).optional(),
   caseReads: z
     .record(path, z.object({ shared: observed, tests: z.record(digest, observed) }))
     .optional(),

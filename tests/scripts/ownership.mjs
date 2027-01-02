@@ -90,6 +90,37 @@ function compareFailure(actual, reference) {
   assert.deepEqual(failed(actual), failed(reference));
 }
 try {
+  for (const engine of ['vitest', 'jest']) {
+    const { write, run } = project(engine);
+    const head = engine === 'jest' ? '' : "import {test,expect} from 'vitest';";
+    write(
+      'A.test.js',
+      head +
+        `test('probe',()=>{
+      const key='TF_A';
+      expect(process.env[key]).toBeUndefined();
+      Object.keys(process.env);
+      process.env.TF_LOCAL='fixture';
+      delete process.env.TF_LOCAL;
+    })`,
+    );
+    run(0, {}, '--full');
+    const repeat = run(0).selection;
+    assert.equal(repeat.reused, 1);
+    const issues = repeat.causes.filter((c) => c.reason === 'Incomplete test observations');
+    for (const setting of [
+      'Environment enumerated',
+      'Environment key written',
+      'Environment key deleted',
+    ])
+      assert(
+        issues.some((c) => c.file === 'A.test.js' && c.setting === setting),
+        JSON.stringify(issues),
+      );
+    assert(!issues.some((c) => c.file === 'B.test.js'));
+    const failed = run(1, { TF_A: 'changed' });
+    compareFailure(failed, run(1, { TF_A: 'changed' }, '--full'));
+  }
   {
     const { write, run, dir } = project('vitest');
     write(
@@ -125,11 +156,18 @@ try {
   {
     const { dir, write, run } = project('jest');
     const source = `const { execFileSync,spawnSync } = require('node:child_process');
-      for(const how of ['getter','proxy','array'])test(how,()=>{
+      for(const how of ['getter','proxy','array','species','inherited'])test(how,()=>{
         const base={...process.env,MODE:'changed'};
         const next={...base,MODE:'original'};
         const args=['-p','process.env.MODE'];
         const options={env:base,encoding:'utf8'};
+        if(how==='species') Object.setPrototypeOf(args,class extends Array {
+          static get [Symbol.species](){options.env=next;return Array}
+        }.prototype);
+        if(how==='inherited'){
+          delete args[0];
+          Object.setPrototypeOf(args,Object.create(Array.prototype,{0:{get(){options.env=next;return '-p'}}}));
+        }
         if(how==='array')Object.defineProperty(args,0,{get(){options.env=next;return '-p'}});
         const launch=how==='getter'?{get encoding(){this.env=next;return 'utf8'},env:base}:
           how==='proxy'?new Proxy(options,{get:(o,key)=>key==='env'?next:o[key]}):options;
@@ -157,7 +195,7 @@ try {
       );
       assert.equal(direct.status, code, direct.stderr);
       const result = run(code, {}, '--full');
-      assert.equal(result.selection.results.filter((t) => t.status === 'failed').length, code * 4);
+      assert.equal(result.selection.results.filter((t) => t.status === 'failed').length, code * 6);
     }
   }
   for (const engine of ['vitest', 'jest']) {

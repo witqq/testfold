@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { keyDigest } from '../instrumentation/case-inputs.js';
+import { keyDigest, observationGaps } from '../instrumentation/case-inputs.js';
 import type { Check } from './engine.js';
 import type { Index } from './inputs.js';
 import type { Suite } from '../config/types.js';
@@ -11,6 +11,7 @@ const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const observedInputs = z.object({ keys: z.array(digest), files: z.array(z.string()) });
 const observation = z.object({
   valid: z.boolean(),
+  gaps: z.array(z.enum(observationGaps)).optional(),
   separator: z.enum([' ', ' > ']),
   shared: observedInputs,
   cases: z.array(z.tuple([digest, observedInputs])),
@@ -62,7 +63,10 @@ export function incorporateReads(dir: string, state: Index, checks: Check[]) {
   const current: NonNullable<Index['caseReads']> = Object.create(null);
   const seen = new Set<string>();
   for (const check of checks)
-    if (check.status !== 'skipped' && state.caseReads) delete state.caseReads[check.file];
+    if (check.status !== 'skipped') {
+      delete state.caseReads?.[check.file];
+      delete state.observationGaps?.[check.file];
+    }
   try {
     const tests = new Set(checks.map((t) => t.file));
     const files = readdirSync(dir);
@@ -169,6 +173,10 @@ export function incorporateReads(dir: string, state: Index, checks: Check[]) {
             if (Object.keys(tests).length === group.length)
               current[file] = { tests, shared: data.shared };
           } else delete current[file];
+          if (!current[file] && group.length) {
+            const gaps = (state.observationGaps ??= Object.create(null));
+            gaps[file] = data.gaps?.length ? data.gaps : ['Incomplete test inventory'];
+          }
           seen.add(file);
           continue;
         }

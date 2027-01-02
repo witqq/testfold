@@ -155,6 +155,8 @@ Isolated Jest and Vitest workers can also track the keys actually read by `proce
 
 With Vitest setup files, Testfold can associate an asynchronous launch with the test that issued it. Setup dependencies remain shared. Testfold does not use partial setup observations to narrow computed environment keys or function calls.
 
+If a computed key or a potential child launch forces a repeat, check `selection.causes` for `Incomplete test observations`. The file and `setting` identify what prevented attribution, such as enumerating, deleting or replacing environment entries. No values are recorded. These details require a previous observation from a version that records the reason.
+
 Vitest files with `isolate: false` can share module state. When a change or an unfinished test requires execution, Testfold runs the suite together.
 
 Use `--plan` to see why a suite will run. Passing the process or its environment to other code, indirect evaluation and global aliases such as `globalThis.global` can require a full suite run.

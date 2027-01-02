@@ -4,6 +4,19 @@ import { createHash } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { isAbsolute, relative } from 'node:path';
 
+export const observationGaps = [
+  'Environment enumerated',
+  'Environment property defined',
+  'Environment key deleted',
+  'Environment key written',
+  'Environment replaced',
+  'Late callback',
+  'Overlapping files',
+  'Ambiguous test lifecycle',
+  'Incomplete test inventory',
+] as const;
+export type ObservationGap = (typeof observationGaps)[number];
+
 export const inputsKey = Symbol.for('testfold.case-inputs');
 export const observedEnvironments = new WeakSet<object>();
 export type InputObserver = ReturnType<typeof workerInputs>;
@@ -20,14 +33,14 @@ export function workerInputs(root: string, append: (event: string[]) => void) {
   let source: string | undefined;
   let common: ReturnType<typeof reads> | undefined;
   let active: ReturnType<typeof reads> | undefined;
-  let invalidate: (() => void) | undefined;
+  let invalidate: ((reason: ObservationGap) => void) | undefined;
   // Only the test invocation establishes an owner. A callback created by
   // shared setup stays shared even when it fires during another test.
   const context = new AsyncLocalStorage<ReturnType<typeof reads>>();
   function destination() {
     const origin = context.getStore();
     if (origin && origin !== active) {
-      invalidate?.();
+      invalidate?.('Late callback');
       return;
     }
     return origin ?? common;
@@ -48,16 +61,16 @@ export function workerInputs(root: string, append: (event: string[]) => void) {
       const file = relative(root, path).replaceAll('\\', '/');
       if (isAbsolute(file) || file.startsWith('../')) return;
       if (invalidate) {
-        invalidate();
+        invalidate('Overlapping files');
         return;
       }
       const shared = reads();
       const tests = new Map<string, ReturnType<typeof reads>>();
       const env = target.env;
-      let valid = true;
+      const gaps = new Set<ObservationGap>();
       let recording = false;
-      const lost = () => {
-        valid = false;
+      const lost = (reason: ObservationGap) => {
+        gaps.add(reason);
       };
       function note(key: PropertyKey) {
         if (recording || typeof key !== 'string') return;
@@ -82,19 +95,19 @@ export function workerInputs(root: string, append: (event: string[]) => void) {
           return Reflect.getOwnPropertyDescriptor(obj, key);
         },
         ownKeys(obj) {
-          lost();
+          lost('Environment enumerated');
           return Reflect.ownKeys(obj);
         },
         defineProperty(obj, key, descriptor) {
-          lost();
+          lost('Environment property defined');
           return Reflect.defineProperty(obj, key, descriptor);
         },
         deleteProperty(obj, key) {
-          lost();
+          lost('Environment key deleted');
           return Reflect.deleteProperty(obj, key);
         },
         set(obj, key, value, receiver): boolean {
-          lost();
+          lost('Environment key written');
           // An update through the proxy would define {value} on Node's
           // native env, which requires a full descriptor. Preserve derived receivers.
           return Reflect.set(obj, key, value, receiver === proxy ? obj : receiver);
@@ -113,7 +126,7 @@ export function workerInputs(root: string, append: (event: string[]) => void) {
       return {
         run<T>(name: string | undefined, invoke: () => T): T {
           if (!name || active || tests.has(name)) {
-            lost();
+            lost('Ambiguous test lifecycle');
             return invoke();
           }
           active = reads();
@@ -121,11 +134,12 @@ export function workerInputs(root: string, append: (event: string[]) => void) {
           return context.run(active, invoke);
         },
         end() {
-          if (!active) lost();
+          if (!active) lost('Ambiguous test lifecycle');
           active = undefined;
         },
         finish() {
-          if (active || target.env !== proxy) lost();
+          if (active) lost('Ambiguous test lifecycle');
+          if (target.env !== proxy) lost('Environment replaced');
           if (target.env === proxy) target.env = env;
           active = undefined;
           invalidate = undefined;
@@ -139,7 +153,8 @@ export function workerInputs(root: string, append: (event: string[]) => void) {
             'inputs',
             file,
             JSON.stringify({
-              valid,
+              valid: !gaps.size,
+              gaps: gaps.size ? [...gaps] : undefined,
               separator,
               shared: digest(shared),
               cases: [...tests].map(([name, entry]) => [keyDigest(name), digest(entry)]),

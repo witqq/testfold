@@ -667,6 +667,7 @@ export interface Index {
   serviceRevision?: string;
   serviceSources?: string[];
   served?: string[];
+  observationGaps?: Record<string, import('../instrumentation/case-inputs.js').ObservationGap[]>;
   caseReads?: Record<string, { shared: CaseReads; tests: Record<string, CaseReads> }>;
   calls?: Trace;
   vitest?: ViteGraph;
