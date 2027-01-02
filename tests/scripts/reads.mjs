@@ -424,15 +424,29 @@ for (const [mode, op] of Object.entries(scenarios)) {
   );
   assert.equal((await runner.run()).exitCode, 0);
   write('score.ts', 'export const score=8');
-  const failures = async (full) => {
+  const failures = async (full, count = 3) => {
     const result = await runner.run(undefined, { full });
     assert.equal(result.exitCode, 1);
-    assert.equal(result.suites[0].failed, 3);
+    assert.equal(result.suites[0].failed, count);
     return result.suites[0].selection.results
       .filter((t) => t.status === 'failed')
       .map((t) => t.id)
       .sort();
   };
   assert.deepEqual(await failures(false), await failures(true));
+  // A passing direct consumer used to turn a missed stdin failure into success.
+  write(
+    'build.ts',
+    readFileSync(join(cwd, 'build.ts'), 'utf8').replace("'esbuild'", "'esbuild/lib/main.js'"),
+  );
+  write(
+    'direct.test.ts',
+    imports + "import {score} from './score';test('direct',()=>expect(score).toBeGreaterThan(0))",
+  );
+  rmSync(join(cwd, 'entry.test.ts'));
+  write('score.ts', 'export const score=7');
+  assert.equal((await runner.run()).exitCode, 0);
+  write('score.ts', 'export const score=8');
+  assert.deepEqual(await failures(false, 1), await failures(true, 1));
   rmSync(cwd, { recursive: true });
 }

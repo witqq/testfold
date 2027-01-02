@@ -4,7 +4,7 @@ import { environmentNames, environmentScan } from './environment.js';
 import { execFileSync } from 'node:child_process';
 import { readFileSync, readdirSync, lstatSync, existsSync } from 'node:fs';
 import { relative, resolve, join, sep, matchesGlob } from 'node:path';
-import { isBuiltin, createRequire } from 'node:module';
+import { isBuiltin, createRequire, findPackageJSON } from 'node:module';
 import { createHash } from 'node:crypto';
 import type { Node } from 'typescript';
 import { framework, type Check, type Policy } from './engine.js';
@@ -245,6 +245,7 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
         .split('\0')
         .filter(Boolean)
     : [];
+  const packages = new Map<string, string | undefined>();
   const opaque = new Set<string>();
   const nativeRequests = new Set<string>();
   const requests: NonNullable<Inputs['requests']> = Object.create(null);
@@ -310,12 +311,12 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
       const spec = n.text;
       // esbuild resolves entry points and stdin imports in a Go service.
       // Neither Vite transformations nor Node fs events cover those reads.
-      if (!erased && spec === 'esbuild') {
+      function externalBuild() {
         unknown.push(file);
         opaque.add(file);
         mark(n, 'External bundler inputs: esbuild');
-        return;
       }
+      if (!erased && /^esbuild(?:\/|$)/.test(spec)) return externalBuild();
       function unresolvedImport() {
         unknown.push(file);
         if (native) nativeRequests.add(file);
@@ -363,6 +364,14 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
           const target = createRequire(path).resolve(spec);
           if (!target.replaceAll('\\', '/').includes('/node_modules/')) {
             unresolvedImport();
+          } else if (!erased) {
+            // npm aliases can install the same package under a different name.
+            const manifest = findPackageJSON(target);
+            if (manifest) {
+              if (!packages.has(manifest))
+                packages.set(manifest, JSON.parse(readFileSync(manifest, 'utf8')).name);
+              if (packages.get(manifest) === 'esbuild') externalBuild();
+            }
           }
         } catch {
           unresolvedImport();
