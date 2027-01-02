@@ -134,6 +134,22 @@ for (const engine of ['jest', 'vitest'])
       const concurrent = run(0, '--full');
       assert.equal(concurrent.executed, 4);
       assert(!existsSync(concurrent.dir));
+      if (!vite) {
+        fixture();
+        write(
+          file,
+          readFileSync(at(file), 'utf8') +
+            '\nfunction cleanup(){return 1}afterAll(()=>{cleanup()});',
+        );
+        const hooks = run(0, '--full');
+        const records = readdirSync(hooks.dir).filter((f) => f.endsWith('.json'));
+        assert.equal(records.length, 1);
+        assert(
+          JSON.parse(readFileSync(join(hooks.dir, records[0]))).outside.includes(
+            callKey(file, 'cleanup'),
+          ),
+        );
+      }
     }
     rmSync(cwd, { recursive: true });
   }

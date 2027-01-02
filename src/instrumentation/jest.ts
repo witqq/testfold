@@ -36,7 +36,7 @@ export function observeJest(
       type Globals = {
         beforeEach(fn: () => void): void;
         afterEach(fn: () => void): void;
-        afterAll(fn: () => void): void;
+
         expect: { getState(): { testPath?: string; currentTestName?: string } };
       };
       Runtime.prototype.setGlobalsForRuntime = new Proxy(Runtime.prototype.setGlobalsForRuntime, {
@@ -45,10 +45,12 @@ export function observeJest(
           const [api] = args;
           const runtime = self as {
             _testPath?: string;
+            teardown(): void;
             _globalConfig?: { collectCoverage?: boolean };
             _config?: { setupFiles?: string[]; setupFilesAfterEnv?: string[] };
           };
           if (
+            typeof runtime.teardown !== 'function' ||
             runtime._globalConfig?.collectCoverage ||
             runtime._config?.setupFiles?.length ||
             runtime._config?.setupFilesAfterEnv?.length
@@ -61,7 +63,13 @@ export function observeJest(
               trace.before(state.testPath, state.currentTestName);
             });
             api.afterEach(() => trace.after());
-            api.afterAll(() => trace.finish());
+            // Jest runs afterAll in registration order. Runtime teardown
+            // follows the last user hook, including hooks in nested suites.
+            const teardown = runtime.teardown.bind(runtime);
+            runtime.teardown = () => {
+              trace.finish();
+              return teardown();
+            };
           }
           return result;
         },
