@@ -15,6 +15,29 @@ const physical = fs.realpathSync.native;
 function patch() {
   const listeners: Listeners = new Set();
   let notifying = false;
+  function observe<T>(fn: T, kind: Operation, key: string): T {
+    if (typeof fn !== 'function') return fn;
+    return new Proxy(fn, {
+      apply(original, self, args) {
+        if (!notifying && listeners.size) {
+          notifying = true;
+          try {
+            const input = key === 'loadEnvFile' ? (args[0] ?? '.env') : args[0];
+            if ((key !== 'open' && key !== 'openSync') || !writeOnly(args[1]))
+              for (const notify of listeners)
+                notify(kind, input, key === 'globSync' ? args[1] : undefined);
+          } finally {
+            notifying = false;
+          }
+        }
+        return Reflect.apply(original, self, args);
+      },
+    });
+  }
+  // Node loads these bytes in native code without calling the JS fs API.
+  if (typeof process.loadEnvFile === 'function')
+    process.loadEnvFile = observe(process.loadEnvFile, 'file', 'loadEnvFile');
+
   for (const [api, suffixes] of [
     [fs, ['', 'Sync']],
     [fs.promises, ['']],
@@ -46,28 +69,13 @@ function patch() {
         const key = operation + suffix;
         const original = target[key];
         if (typeof original !== 'function') continue;
-        const handler: ProxyHandler<typeof original> = {
-          apply(fn, self, args) {
-            if (!notifying) {
-              notifying = true;
-              try {
-                if (operation !== 'open' || !writeOnly(args[1]))
-                  for (const notify of listeners)
-                    notify(kind, args[0], key === 'globSync' ? args[1] : undefined);
-              } finally {
-                notifying = false;
-              }
-            }
-            return Reflect.apply(fn, self, args);
-          },
-        };
         if (
           operation === 'realpath' &&
           'native' in original &&
           typeof original.native === 'function'
         )
-          original.native = new Proxy(original.native, handler);
-        target[key] = new Proxy(original, handler);
+          original.native = observe(original.native, kind, key);
+        target[key] = observe(original, kind, key);
       }
     }
   }

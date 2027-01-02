@@ -52,6 +52,8 @@ function project(engine) {
         TESTFOLD_CI_PROFILE: '',
         TESTFOLD_KEEP: '1',
         VITE_TF_PROBE: undefined,
+        TF_PROBE_VALUE: undefined,
+        TF_DIRECT_VALUE: undefined,
         TF_A: undefined,
         TF_B: undefined,
         ...env,
@@ -88,6 +90,35 @@ function compareFailure(actual, reference) {
   assert.deepEqual(failed(actual), failed(reference));
 }
 try {
+  // Environment files can be loaded without going through Node's JS fs methods.
+  {
+    const { write, run } = project('vitest');
+    write('settings.ini', 'TF_PROBE_VALUE=yes');
+    write('direct.ini', 'TF_DIRECT_VALUE=yes');
+    write(
+      'env.test.js',
+      `import { test,expect } from 'vitest';
+      import {loadEnvFile as load} from 'node:process';
+      test('settings',()=>{load('settings.ini');expect(process.env.TF_PROBE_VALUE).toBe('yes')})`,
+    );
+    write(
+      'direct.test.js',
+      `import { test,expect } from 'vitest';
+      test('direct',()=>{process.loadEnvFile('direct.ini');expect(process.env.TF_DIRECT_VALUE).toBe('yes')})`,
+    );
+    run(0, {}, '--full');
+    for (const [path, key] of [
+      ['settings.ini', 'TF_PROBE_VALUE'],
+      ['direct.ini', 'TF_DIRECT_VALUE'],
+    ]) {
+      write(path, key + '=no');
+      const failure = run(1);
+      assert.equal(failure.selection.reused, 3);
+      compareFailure(failure, run(1, {}, '--full'));
+      write(path, key + '=yes');
+      run(0);
+    }
+  }
   for (const engine of ['jest', 'vitest']) {
     const { dir, write, run } = project(engine);
     const api =
