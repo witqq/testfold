@@ -12,6 +12,24 @@ import {
 } from './inputs.js';
 
 type Scope = ReturnType<typeof environmentScope>;
+// Plans describe the previous inventory. Do not carry an observation over
+// to a removed or rewritten test file, or present missing evidence as {}.
+export function reportedGaps(state?: Index, inputs = state?.inputs) {
+  if (!state?.tests.length || !inputs || state.incompleteJournal) return;
+  const gaps: NonNullable<Index['observationGaps']> = Object.create(null);
+  let complete = true;
+  for (const { file, id } of state.tests) {
+    if (!Object.hasOwn(inputs.files, file) || inputs.files[file] !== state.inputs.files[file]) {
+      complete = false;
+      continue;
+    }
+    const reasons = state.observationGaps?.[file];
+    if (reasons?.length && !gaps[file]) gaps[file] = [...new Set(reasons)];
+    if (!state.caseReads?.[file]?.tests[id]) complete = false;
+  }
+  return complete || Object.keys(gaps).length ? gaps : undefined;
+}
+
 type Evidence = {
   scope: Scope;
   state?: Index;

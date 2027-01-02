@@ -35,7 +35,7 @@ import { observeCommand, incorporateReads, readInputs } from './reads.js';
 import { Effects } from './effects.js';
 import { SharedReads } from './shared.js';
 import { History } from './history.js';
-import { refineSelection, warnings } from './diagnostics.js';
+import { refineSelection, reportedGaps, warnings } from './diagnostics.js';
 import { digest } from '../instrumentation/events.js';
 import { collect, confirmsService, verifySources } from '../instrumentation/collect.js';
 
@@ -672,6 +672,8 @@ export class Session {
       causes: job.causes,
       warnings: this.notices(s),
       observedReads: includeNames || !p.selected?.length ? job.previous?.reads : undefined,
+      observationGaps:
+        includeNames || !this.active(s) ? reportedGaps(job.previous, this.inputs) : undefined,
       indexing: job.adapter && !selected(this.options) ? this.indexing : undefined,
       rediscover: p.rediscover,
       reused: p.reused,
@@ -1261,6 +1263,7 @@ export class Session {
             ? journalFailure
             : 'Incomplete coverage';
         if (state) result.selection.observedReads = state.reads;
+        result.selection.observationGaps = reportedGaps(state || undefined);
         if (result.selection.notCached) {
           const causes = (result.selection.causes ??= []);
           causes.push({

@@ -171,6 +171,8 @@ export interface SuiteResult {
     warnings?: SelectionWarning[];
     /** Filesystem observations from the last verified inventory. Empty owners mean shared reads. */
     observedReads?: Record<string, string[]>;
+    /** Recorded gaps by project-relative test file, independent of selection reasons. */
+    observationGaps?: Record<string, string[]>;
     /** Planning snapshot shared by indexed suites in this invocation. */
     indexing?: { durationMs: number; entries: number };
     executed: number;

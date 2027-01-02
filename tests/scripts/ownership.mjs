@@ -96,6 +96,57 @@ function compareFailure(actual, reference, count = 1) {
 try {
   {
     const { dir, write, run } = project('jest');
+    write('testfold.config.mjs', "export default {suites:[{name:'unit',type:'jest',workers:1}]}");
+    write('jest.config.cjs', "module.exports={setupFiles:['<rootDir>/init.cjs']}");
+    write('init.cjs', `process.env.TF_PRIVATE_NAME='${sentinel}'`);
+    write(
+      'A.test.js',
+      "test('dynamic',()=>{const k='TF_A';expect(process.env[k]).toBeUndefined()})",
+    );
+    write('B.test.js', "test('plain',()=>expect(2+2).toBe(4))");
+    const plan = () => run(0, {}, '--plan').selection;
+    const both = {
+      'A.test.js': ['Environment key written'],
+      'B.test.js': ['Environment key written'],
+    };
+    assert(!('observationGaps' in plan()));
+    const cold = run(0).selection;
+    assert.deepEqual(cold.observationGaps, both);
+    assert.equal(cold.executed, 2);
+    const preview = plan();
+    const repeat = run(0, {}, '--explain');
+    const explanation = JSON.parse(repeat.stdout.split('\n')[0]);
+    for (const selection of [preview, explanation, repeat.selection]) {
+      assert.deepEqual(selection.observationGaps, both);
+      assert.equal(selection.reused, 1);
+      assert.deepEqual(
+        selection.causes.filter((c) => c.source === 'history').map((c) => c.file),
+        ['A.test.js'],
+      );
+    }
+    assert.deepEqual(
+      repeat.selection.results.map((t) => t.file),
+      ['A.test.js'],
+    );
+    assert(!repeat.stderr.includes('observationGaps'));
+    assert(!JSON.stringify(repeat.summary).includes(sentinel));
+    assert(!JSON.stringify(repeat.selection.observationGaps).includes('TF_PRIVATE_NAME'));
+    write('A.test.js', "test('changed',()=>expect(true).toBe(true))");
+    assert.deepEqual(plan().observationGaps, { 'B.test.js': both['B.test.js'] });
+    write('init.cjs', '');
+    write('B.test.js', "test('plain',()=>{Object.keys(process.env);expect(2+2).toBe(4)})");
+    const fresh = run(0).selection;
+    assert.deepEqual(fresh.observationGaps, { 'B.test.js': ['Environment enumerated'] });
+    rmSync(join(dir, 'B.test.js'));
+    assert(!('observationGaps' in plan()));
+    assert.deepEqual(run(0).selection.observationGaps, {});
+    assert.deepEqual(plan().observationGaps, {});
+    const cached = run(0).selection;
+    assert.equal(cached.executed, 0);
+    assert.deepEqual(cached.observationGaps, {});
+  }
+  {
+    const { dir, write, run } = project('jest');
     const esm = { NODE_OPTIONS: '--experimental-vm-modules' };
     write('testfold.config.mjs', "export default {suites:[{name:'unit',type:'jest',workers:2}]}");
     const config = (target) =>
