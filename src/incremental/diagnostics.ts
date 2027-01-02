@@ -261,7 +261,9 @@ export function refineSelection(plan: Plan, evidence: Evidence) {
       if (sites?.length ?? reads === null) {
         for (const site of sites?.length ? sites : [undefined]) {
           const pending = scope?.untracked(file, site?.kind);
-          for (const owner of pending ?? [])
+          // A framework setup can rule out narrowing entirely. Explain the
+          // worker records even when no subset of readers was certified.
+          for (const owner of pending ?? owners(file).owners ?? [])
             for (const setting of state.observationGaps?.[owner] ?? [])
               add({
                 file: owner,

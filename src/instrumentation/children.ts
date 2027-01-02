@@ -18,20 +18,21 @@ let installed = false;
 // relying on timestamps, consecutive PIDs or command names.
 const preload =
   '--require=' + JSON.stringify(fileURLToPath(new URL('./bootstrap.cjs', import.meta.url)));
+const journal = process.env.TESTFOLD_READ_EVENTS;
 
 function taggedEnvironment(env: NodeJS.ProcessEnv, launch: string) {
-  if (
-    !env ||
-    typeof env !== 'object' ||
-    (isProxy(env) && !observedEnvironments.has(env)) ||
-    'TESTFOLD_PARENT_LAUNCH' in env
-  )
-    return;
+  if (!env || typeof env !== 'object') return;
+  // Node enumerates inherited env keys. Never probe a proxy prototype or
+  // replace an existing marker, including one inherited from a parent.
+  for (let obj: object | null = env; obj; obj = Object.getPrototypeOf(obj)) {
+    if (isProxy(obj) && !observedEnvironments.has(obj)) return;
+    if (Object.hasOwn(obj, 'TESTFOLD_PARENT_LAUNCH')) return;
+  }
   const events = Object.getOwnPropertyDescriptor(env, 'TESTFOLD_READ_EVENTS')?.value;
   const flags = Object.getOwnPropertyDescriptor(env, 'NODE_OPTIONS')?.value;
   if (
     !events ||
-    events !== process.env.TESTFOLD_READ_EVENTS ||
+    events !== journal ||
     typeof flags !== 'string' ||
     !(flags === preload || flags.startsWith(preload + ' '))
   )
@@ -67,7 +68,7 @@ function tagLaunch(args: unknown[]) {
       const keys = Reflect.ownKeys(options);
       if (keys.every((key) => 'value' in Object.getOwnPropertyDescriptor(options, key)!)) {
         const entry = Object.getOwnPropertyDescriptor(options, 'env');
-        if (entry?.enumerable || !('env' in options)) {
+        if (!entry || entry.enumerable) {
           const id = randomUUID();
           tagged = taggedEnvironment(entry?.value ?? process.env, id);
           if (tagged) {

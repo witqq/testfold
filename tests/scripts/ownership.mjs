@@ -92,6 +92,10 @@ function compareFailure(actual, reference) {
 try {
   for (const engine of ['vitest', 'jest']) {
     const { write, run } = project(engine);
+    if (engine === 'vitest') {
+      write('vitest.config.js', "export default {test:{setupFiles:['./prepare.js']}}");
+      write('prepare.js', 'export {}');
+    }
     const head = engine === 'jest' ? '' : "import {test,expect} from 'vitest';";
     write(
       'A.test.js',
@@ -155,7 +159,15 @@ try {
   }
   {
     const { dir, write, run } = project('jest');
-    const source = `const { execFileSync,spawnSync } = require('node:child_process');
+    const source = `const { execFileSync,spawnSync,execSync } = require('node:child_process');
+      test('options use own properties',()=>{
+        const options=Object.create(new Proxy({},{has(){throw Error('unexpected has')}}));
+        options.encoding='utf8';
+        const args=['-p','"ok"'];
+        expect(spawnSync(process.execPath,args,options).stdout.trim()).toBe('ok');
+        expect(execFileSync(process.execPath,args,options).trim()).toBe('ok');
+        expect(execSync('echo ok',options).trim()).toBe('ok');
+      });
       for(const how of ['getter','proxy','array','species','inherited'])test(how,()=>{
         const base={...process.env,MODE:'changed'};
         const next={...base,MODE:'original'};
