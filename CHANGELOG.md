@@ -2,6 +2,16 @@
 
 Notable changes to Testfold are documented here. The project follows Semantic Versioning.
 
+## 0.12.0 — 2027-01-02
+
+- Select individual Jest and Vitest tests after supported function body edits, even when the tests and functions share files. Changes to shared initialization and incomplete observations still widen the run.
+- Track computed environment reads, file permissions, child process ownership and deferred Jest imports more precisely. Batch file rediscovery when the runner can verify the results.
+- Distinguish potential dependencies from observed reads. The optional `selection.observationGaps` map in JSON reports lists missing observations separately from selection reasons.
+- Use `testfold.config.*` for new projects. Existing `test-runner.config.*` files retain priority. An explicit `-c` selects the requested file.
+- Share a `readiness(command)` check across suites in one invocation and verify service revisions for covered builds. A successful readiness check alone cannot establish that a build is current.
+- Fix TypeScript configuration loading in Node 22 workspaces by requiring `tsx` 4.23.18 or later in the 4.x series.
+- Refresh the incremental index on upgrade. The first run rebuilds the evidence used for subsequent selections.
+
 ## 0.11.0 — 2027-01-02
 
 - Explain incremental selection with `causes`, `observedReads` and `warnings`. Existing `reason` and `cause` fields remain available. The CLI flags incomplete tracking and single changes that select at least 80% of two or more tests.
