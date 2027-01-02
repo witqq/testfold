@@ -334,7 +334,9 @@ printf '%s' "$value"`,
       'A.test.js',
       api +
         `test('identity',()=>{
+      const started=process.cpuUsage();
       if(process.getuid) expect(process.getuid()).toBeGreaterThanOrEqual(0);
+      expect(process.cpuUsage(started).user).toBeGreaterThanOrEqual(0);
       if(process.env.TF_A) expect(execFileSync(process.execPath,['-p','process.env.TF_A'],{encoding:'utf8'}).trim()).toBe('good')
     })`,
     );
@@ -354,7 +356,10 @@ printf '%s' "$value"`,
     const { write, run } = project('vitest');
     write(
       'types.ts',
-      'export const ctor=TextDecoder as unknown as typeof global.TextDecoder; export type Flag=typeof process.env.TF_A;',
+      `import * as vi from 'vitest';
+       const mock: vi.Mocked<object> = {} as vi.Mocked<object>;
+       export const ctor=TextDecoder as unknown as typeof global.TextDecoder;
+       export type Flag=typeof process.env.TF_A;`,
     );
     write(
       'A.test.js',

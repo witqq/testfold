@@ -178,10 +178,11 @@ function readEnvironment(
     );
   }
   for (const n of nodes) {
-    // Nested qualified names in a type query have no runtime receiver.
+    // A qualified type name can have several parts, e.g. jest.Mocked<T>.
     let name = n;
     while (name.parent && ts.isQualifiedName(name.parent)) name = name.parent;
-    if (name.parent && ts.isTypeQueryNode(name.parent)) continue;
+    if (name.parent && (ts.isTypeQueryNode(name.parent) || ts.isTypeReferenceNode(name.parent)))
+      continue;
     let target = n;
     while (target.parent && transparent(target.parent) && target.parent.expression === target)
       target = target.parent;
@@ -253,6 +254,7 @@ function readEnvironment(
         ? key === 'resolve'
         : key === 'cwd' ||
           key === 'uptime' ||
+          key === 'cpuUsage' ||
           key === 'memoryUsage' ||
           key === 'getuid' ||
           key === 'geteuid' ||
