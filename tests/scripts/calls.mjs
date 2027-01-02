@@ -209,5 +209,34 @@ for (const engine of ['jest', 'vitest'])
         );
       }
     }
+    if (layout === 'module') {
+      // A transform can change an untouched function in response to a
+      // different body. The old trace alone cannot certify locality.
+      fixture();
+      const mod = module(2);
+      update(1, 'return shared(1)+base+0', 'return 9999');
+      const size = readFileSync(at(mod), 'utf8').length;
+      write(
+        file,
+        readFileSync(at(file), 'utf8').replace('score1()).toBe(1)', 'score1()).toBe(' + size + ')'),
+      );
+      if (vite)
+        write(
+          'vitest.config.js',
+          "export default {plugins:[{name:'size',enforce:'pre',transform(c,id){if(id.endsWith('/math.js'))return c.replace('9999',String(c.length))}}]}",
+        );
+      else {
+        write('jest.config.cjs', "module.exports={transform:{'js$':'<rootDir>/transform.cjs'}}");
+        write(
+          'transform.cjs',
+          "module.exports={process(c,id){return {code:id.endsWith('/math.js')?c.replace('9999',String(c.length)):c}}}",
+        );
+      }
+      run(0);
+      update(2, 'shared(2)', 'shared(2+0)');
+      const transformed = run(1);
+      assert.equal(transformed.executed, 4);
+      assert.deepEqual(outcome(transformed), outcome(run(1, '--full')));
+    }
     rmSync(cwd, { recursive: true });
   }

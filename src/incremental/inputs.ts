@@ -179,6 +179,9 @@ export function snapshot(
       files[file] = fingerprint(path).update(readFileSync(path)).digest('hex');
   }
   // Check configuration keys, never package names or arbitrary text values.
+  let customCompiler = Object.keys(files).some((f) =>
+    /(^|\/)(babel\.config\.|\.babelrc|\.swcrc)/.test(f),
+  );
   const settings: Record<string, FrameworkKey> = Object.create(null);
   function sharedJson(value: unknown): FrameworkKey | undefined {
     if (!value || typeof value !== 'object') return;
@@ -224,6 +227,7 @@ export function snapshot(
     const content = readFileSync(resolve(cwd, f), 'utf8');
     try {
       const json = compilerJson ?? JSON.parse(content);
+      if (/(^|\/)package\.json$/.test(f) && json?.babel) customCompiler = true;
       const config = /(^|\/)package\.json$/.test(f)
         ? [json.jest, json.vitest, json.playwright]
         : json;
@@ -276,7 +280,7 @@ export function snapshot(
     if (!source.test(file)) continue;
     // This classification is invariant across all nodes of a parsed source.
     const global = protectedInput.test(file);
-    const testSource = candidates && /\.(?:test|spec)\.[cm]?[jt]sx?$/.test(file);
+    const testSource = !customCompiler && candidates && /\.(?:test|spec)\.[cm]?[jt]sx?$/.test(file);
     if (
       !global &&
       !testSource &&

@@ -32,6 +32,21 @@ export function observeJest(
     const Runtime = createRequire(entry)(runtime).default;
     if (typeof Runtime?.createResolver !== 'function') return;
     const output = process.env.TESTFOLD_CALL_EVENTS;
+    // Check the actual transform, not a spelling in a configuration file.
+    function standardTransform([, path, options]: [string, string, Record<string, unknown>?]) {
+      try {
+        const require = createRequire(entry);
+        if (path === require.resolve('babel-jest')) return !Object.keys(options ?? {}).length;
+        if (path !== require.resolve('@swc/jest')) return false;
+        const jsc = options?.jsc as Record<string, unknown> | undefined;
+        return (
+          Object.keys(options ?? {}).every((k) => ['jsc', 'module', 'sourceMaps'].includes(k)) &&
+          Object.keys(jsc ?? {}).every((k) => ['parser', 'target'].includes(k))
+        );
+      } catch {
+        return false;
+      }
+    }
     if (output && typeof Runtime.prototype.setGlobalsForRuntime === 'function') {
       type Globals = {
         beforeEach(fn: () => void): void;
@@ -47,10 +62,15 @@ export function observeJest(
             _testPath?: string;
             teardown(): void;
             _globalConfig?: { collectCoverage?: boolean };
-            _config?: { setupFiles?: string[]; setupFilesAfterEnv?: string[] };
+            _config?: {
+              transform?: Parameters<typeof standardTransform>[0][];
+              setupFiles?: string[];
+              setupFilesAfterEnv?: string[];
+            };
           };
           if (
             typeof runtime.teardown !== 'function' ||
+            !runtime._config?.transform?.every(standardTransform) ||
             runtime._globalConfig?.collectCoverage ||
             runtime._config?.setupFiles?.length ||
             runtime._config?.setupFilesAfterEnv?.length

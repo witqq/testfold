@@ -22,6 +22,7 @@ export default class Dependencies implements Reporter {
     const project = ctx.projects[0]!;
     if (
       project.browser ||
+      project.vite.config.configFile ||
       !project.config.isolate ||
       project.config.coverage?.enabled ||
       project.config.sequence.hooks !== 'stack' ||
