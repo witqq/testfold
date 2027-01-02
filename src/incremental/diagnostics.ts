@@ -141,9 +141,11 @@ export function refineSelection(plan: Plan, evidence: Evidence) {
     add({ source: 'read', scope: 'unknown', reason: 'Incomplete Testfold reads' });
   for (const file of scope?.gaps ?? []) {
     const missing = inputs.requests?.[file]?.filter(
-      ({ id, kind, target }) =>
-        kind !== 'Type-only import' &&
-        (target ? !scope?.verified.has(file) : state?.resolutions?.[file]?.[id]?.length !== 1),
+      (request) =>
+        request.kind !== 'Type-only import' &&
+        (request.target
+          ? !scope?.verified.has(request)
+          : state?.resolutions?.[file]?.[request.id]?.length !== 1),
     );
     const native =
       inputs.dynamicSites?.[file]?.filter(

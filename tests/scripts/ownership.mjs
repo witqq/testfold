@@ -393,11 +393,25 @@ try {
   compareFailure(fixed.run(1), fixed.run(1, {}, '--full'));
   assert.equal(fixed.run(0, {}, '--plan').selection.reused, 0);
   setupProject(fixed);
-  fixed.write('setup.js', factory + "global.score=process.env.TF_A?load('./alternate.json'):1");
+  fixed.write(
+    'setup.js',
+    factory +
+      "\nglobal.score=load('./score.json');\nif(process.env.TF_A)global.score=load('./alternate.json')",
+  );
   fixed.run(0, {}, '--full');
   const dormant = fixed.run(0, {}, '--plan');
   assert.equal(dormant.selection.reused, 0);
   assert(!dormant.selection.observedReads['alternate.json']);
+  assert(dormant.selection.observedReads['score.json'].includes('setup.js'));
+  assert.deepEqual(
+    dormant.selection.causes
+      .filter((c) => c.file === 'setup.js' && c.source === 'import')
+      .map((c) => c.line),
+    [3],
+  );
+  assert(
+    dormant.selection.causes.every((c) => c.setting !== 'Unverified createRequire' || c.line === 3),
+  );
   const possible = dormant.selection.causes.find((c) => c.file === 'unrelated.js');
   assert.equal(possible.potential, true);
   assert(!possible.dependency);

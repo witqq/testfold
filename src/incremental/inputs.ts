@@ -38,6 +38,13 @@ type FrameworkKey = (typeof frameworkKeys)[number];
 const sharedKey = (key: string): key is FrameworkKey =>
   key !== 'invalid JSON' && (frameworkKeys as readonly string[]).includes(key);
 
+interface ModuleRequest {
+  id: string;
+  line: number;
+  kind: string;
+  target?: string;
+}
+
 export interface Inputs {
   files: Record<string, string>;
   edges: Record<string, string[]>;
@@ -52,7 +59,7 @@ export interface Inputs {
   /** Uncertainty that a transformed ESM graph cannot resolve. */
   opaque?: string[];
   nativeRequests?: string[];
-  requests?: Record<string, { id: string; line: number; kind: string; target?: string }[]>;
+  requests?: Record<string, ModuleRequest[]>;
   /** Erased TypeScript imports, unless the same pair also has a value edge. */
   typeOnly?: Record<string, string[]>;
   /** Names only. Dynamic sites are tracked separately so a computed key cannot hide literal reads. */
@@ -326,7 +333,9 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
           unknown.push(file);
           (requests[file] ??= []).push(...fixed.requests);
           for (const request of fixed.requests) imports.add(request.target);
-          mark(n, fixedLoader);
+          // Keep the file in the automatic scan. The individual requests
+          // supply source locations even when only some of them ran.
+          if (!Object.hasOwn(envReads, file)) envReads[file] = [];
           return;
         }
       }
@@ -647,7 +656,7 @@ export function environmentScope(
     ]),
   );
   const gaps = new Set<string>();
-  const verified = new Set<string>();
+  const verified = new Set<ModuleRequest>();
   // A request witnessed before a resolver, file or inventory change cannot
   // certify the new graph. Require a new full observation in that case.
   let sameTree: boolean | undefined;
@@ -663,17 +672,19 @@ export function environmentScope(
             Object.keys(inputs.files).every(
               (path) => inputs.files[path] === state.inputs.files[path],
             )));
-      if (
-        sameTree &&
-        fixed.every(
-          ({ id, target }) =>
+      if (sameTree) {
+        for (const request of fixed) {
+          const { id, target } = request;
+          const paths = observed[id];
+          if (
             target &&
-            observed[id]?.length === 1 &&
-            observed[id]![0] === target &&
-            state.reads[target]?.includes(file),
-        )
-      )
-        verified.add(file);
+            paths?.length === 1 &&
+            paths[0] === target &&
+            state.reads[target]?.includes(file)
+          )
+            verified.add(request);
+        }
+      }
     }
     // Keep type dependencies for source edits. An explicit import type
     // cannot execute module code, so it needs no runtime resolution.
@@ -688,7 +699,7 @@ export function environmentScope(
     if (
       !Object.hasOwn(inputs.files, file) ||
       opaque.has(file) ||
-      (fixed?.length && !verified.has(file)) ||
+      fixed?.some((request) => !verified.has(request)) ||
       (unresolved.has(file) && !resolved && !(vite && Object.hasOwn(vite.edges, file)))
     )
       gaps.add(file);
@@ -1055,5 +1066,8 @@ export function dynamicSites(
   scope: ReturnType<typeof environmentScope>,
 ) {
   const sites = inputs.dynamicSites?.[file];
-  return scope?.verified.has(file) ? sites?.filter((site) => site.kind !== fixedLoader) : sites;
+  const pending = inputs.requests?.[file]?.filter(
+    (r) => r.kind === fixedLoader && !scope?.verified.has(r),
+  );
+  return pending?.length ? [...(sites ?? []), ...pending] : sites;
 }
