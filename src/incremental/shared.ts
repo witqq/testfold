@@ -1,4 +1,5 @@
 import { watchReads } from '../instrumentation/reads.js';
+import { duringChildObservation } from '../instrumentation/children.js';
 import type { Inputs } from './inputs.js';
 import { readInputs } from './reads.js';
 
@@ -7,6 +8,12 @@ import { readInputs } from './reads.js';
 export class SharedReads {
   private files = new Set<string>();
   private unknown = false;
+  private child = false;
+  observeChildren<T>(call: () => T) {
+    return duringChildObservation(() => {
+      this.child = true;
+    }, call);
+  }
   async during<T>(cwd: string, call: () => T): Promise<Awaited<T>> {
     const stop = watchReads(
       cwd,
@@ -18,7 +25,7 @@ export class SharedReads {
       { inventory: true },
     );
     try {
-      return await call();
+      return await this.observeChildren(call);
     } finally {
       stop();
     }
@@ -30,6 +37,7 @@ export class SharedReads {
   }
 
   apply(inputs: Inputs) {
+    if (this.child) inputs.sharedChild = true;
     inputs.shared = [
       ...new Set(
         [...this.files]

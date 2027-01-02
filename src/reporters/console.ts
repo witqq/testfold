@@ -46,7 +46,7 @@ export class ConsoleReporter implements Reporter {
 
     const time = `${(result.duration / 1000).toFixed(1)}s`;
     const stats =
-      result.selection?.reused && !result.selection.executed && result.success
+      result.selection?.reused && !result.processes?.length && result.success
         ? 'cached'
         : result.filteredOut && result.success
           ? 'filtered out'
@@ -64,7 +64,8 @@ export class ConsoleReporter implements Reporter {
           ', reused ' +
           reused +
           ', skipped ' +
-          (result.skipped + skipped) +
+          result.skipped +
+          (skipped ? ', prior skips ' + skipped : '') +
           ', flaky ' +
           flaky.length +
           ' · ' +

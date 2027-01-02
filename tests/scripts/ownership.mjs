@@ -1,0 +1,377 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { join, resolve } from 'node:path';
+
+const parent = resolve('agent_temp_files_local');
+mkdirSync(parent, { recursive: true });
+const roots = [];
+const sentinel = 'private-fixture-value';
+const cli = resolve('dist/cli/index.js');
+function project(engine) {
+  const dir = mkdtempSync(join(parent, 'owners-'));
+  roots.push(dir);
+  mkdirSync(join(dir, 'node_modules'));
+  symlinkSync(resolve('node_modules/.bin'), join(dir, 'node_modules/.bin'), 'dir');
+  symlinkSync(resolve('.'), join(dir, 'node_modules/testfold'), 'dir');
+  const write = (name, body) => writeFileSync(join(dir, name), body);
+  const vite = engine === 'vitest';
+  write(
+    'package.json',
+    JSON.stringify({
+      type: vite ? 'module' : 'commonjs',
+      scripts: { test: vite ? 'vitest run' : 'jest --runInBand' },
+      devDependencies: { [engine]: vite ? '5' : '30' },
+    }),
+  );
+  for (const key of ['A', 'B']) {
+    write(key + '.js', (vite ? 'export default ' : 'module.exports=') + 'process.env.TF_' + key);
+    write(
+      key + '.test.js',
+      (vite
+        ? `import {test,expect} from 'vitest';import value from './${key}.js';`
+        : `const value=require('./${key}');`) + `test('${key}',()=>expect(!!value).toBe(false))`,
+    );
+  }
+  function run(code, env = {}, ...args) {
+    const child = spawnSync(process.execPath, [cli, ...args], {
+      cwd: dir,
+      encoding: 'utf8',
+      timeout: 45000,
+      env: {
+        ...process.env,
+        TESTFOLD_CI_PROFILE: '',
+        TESTFOLD_KEEP: '1',
+        VITE_TF_PROBE: undefined,
+        TF_A: undefined,
+        TF_B: undefined,
+        ...env,
+      },
+    });
+    assert.equal(child.status, code, child.stderr + child.stdout);
+    assert(!(child.stderr + child.stdout).includes(sentinel));
+    if (args.includes('--plan'))
+      return { selection: JSON.parse(child.stdout), stderr: child.stderr };
+    const runDir = JSON.parse(
+      child.stderr
+        .split('\n')
+        .find((s) => s.startsWith('TESTFOLD_RUN:'))
+        .slice(13),
+    ).runDir;
+    const summary = JSON.parse(readFileSync(join(runDir, 'summary.json')));
+    assert.equal(summary.exitCode, code);
+    return {
+      selection: summary.suites[0].selection,
+      stderr: child.stderr,
+      stdout: child.stdout,
+      summary,
+      runDir,
+    };
+  }
+  return { dir, write, run };
+}
+function compareFailure(actual, reference) {
+  const failed = (report) =>
+    report.selection.results
+      .filter((t) => t.status === 'failed')
+      .map((t) => [t.id, t.file, report.selection.attempts[t.id]]);
+  assert.equal(failed(actual).length, 1);
+  assert.deepEqual(failed(actual), failed(reference));
+}
+try {
+  for (const engine of ['jest', 'vitest']) {
+    const { write, run } = project(engine);
+    assert.doesNotMatch(run(0).stderr, /Testfold warning/);
+    assert.equal(run(0).selection.reused, 2);
+    const local = run(0, { TF_A: '' }, '--plan').selection;
+    assert.equal(local.reused, 1, JSON.stringify(local));
+    assert.deepEqual(local.causes.find((c) => c.setting === 'TF_A').owners, ['A.test.js']);
+    assert.equal(run(0, { TF_A: '' }).selection.executed, 1);
+    const env = { TF_A: '', TF_B: sentinel };
+    const affected = run(1, env);
+    assert.equal(affected.selection.reused, 1);
+    compareFailure(affected, run(1, env, '--full'));
+    run(0, {}, '--full');
+    const changed = { TF_B: sentinel };
+    write(
+      'A.js',
+      engine === 'jest' ? "module.exports=require('./B')" : "export {default} from './B.js'",
+    );
+    const newEdge = run(0, changed, '--plan').selection;
+    assert.equal(newEdge.reused, 0);
+    assert.deepEqual(newEdge.causes.find((c) => c.setting === 'TF_B').owners.sort(), [
+      'A.test.js',
+      'B.test.js',
+    ]);
+    const both = run(1, changed).selection;
+    assert.equal(both.executed, 2);
+    assert.deepEqual(both.attempts, run(1, changed, '--full').selection.attempts);
+    write('A.js', (engine === 'jest' ? 'module.exports=' : 'export default ') + 'process.env.TF_A');
+    const setup = engine === 'jest' ? 'jest.config.cjs' : 'vitest.config.js';
+    write(
+      setup,
+      engine === 'jest'
+        ? "module.exports={setupFiles:['<rootDir>/setup.js']}"
+        : "export default {test:{setupFiles:['./setup.js']}}",
+    );
+    write('setup.js', 'if(process.env.TF_A) throw Error("setup failure")');
+    run(0, {}, '--full');
+    const plan = run(0, { TF_A: '' }, '--plan');
+    assert.equal(plan.selection.reused, 0);
+    assert(plan.selection.causes.some((c) => c.file === 'setup.js' && c.scope === 'suite'));
+    assert(plan.selection.causes.some((c) => c.file === 'A.js'));
+    assert.match(plan.stderr, /Check selection.*2\/2.*setup.js/);
+    assert.match(plan.stderr, /ask the user/);
+    assert.match(run(0, { TF_A: '' }).stderr, /Testfold warning/);
+    assert.doesNotMatch(run(0, { TF_A: '' }, '--full').stderr, /Check selection/);
+    const failure = { TF_A: sentinel };
+    const ordinary = run(2, failure);
+    assert.equal(ordinary.selection.reused, 0);
+    const forced = run(2, failure, '--full');
+    assert.deepEqual(ordinary.selection.attempts, forced.selection.attempts);
+    run(0, {}, '--full');
+    write('setup.js', 'void process.env[global.key]');
+    write(
+      'A.js',
+      (engine === 'jest' ? 'module.exports=' : 'export default ') + 'process.env[global.other]',
+    );
+    const multi = run(0, {}, '--plan');
+    for (const name of ['A.js', 'setup.js'])
+      assert(multi.selection.causes.some((c) => c.file === name && c.line === 1));
+    assert.match(multi.stderr, /Check dependency tracking/);
+    assert.match(multi.stderr, /ask the user/);
+    write(
+      'A.js',
+      (engine === 'jest' ? 'module.exports=' : 'export default ') +
+        'process.env[global.other] || process.env.TF_A',
+    );
+    run(0, {}, '--full');
+    const mixed = run(0, { TF_A: sentinel }, '--plan').selection;
+    assert.deepEqual(mixed.changedEnvironment, ['TF_A']);
+    assert(mixed.causes.some((c) => c.setting === 'TF_A' && c.owners.includes('A.test.js')));
+    assert(mixed.causes.some((c) => c.sharedBy?.includes('setup.js')));
+    console.log(engine, 'local input, shared setup, simultaneous causes and warnings passed');
+  }
+  for (const engine of ['jest', 'vitest']) {
+    const { write, run } = project(engine);
+    const api = engine === 'vitest' ? "import {test,expect} from 'vitest';" : '';
+    for (const key of ['A', 'B'])
+      write(
+        key + '.test.js',
+        api +
+          `const mode=process.env.TF_${key}; if(mode==='broken') throw Error('setup failed');
+      (mode==='skip'?test.skip:test)('${key}',()=>expect(mode).not.toBe('fail'))`,
+      );
+    const base = run(0, {}, '--full').selection.results;
+    const id = (file) => base.find((t) => t.file === file + '.test.js').id;
+    const env = { TF_A: 'skip' };
+    const single = run(0, env);
+    assert.equal(single.summary.totals.skipped, 1);
+    const partial = single.selection;
+    assert.equal(partial.executed, 0);
+    assert.deepEqual(partial.reusedIds, [id('B')]);
+    assert.deepEqual(
+      partial.results.map((t) => [t.id, t.status]),
+      [[id('A'), 'skipped']],
+    );
+    const next = run(0, env, '--plan').selection;
+    assert.deepEqual(next.skippedIds, [id('A')]);
+    assert.deepEqual(next.reusedIds, [id('B')]);
+    assert.deepEqual(
+      run(0, env, '--full').selection.results.filter((t) => t.status === 'skipped'),
+      partial.results,
+    );
+    assert.equal(run(0).selection.executed, 1);
+    run(2, env, '-g', 'does not exist');
+    // Leave one unchanged skipped file outside both rediscovery commands.
+    write('C.test.js', api + "test.skip('C',()=>{})");
+    for (const [a, b, code] of [
+      ['skip', 'pass', 0],
+      ['pass', 'skip', 0],
+      ['skip', 'fail', 1],
+      ['fail', 'skip', 1],
+      ['skip', 'skip', 2],
+      ['skip', 'broken', 2],
+    ]) {
+      run(0, {}, '--full');
+      const change = { TF_A: a, TF_B: b };
+      const { selection: actual, summary, stdout } = run(code, change);
+      assert.equal(actual.rediscover.length, 2);
+      const reference = run(code, change, '--full');
+      const skipped = (checks) => checks.filter((t) => t.status === 'skipped').map((t) => t.id);
+      const current = skipped(actual.results);
+      assert.equal(summary.totals.skipped, current.length);
+      assert.equal(summary.retainedSkips, 1);
+      const line = JSON.parse(stdout.match(/TESTFOLD_RESULT:(.+)/)[1]);
+      assert.equal(line.skipped, current.length);
+      assert.equal(line.retainedSkips, 1);
+      if (b !== 'broken') {
+        assert.match(stdout, new RegExp('skipped ' + current.length + ', prior skips 1'));
+        assert.deepEqual(
+          [...current, ...actual.skippedIds].sort(),
+          skipped(reference.selection.results).sort(),
+        );
+        assert.equal(
+          summary.totals.skipped + summary.retainedSkips,
+          reference.summary.totals.skipped,
+        );
+      }
+      if (code === 1) compareFailure({ selection: actual }, reference);
+      if (code !== 2) assert.equal(actual.executed, 1);
+    }
+    write(
+      'A.test.js',
+      api +
+        `if (process.env.TF_A) {
+      test.skip('same',()=>{});test.skip('same',()=>{});
+    } else test('A',()=>{})`,
+    );
+    run(0, {}, '--full');
+    const collision = run(2, env);
+    assert.equal(collision.summary.totals.skipped, 2);
+    assert.equal(collision.selection.ambiguous[0].observations.length, 2);
+    assert.equal(collision.selection.attemptsFiles.length, 1);
+    assert.equal(run(0, env, '--plan').selection.reused, 0);
+    assert.equal(run(0, env, '--full').summary.totals.skipped, 3);
+    console.log(engine, 'rediscovered skips and aggregate status passed');
+  }
+  for (const meta of ['(import.meta)', '(import.meta as any)']) {
+    const { write, run } = project('vitest');
+    write('A.js', 'export {default} from "./value.ts"');
+    write('value.ts', `export default ${meta}.env.VITE_TF_PROBE`);
+    run(0, {}, '--full');
+    assert.equal(run(0, { VITE_TF_PROBE: '' }).selection.executed, 1);
+    assert.equal(run(0).selection.executed, 1);
+    const env = { VITE_TF_PROBE: '1' };
+    const actual = run(1, env);
+    assert.equal(actual.selection.reused, 1);
+    compareFailure(actual, run(1, env, '--full'));
+    // A failure can introduce an unowned read of the source for diagnostics.
+    // Recovery must run the reader even if that evidence widens the scope.
+    assert.ok(
+      run(0).selection.results.some((t) => t.file === 'A.test.js' && t.status === 'passed'),
+    );
+  }
+  for (const receiver of ['(import.meta)', 'process']) {
+    const { write, run } = project('vitest');
+    write('A.js', 'export default new URL("./a", import.meta.url).pathname.length === 0');
+    run(0, {}, '--full');
+    assert.equal(run(0).selection.reused, 2);
+    for (const access of [receiver + '.valueOf().env', receiver + '.env.valueOf()']) {
+      write('A.js', `export default ${access}.VITE_TF_PROBE`);
+      run(0, {}, '--full');
+      const change = { VITE_TF_PROBE: '1' };
+      compareFailure(run(1, change), run(1, change, '--full'));
+    }
+  }
+  for (const mode of ['manifest', 'setupFiles', 'setupFilesAfterEnv']) {
+    const { dir, write, run } = project('jest');
+    write('A.js', 'global.fromSetup=process.env.TF_A;module.exports=42');
+    write('A.test.js', "const a=require('./A'); test('A',()=>expect(a).toBe(42))");
+    write('B.test.js', "test('B',()=>expect(!!global.fromSetup).toBe(false))");
+    if (mode === 'manifest') {
+      const pkg = JSON.parse(readFileSync(join(dir, 'package.json')));
+      write('package.json', JSON.stringify({ ...pkg, jest: { setupFiles: ['<rootDir>/A.js'] } }));
+    } else
+      write('jest.config.cjs', `const name='A';module.exports={${mode}:['<rootDir>/'+name+'.js']}`);
+    run(0, {}, '--full');
+    const env = { TF_A: sentinel };
+    const planned = run(0, env, '--plan').selection;
+    assert.equal(planned.reused, 0);
+    assert(planned.causes.some((c) => c.file === 'A.js' && c.scope === 'suite'));
+    const actual = run(1, env);
+    assert.equal(actual.selection.executed, 2);
+    assert.equal(run(0, env, '--plan').selection.reused, 1);
+    compareFailure(actual, run(1, env, '--full'));
+  }
+  const alias = project('jest');
+  mkdirSync(join(alias.dir, 'lib'));
+  alias.write(
+    'jest.config.cjs',
+    `module.exports={
+    testMatch:['<rootDir>/A.test.js','<rootDir>/B.test.js'],
+    transform:{'^.+[.]tsx?$':['ts-jest',{tsconfig:{isolatedModules:true},diagnostics:false}]},
+    moduleNameMapper:{'^@example/(.+)$':'<rootDir>/lib/$1','^([.]{1,2}/.*)[.]js$':'$1'}
+  }`,
+  );
+  alias.write('lib/index.ts', "export {value} from './value.js'");
+  alias.write('lib/value.ts', 'export const value=process.env.TF_A');
+  alias.write('unrelated.js', 'process.env[global.other]');
+  alias.write('A.js', "module.exports=require('@example/index').value");
+  alias.run(0, {}, '--full');
+  const input = { TF_A: sentinel };
+  const mapped = alias.run(1, input, '--explain');
+  assert.equal(mapped.selection.reused, 1, JSON.stringify(mapped.selection.causes));
+  assert.deepEqual(mapped.selection.causes.find((c) => c.setting === 'TF_A').owners, ['A.test.js']);
+  compareFailure(mapped, alias.run(1, input, '--full'));
+  alias.write(
+    'A.js',
+    "if(global.branch)require('@example/unseen');module.exports=require('@example/index').value",
+  );
+  alias.run(0, {}, '--full');
+  const uncertain = alias.run(0, {}, '--plan').selection;
+  assert.equal(uncertain.reused, 0);
+  assert(uncertain.causes.some((c) => c.file === 'A.js' && c.source === 'import'));
+  const esm = { NODE_OPTIONS: '--experimental-vm-modules' };
+  alias.write(
+    'package.json',
+    JSON.stringify({
+      type: 'module',
+      scripts: { test: 'jest --runInBand' },
+      devDependencies: { jest: '30' },
+    }),
+  );
+  alias.write(
+    'A.test.js',
+    "import {value} from '@example/index';test('A',()=>expect(!!value).toBe(false))",
+  );
+  alias.write('B.test.js', "test('B',()=>expect(1).toBe(1))");
+  alias.write(
+    'lib/index.ts',
+    "import type {Unloaded} from '@example/declarations';export {value} from './value.js'",
+  );
+  alias.write(
+    'jest.config.cjs',
+    readFileSync(join(alias.dir, 'jest.config.cjs'), 'utf8')
+      .replace('module.exports={', "module.exports={extensionsToTreatAsEsm:['.ts'],")
+      .replace('tsconfig:{', "useESM:true,tsconfig:{module:'ESNext',"),
+  );
+  alias.run(0, esm, '--full');
+  const esmFailure = alias.run(1, { ...esm, ...input });
+  assert.equal(esmFailure.selection.reused, 1);
+  assert.deepEqual(esmFailure.selection.causes.find((c) => c.setting === 'TF_A').owners, [
+    'A.test.js',
+  ]);
+  compareFailure(esmFailure, alias.run(1, { ...esm, ...input }, '--full'));
+  const ci = {
+    TESTFOLD_CI_PROFILE: 'owners',
+    TESTFOLD_CI_PROJECT: 'fixture',
+    TESTFOLD_CI_RESTORED: 'true',
+  };
+  const first = project('jest'),
+    second = project('jest');
+  const base = first.run(0, ci, '--full');
+  function transfer(from, to) {
+    mkdirSync(join(to.dir, 'test-results'), { recursive: true });
+    copyFileSync(join(from.runDir, 'portable.json'), join(to.dir, 'test-results/baseline.json'));
+  }
+  transfer(base, second);
+  const partial = second.run(0, { ...ci, TF_A: '' });
+  assert.equal(partial.selection.reused, 1);
+  transfer(partial, first);
+  const env = { ...ci, TF_A: '', TF_B: sentinel };
+  const next = first.run(1, env);
+  assert.equal(next.selection.reused, 1);
+  compareFailure(next, first.run(1, env, '--full'));
+  console.log('Portable partial history retained the second reader');
+} finally {
+  for (const dir of roots) rmSync(dir, { recursive: true, force: true });
+}

@@ -12,6 +12,8 @@ export type {
   Suite,
   SuiteEnvironment,
   SuiteResult,
+  SelectionCause,
+  SelectionWarning,
   AggregatedResults,
   RunContext,
   FailureDetail,

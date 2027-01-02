@@ -321,6 +321,7 @@ assert.deepEqual(setup.suites[0].selection.cause, {
   file: 'jest.config.cjs',
   setting: 'setupFilesAfterEnv',
 });
+assert.ok(setup.suites[0].selection.causes.some((c) => c.file === 'a-leaf.cjs'));
 assert.equal(setup.totals.passed, 1);
 assert.equal((await plain.run(undefined, { full: true })).exitCode, 1);
 rmSync(path('jest.config.cjs'));

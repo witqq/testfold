@@ -22,6 +22,9 @@ export type ProjectConfig = Omit<Config, 'suites' | 'artifactsDir'> & {
   suites: (Suite | Preset | Builtin)[];
 };
 
+export const nodeTestCommand =
+  'node --test --test-reporter=testfold/node --test-reporter-destination="$TESTFOLD_RESULT_FILE"';
+
 function command(type: Builtin, config?: string, serial = false) {
   if (config && (!/^[\w./-]+$/.test(config) || config.startsWith('-') || type === 'node'))
     throw Error('Use a simple framework configFile path or specify the full command');
@@ -47,7 +50,7 @@ function command(type: Builtin, config?: string, serial = false) {
         ' --reporter=json --output="$TESTFOLD_ARTIFACTS_DIR/playwright" > "$TESTFOLD_RESULT_FILE"'
       );
     case 'node':
-      return 'node --test --test-reporter=testfold/node --test-reporter-destination="$TESTFOLD_RESULT_FILE"';
+      return nodeTestCommand;
   }
 }
 

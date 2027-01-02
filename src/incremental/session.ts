@@ -17,6 +17,8 @@ import {
 import { graphOptions, incorporateGraph, transformOptions } from './vite.js';
 import {
   choose,
+  environmentScope,
+  journalFailure,
   snapshot,
   full,
   withGroups,
@@ -28,9 +30,10 @@ import { observeCommand, incorporateReads, readInputs } from './reads.js';
 import { Effects } from './effects.js';
 import { SharedReads } from './shared.js';
 import { History } from './history.js';
+import { refineSelection, warnings } from './diagnostics.js';
 import { collect } from '../instrumentation/collect.js';
 
-type Invoke = (suite: Suite, args: string[]) => Promise<SuiteResult>;
+type Invoke = (suite: Suite, args: string[], rediscover?: boolean) => Promise<SuiteResult>;
 type Prepared = { tests: Check[]; args: string[]; list?: string; discover: boolean };
 type Job = {
   commands?: Prepared[];
@@ -39,6 +42,9 @@ type Job = {
   configuration: string;
   variables: string[];
   changedEnvironment?: string[];
+  causes?: ReturnType<typeof refineSelection>['causes'];
+  changes?: number;
+  bindEnvironment?: (state: Index) => void;
   plan: Plan;
   previous?: Index;
   policy: Policy;
@@ -105,7 +111,7 @@ function combine(results: SuiteResult[], selection: SuiteResult['selection']): S
     success: results.every((r) => r.success),
     passed: results.reduce((n, r) => n + r.passed, 0),
     failed: results.reduce((n, r) => n + r.failed, 0),
-    skipped: selection?.selected ? 0 : results.reduce((n, r) => n + r.skipped, 0),
+    skipped: results.reduce((n, r) => n + r.skipped, 0),
     duration: results.reduce((n, r) => n + r.duration, 0),
     failures: results.flatMap((r) => r.failures),
     testFiles: results.every((r) => r.testFiles)
@@ -224,7 +230,7 @@ export class Session {
         policy.adapter ||
         Object.values(s.environments ?? {}).some((env) => env.urlExtractor);
       const configuration = hash([
-        'config-v17-process-imports',
+        'config-v35-scoped-environment',
         callbacks && !portable ? this.instance : undefined,
         extra,
         s,
@@ -304,51 +310,123 @@ export class Session {
           entries: Object.keys(this.inputs.files).length,
         };
       }
-      const keys = new Set(portable?.environment);
-      let dynamic: string | undefined;
-      if (policy.environment === 'auto') {
-        for (const [file, reads] of Object.entries(this.inputs.envReads ?? {})) {
-          if (reads === null) dynamic ??= file;
-          else for (const key of reads) keys.add(key);
-        }
-      } else for (const key of policy.environment ?? []) keys.add(key);
-      const names = [...keys].sort();
-      job.variables = names.map((key) =>
-        hash([configuration, key, Object.hasOwn(process.env, key) ? process.env[key] : null]),
+      const runnerConfig = o.configPath
+        ? relative(this.cwd, resolve(this.cwd, o.configPath)).replaceAll('\\', '/')
+        : undefined;
+      const inputs = this.inputs;
+      const automatic = policy.environment === 'auto';
+      const entries = automatic ? Object.entries(inputs.envReads ?? {}) : [];
+      const required = new Set(portable?.environment);
+      if (policy.environment && policy.environment !== 'auto')
+        for (const key of policy.environment) required.add(key);
+      // Capture before hooks and commands can change the parent environment.
+      // A cold run can establish a narrower inventory only after execution.
+      const all = new Set(required);
+      for (const [, reads] of entries) for (const name of reads ?? []) all.add(name);
+      const hashes = new Map(
+        [...all].map((key) => [
+          key,
+          hash([configuration, key, Object.hasOwn(process.env, key) ? process.env[key] : null]),
+        ]),
       );
-      job.environment = hash([configuration, job.variables]);
+      function fingerprint(target: Pick<Index, 'variables' | 'environment'>, state?: Index) {
+        const scope =
+          runnerConfig || !callbacks
+            ? environmentScope(state, inputs, s, policy, runnerConfig)
+            : undefined;
+        const keys = new Set(required);
+        let dynamic: Plan['cause'];
+        for (const [file, reads] of entries) {
+          const outside = scope && !scope.roots.has(file);
+          if (outside && !scope.uncertain) continue;
+          if (reads === null || inputs.dynamicSites?.[file]?.length) {
+            if (!dynamic || (!outside && dynamic.dependency)) {
+              dynamic = outside
+                ? { file, dependency: scope.uncertain, setting: 'incomplete dependency graph' }
+                : { file };
+            }
+          }
+          for (const key of reads ?? []) keys.add(key);
+        }
+        const names = [...keys].sort();
+        if (automatic && !dynamic) {
+          const child = Object.keys(state?.children ?? {})[0];
+          if (inputs.sharedChild || state?.inputs.sharedChild || child)
+            dynamic = { file: child ?? runnerConfig ?? '*', setting: 'Observed child process' };
+        }
+        target.variables = names.map((key) => hashes.get(key)!);
+        target.environment = hash([configuration, target.variables]);
+        return { dynamic, names, scope };
+      }
+      const {
+        dynamic,
+        names,
+        scope: ownership,
+      } = fingerprint(
+        job,
+        job.previous?.configuration === configuration ? job.previous : undefined,
+      );
+      if (automatic)
+        job.bindEnvironment = (state) => {
+          fingerprint(state, state);
+          if (job.plan.selected && state.environment !== job.environment) state.incomplete = true;
+        };
       job.plan =
         o.full || o.rebuildIndex || policy.external
           ? full('Forced full run')
-          : dynamic
-            ? full('Dynamic environment access', { file: dynamic })
-            : duplicate && Object.hasOwn(this.inputs.files, duplicate)
-              ? full('Duplicate test identity in previous report', { file: duplicate })
-              : choose(
-                  job.previous,
-                  this.inputs,
-                  job,
-                  policy,
-                  portable?.isolatedTests,
-                  o.configPath
-                    ? relative(this.cwd, resolve(this.cwd, o.configPath)).replaceAll('\\', '/')
-                    : undefined,
-                );
+          : duplicate && Object.hasOwn(this.inputs.files, duplicate)
+            ? full('Duplicate test identity in previous report', { file: duplicate })
+            : choose(
+                job.previous,
+                this.inputs,
+                job,
+                policy,
+                portable?.isolatedTests,
+                runnerConfig,
+                dynamic,
+              );
       const previousVariables = job.previous?.variables;
       if (
         job.previous?.configuration === configuration &&
         previousVariables &&
         job.previous.environment !== job.environment
+      ) {
+        const previousValues = new Set(previousVariables);
+        job.changedEnvironment = names.filter((_, i) => !previousValues.has(job.variables[i]!));
+      }
+      const details = refineSelection(job.plan, {
+        inputs,
+        state: job.previous,
+        scope: ownership,
+        automatic,
+        required,
+        policy,
+        runnerConfig,
+        changed: job.changedEnvironment ?? [],
+      });
+      job.plan = details.plan;
+      job.causes = details.causes;
+      job.changes = details.changes;
+      if (
+        !o.rebuildIndex &&
+        job.previous &&
+        (job.plan.selected || job.previous.environment === job.environment)
       )
-        job.changedEnvironment = names.filter((_, i) => previousVariables[i] !== job.variables[i]);
-      if (!o.rebuildIndex && job.previous && job.previous.environment === job.environment)
         this.shared.merge(job.previous.inputs, !!job.plan.selected);
       const fallback = prepare(job);
       if (fallback) {
         job.plan = fallback;
+        job.causes.push({ reason: fallback.reason, source: 'selection', scope: 'suite' });
         job.commands = undefined;
       }
     }
+  }
+  notices(s: Suite) {
+    const job = this.jobs.get(s.name)!;
+    return (
+      job.causes &&
+      warnings(job.plan, job.causes, job.previous?.tests.length ?? 0, job.changes ?? 0)
+    );
   }
   report(s: Suite, includeNames = false) {
     const job = this.jobs.get(s.name)!;
@@ -359,6 +437,9 @@ export class Session {
       reason: p.reason,
       changedEnvironment: job.changedEnvironment,
       cause: p.cause,
+      causes: job.causes,
+      warnings: this.notices(s),
+      observedReads: includeNames || !p.selected?.length ? job.previous?.reads : undefined,
       indexing: job.adapter && !selected(this.options) ? this.indexing : undefined,
       rediscover: p.rediscover,
       reused: p.reused,
@@ -457,7 +538,8 @@ export class Session {
       j.adapter && !j.policy.adapter && j.policy.unit !== 'command' && usesVitest(s)
         ? transformOptions(this.cwd)
         : [];
-    const invoke: Invoke = (target, args) => runCommand(target, [...args, ...transforms]);
+    const invoke: Invoke = (target, args, rediscover) =>
+      runCommand(target, [...args, ...transforms], rediscover);
     if (!j.seq || selected(this.options)) {
       const result = await invoke(s, [...safeArgs, ...suitePaths(s, this.options.file, this.cwd)]);
       let checks: Check[];
@@ -488,6 +570,7 @@ export class Session {
     }
     let batch = 0;
     let executed = 0;
+    let ambiguousSkips = 0;
     const base = dirname(s.env!.TESTFOLD_RESULT_FILE!);
     const attempts: Record<string, string[]> = Object.create(null);
     const results: SuiteResult[] = [];
@@ -504,6 +587,9 @@ export class Session {
       vitest: j.plan.selected ? j.previous?.vitest : undefined,
       missingViteGraph: j.plan.selected ? j.previous?.missingViteGraph : undefined,
       unresolvedRead: j.plan.selected ? j.previous?.unresolvedRead : undefined,
+      children: j.plan.selected ? structuredClone(j.previous?.children) : undefined,
+      resolutions: j.plan.selected ? structuredClone(j.previous?.resolutions) : undefined,
+      jestSetup: j.plan.selected ? j.previous?.jestSetup?.slice() : undefined,
       inputs: this.inputs!,
       tests: j.plan.selected ? [...j.previous!.tests] : [],
       hits: j.plan.selected ? { ...j.previous!.hits } : {},
@@ -539,14 +625,18 @@ export class Session {
       const graph =
         !j.policy.adapter && usesVitest(command) ? join(dir, 'vite-graph.json') : undefined;
       if (graph) Object.assign(observed.env, { TESTFOLD_VITE_GRAPH: graph });
-      const result = await invoke(observed, [
-        ...args,
-        ...(retry ? j.single! : safeArgs),
-        ...(tests ? [] : suitePaths(s)),
-        ...(graph && j.policy.unit !== 'command'
-          ? graphOptions(explicitJson && !command.command.includes('--reporter=testfold/vitest'))
-          : []),
-      ]);
+      const result = await invoke(
+        observed,
+        [
+          ...args,
+          ...(retry ? j.single! : safeArgs),
+          ...(tests ? [] : suitePaths(s)),
+          ...(graph && j.policy.unit !== 'command'
+            ? graphOptions(explicitJson && !command.command.includes('--reporter=testfold/vitest'))
+            : []),
+        ],
+        prepared?.discover,
+      );
       attemptsFiles.push(result.resultFile);
       results.push(result);
       batch++;
@@ -566,9 +656,13 @@ export class Session {
           console.error(
             JSON.stringify({ suite: s.name, reason: 'Duplicate test identity', cause: { file } }),
           );
-        executed += ambiguous
-          .flatMap((g) => g.observations)
-          .filter((t) => t.status !== 'skipped').length;
+        for (const group of ambiguous) {
+          for (const observation of group.observations) {
+            if (observation.status !== 'skipped') executed++;
+            else if (!tests || prepared?.discover || tests.some((t) => t.id === group.id))
+              ambiguousSkips++;
+          }
+        }
       }
       incorporateReads(observed.env.TESTFOLD_READ_EVENTS, state, checks);
       if (
@@ -633,7 +727,10 @@ export class Session {
         ran.length !== result.passed + result.failed ||
         (tests &&
           (prepared?.discover
-            ? !ran.length || checks.some((t) => t.file !== tests[0]!.file)
+            ? !checks.length ||
+              (!ran.length &&
+                (checks.length !== result.skipped || checks.some((t) => t.blocked))) ||
+              checks.some((t) => t.file !== tests[0]!.file)
             : covered.length !== tests.length ||
               tests.some((t) => !covered.some((r) => r.id === t.id))))
       ) {
@@ -741,12 +838,22 @@ export class Session {
     }
     const first = results[0]!;
     const ran = [...actual.values()].filter((t) => t.status !== 'skipped');
-    const skipped = state.tests.filter(
-      (t) =>
-        t.status === 'skipped' &&
-        (!j.plan.selected || actual.has(t.id) || j.plan.rediscover?.includes(t.file)),
-    ).length;
-    if (ok && ran.length) {
+    // Current observations already exclude name-filter placeholders and
+    // retain the last outcome per ID, even if a later command failed.
+    const skipped =
+      ambiguousSkips + [...reported.values()].filter((t) => t.status === 'skipped').length;
+    if (ok && j.plan.selected && !ran.length && !j.plan.reused) {
+      const last = results.at(-1)!;
+      last.success = false;
+      last.errorCategory = 'infra_error';
+      last.failures.push({
+        testName: 'Framework Completion',
+        filePath: '',
+        error: 'Framework reported no executed assertions',
+      });
+      ok = false;
+    }
+    if (ok && (ran.length || j.plan.reused)) {
       j.next = state;
       j.checks = ran;
     }
@@ -762,7 +869,7 @@ export class Session {
     };
     if (!ok || initial === results.length) {
       const combined = combine(results, selection);
-      if (j.plan.selected && ok) {
+      if (j.plan.selected) {
         combined.skipped = skipped;
         combined.testResults = combined.testResults?.filter((t) => t.status !== 'skipped');
       }
@@ -824,13 +931,29 @@ export class Session {
             state.hits[id] = [...new Set(files.flatMap((f) => readInputs(f, state.inputs.files)))];
           }
       }
+      if (state) j.bindEnvironment?.(state);
       if (result.selection && !selected(this.options)) {
         if (changed)
           result.selection.notCached = 'Project input changed during execution: ' + changed;
         else if (results.exitCode > 1)
           result.selection.notCached = 'Run ended with an infrastructure error or timeout';
         else if (!state) result.selection.notCached ??= 'No verified test inventory';
-        else if (state.incomplete) result.selection.notCached = 'Incomplete coverage';
+        else if (state.incomplete)
+          result.selection.notCached = state.incompleteJournal
+            ? journalFailure
+            : 'Incomplete coverage';
+        if (state) result.selection.observedReads = state.reads;
+        if (result.selection.notCached) {
+          const causes = (result.selection.causes ??= []);
+          causes.push({ reason: result.selection.notCached, source: 'history', scope: 'unknown' });
+          result.selection.warnings = warnings(
+            j.plan,
+            causes,
+            j.previous?.tests.length ?? 0,
+            j.changes ?? 0,
+            result.selection.notCached,
+          );
+        }
       }
       if (!state) j.next = undefined;
       this.history.save(j.seq, state || undefined, results.exitCode, j.duplicate);

@@ -1,12 +1,23 @@
+import { nodeTestCommand } from '../config/defaults.js';
+import { environmentNames, environmentScan } from './environment.js';
 import { execFileSync } from 'node:child_process';
 import { readFileSync, readdirSync, lstatSync, existsSync } from 'node:fs';
 import { relative, resolve, join, sep, matchesGlob } from 'node:path';
 import { isBuiltin, createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
 import type { Node } from 'typescript';
-import type { Check, Policy } from './engine.js';
-import type { SuiteResult } from '../config/types.js';
+import { framework, type Check, type Policy } from './engine.js';
+import type { Suite, SuiteResult } from '../config/types.js';
 import type { ViteGraph } from './vite.js';
+
+const frameworkLoaders = new Set([
+  'requireActual',
+  'requireMock',
+  'createMockFromModule',
+  'importActual',
+  'importMock',
+]);
+const frameworkPackages = new Set(['vitest', '@jest/globals']);
 
 export const frameworkKeys = [
   'setupFiles',
@@ -30,16 +41,22 @@ export interface Inputs {
   files: Record<string, string>;
   edges: Record<string, string[]>;
   unknown: string[];
+  unsupported?: string;
+  unsupportedEntries?: string[];
   base: string[];
   shared?: string[];
   sharedUnknown?: boolean;
+  sharedChild?: boolean;
   settings?: Record<string, FrameworkKey>;
   /** Uncertainty that a transformed ESM graph cannot resolve. */
   opaque?: string[];
+  nativeRequests?: string[];
+  requests?: Record<string, { id: string; line: number; kind: string }[]>;
   /** Erased TypeScript imports, unless the same pair also has a value edge. */
   typeOnly?: Record<string, string[]>;
-  /** Names only. A null entry means a dynamic access or an escaped environment. */
+  /** Names only. Dynamic sites are tracked separately so a computed key cannot hide literal reads. */
   envReads?: Record<string, string[] | null>;
+  dynamicSites?: Record<string, { line: number; kind: string }[]>;
 }
 const compilerConfig = /(^|\/)(?:ts|js)config(?:\.[^/]+)?\.json$/i;
 const source = /\.[cm]?[jt]sx?$/i;
@@ -117,12 +134,18 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
   const files: Inputs['files'] = Object.create(null),
     edges: Inputs['edges'] = Object.create(null),
     unknown: string[] = [];
+  let unsupported: string | undefined;
+  const unsupportedEntries: string[] = [];
   walk(
     cwd,
     artifacts,
     (path, file, regular) => {
       if (regular) files[file] = createHash('sha256').update(readFileSync(path)).digest('hex');
-      else unknown.push('*');
+      else {
+        unsupported ??= file;
+        unsupportedEntries.push(file);
+        unknown.push('*');
+      }
     },
     (file) => {
       files[file + '/'] = createHash('sha256').update('directory').digest('hex');
@@ -215,8 +238,12 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
         .filter(Boolean)
     : [];
   const opaque = new Set<string>();
+  const nativeRequests = new Set<string>();
+  const requests: NonNullable<Inputs['requests']> = Object.create(null);
   const typeOnly: Record<string, string[]> = Object.create(null);
   const envReads: NonNullable<Inputs['envReads']> = Object.create(null);
+  const dynamicSites: NonNullable<Inputs['dynamicSites']> = Object.create(null);
+  let scan: ReturnType<typeof environmentScan> | undefined;
   const stable =
     previous?.envReads &&
     !Object.keys(files).some((f) => globalInput.test(f) && previous.files[f] !== files[f]) &&
@@ -236,11 +263,14 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
     ) {
       edges[file] = previous.edges[file];
       if (Object.hasOwn(previous.envReads!, file)) envReads[file] = previous.envReads![file]!;
+      if (previous.dynamicSites?.[file]) dynamicSites[file] = previous.dynamicSites[file]!;
       if (previous.typeOnly[file]) typeOnly[file] = previous.typeOnly[file]!;
       if (previous.unknown.includes(file)) unknown.push(file);
       if (previous.unknown.includes('settings:' + file)) unknown.push('settings:' + file);
       if (previous.settings?.[file]) settings[file] = previous.settings[file]!;
       if (previous.opaque.includes(file)) opaque.add(file);
+      if (previous.nativeRequests?.includes(file)) nativeRequests.add(file);
+      if (previous.requests?.[file]) requests[file] = previous.requests[file]!;
       continue;
     }
     const ts = createRequire(import.meta.url)('typescript') as typeof import('typescript');
@@ -252,16 +282,43 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
       opaque.add(file);
       unknown.push(file);
     }
+    function mark(node: Node | undefined, kind: string) {
+      envReads[file] ??= null;
+      const line = node ? ast.getLineAndCharacterOfPosition(node.getStart(ast)).line + 1 : 0;
+      (dynamicSites[file] ??= []).push({ line, kind });
+    }
     function add(n?: Node, native = false, erased = false, esmImport = false) {
       const targets = erased ? types : imports;
       if (!n || !ts.isStringLiteralLike(n)) {
         unknown.push(file);
         opaque.add(file);
+        // The target can execute code outside the scanned tree, including
+        // spawning a child whose environment reads are hidden in a string.
+        if (!erased) mark(n, 'Unresolved module loader');
         return;
       }
       const spec = n.text;
+      function unresolvedImport() {
+        unknown.push(file);
+        if (native) nativeRequests.add(file);
+        (requests[file] ??= []).push({
+          id: createHash('sha256').update(spec).digest('hex'),
+          line: ast.getLineAndCharacterOfPosition(n!.getStart(ast)).line + 1,
+          kind: erased
+            ? 'Type-only import'
+            : spec.startsWith('.')
+              ? 'Relative import'
+              : 'Bare import',
+        });
+      }
+      // A native loader or another process can enter project code outside
+      // the static module graph, even without a recorded filesystem read.
+      if (!erased && /^(?:node:)?(?:child_process|worker_threads|cluster|vm|module)$/.test(spec))
+        mark(n, 'Execution API: ' + spec);
+      if (!erased && /^(?:node:)?module$/.test(spec)) opaque.add(file);
       if (!esmImport && !erased && ['process', 'node:process'].includes(spec))
-        envReads[file] = null;
+        mark(n, 'Process module');
+      if (!esmImport && !erased && frameworkPackages.has(spec)) mark(n, 'Framework module');
 
       if (!spec.startsWith('.')) {
         if (isBuiltin(spec)) return;
@@ -269,12 +326,10 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
         try {
           const target = createRequire(path).resolve(spec);
           if (!target.replaceAll('\\', '/').includes('/node_modules/')) {
-            unknown.push(file);
-            if (native) opaque.add(file);
+            unresolvedImport();
           }
         } catch {
-          unknown.push(file);
-          if (native) opaque.add(file);
+          unresolvedImport();
         }
         return;
       }
@@ -309,94 +364,88 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
         if (/\.d\.[cm]?ts$/i.test(key) && key !== exact) types.add(key);
         else targets.add(key);
       } else {
-        unknown.push(file);
-        if (native) opaque.add(file);
+        unresolvedImport();
       }
     }
-    // Imports are hoisted. Resolve their local names before visiting any reads.
-    const processes = new Set(['process']);
-    const environments = new Set<string>();
+    const environmentNodes: Node[] = [];
+    const frameworkObjects = new Set(['jest', 'vi', 'vitest']);
     for (const statement of ast.statements) {
       if (
         !ts.isImportDeclaration(statement) ||
         !ts.isStringLiteralLike(statement.moduleSpecifier) ||
-        !['node:process', 'process'].includes(statement.moduleSpecifier.text)
+        statement.importClause?.isTypeOnly ||
+        !frameworkPackages.has(statement.moduleSpecifier.text)
       )
         continue;
-      const clause = statement.importClause;
-      if (!clause || clause.isTypeOnly) continue;
-      if (clause.name) processes.add(clause.name.text);
-      const bindings = clause.namedBindings;
-      if (!bindings) continue;
-      if (ts.isNamespaceImport(bindings)) processes.add(bindings.name.text);
-      else
-        for (const part of bindings.elements) {
-          if (part.isTypeOnly) continue;
-          const key = (part.propertyName ?? part.name).text;
-          if (key === 'env') environments.add(part.name.text);
-          if (key === 'default') processes.add(part.name.text);
-        }
+      const bindings = statement.importClause?.namedBindings;
+      if (bindings && ts.isNamespaceImport(bindings)) frameworkObjects.add(bindings.name.text);
+      if (bindings && ts.isNamedImports(bindings))
+        for (const part of bindings.elements)
+          if (frameworkObjects.has((part.propertyName ?? part.name).text))
+            frameworkObjects.add(part.name.text);
     }
-    function property(node: Node | undefined, target: Node) {
-      if (node && ts.isPropertyAccessExpression(node) && node.expression === target)
-        return node.name.text;
-      if (
-        node &&
-        ts.isElementAccessExpression(node) &&
-        node.expression === target &&
-        ts.isStringLiteralLike(node.argumentExpression)
-      )
-        return node.argumentExpression.text;
-      return undefined;
-    }
-    function processObject(node: Node) {
-      if (ts.isIdentifier(node)) return processes.has(node.text);
-      return (
-        (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) &&
-        ts.isIdentifier(node.expression) &&
-        node.expression.text === 'globalThis' &&
-        property(node, node.expression) === 'process'
-      );
-    }
+    const processImport = ast.statements.some(
+      (n) =>
+        ts.isImportDeclaration(n) &&
+        ts.isStringLiteralLike(n.moduleSpecifier) &&
+        ['process', 'node:process'].includes(n.moduleSpecifier.text),
+    );
     const typeSpecifiers = new Set<Node>();
+    const inventoryPatterns = new Set<Node>();
     function visit(n: Node, parent?: Node) {
       if (ts.isImportClause(n)) return;
-      const reference =
-        parent &&
-        !(ts.isPropertyAccessExpression(parent) && parent.name === n) &&
-        !(ts.isPropertyAssignment(parent) && parent.name === n);
-      if (reference && processObject(n)) {
-        // An escaped process or namespace default can hide arbitrary reads.
-        const key = property(parent, n);
-        if (!key || key === 'default') envReads[file] = null;
+      // Literal testMatch entries declare the test inventory. They do not
+      // import a test into setup. Actual imports and reads remain edges.
+      if (
+        global &&
+        ts.isPropertyAssignment(n) &&
+        (ts.isIdentifier(n.name) || ts.isStringLiteralLike(n.name)) &&
+        n.name.text === 'testMatch' &&
+        ts.isArrayLiteralExpression(n.initializer)
+      )
+        for (const pattern of n.initializer.elements)
+          if (ts.isStringLiteralLike(pattern)) inventoryPatterns.add(pattern);
+      // Framework loaders bypass require/import in the caller. Use the same
+      // target classification even when the framework was imported under an alias.
+      const member = ts.isPropertyAccessExpression(n)
+        ? n.name.text
+        : ts.isElementAccessExpression(n) && ts.isStringLiteralLike(n.argumentExpression)
+          ? n.argumentExpression.text
+          : undefined;
+      if (member && frameworkLoaders.has(member)) {
+        add(
+          parent && ts.isCallExpression(parent) && parent.expression === n
+            ? parent.arguments[0]
+            : undefined,
+          true,
+        );
+      }
+      if (ts.isBindingElement(n) && parent && ts.isObjectBindingPattern(parent)) {
+        const name = n.propertyName ?? n.name;
+        if (
+          (ts.isIdentifier(name) || ts.isStringLiteralLike(name)) &&
+          frameworkLoaders.has(name.text)
+        )
+          add(undefined, true);
       }
       if (
-        parent &&
-        ((reference && ts.isIdentifier(n) && environments.has(n.text)) ||
-          ((ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n)) &&
-            property(n, n.expression) === 'env' &&
-            (processObject(n.expression) ||
-              (ts.isMetaProperty(n.expression) &&
-                n.expression.keywordToken === ts.SyntaxKind.ImportKeyword))))
-      ) {
-        const names = new Set(envReads[file] ?? []);
-        const name = property(parent, n);
-        if (name !== undefined) names.add(name);
-        else if (ts.isVariableDeclaration(parent) && ts.isObjectBindingPattern(parent.name)) {
-          for (const part of parent.name.elements) {
-            const key = part.propertyName ?? part.name;
-            if (part.dotDotDotToken || !(ts.isIdentifier(key) || ts.isStringLiteralLike(key)))
-              envReads[file] = null;
-            else names.add(key.text);
-          }
-        } else envReads[file] = null;
-        if (envReads[file] !== null) envReads[file] = [...names];
+        (ts.isIdentifier(n) &&
+          (processImport || environmentNames.has(n.text) || frameworkObjects.has(n.text))) ||
+        (ts.isMetaProperty(n) && n.keywordToken === ts.SyntaxKind.ImportKeyword) ||
+        member === 'env' ||
+        member === 'process'
+      )
+        environmentNodes.push(n);
+      if ((ts.isCallExpression(n) || ts.isNewExpression(n)) && ts.isIdentifier(n.expression)) {
+        const callee = n.expression.text;
+        if (callee === 'createRequire') opaque.add(file);
       }
       if (
         global &&
         !file.startsWith('test-runner.config.') &&
         ts.isStringLiteralLike(n) &&
-        !typeSpecifiers.has(n)
+        !typeSpecifiers.has(n) &&
+        !inventoryPatterns.has(n)
       ) {
         const value = n.text.replace(/^<rootDir>\//, '');
         if (Object.hasOwn(files, value)) imports.add(value);
@@ -418,7 +467,7 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
         unknown.push('settings:' + file);
       }
       if (ts.isImportEqualsDeclaration(n) && ts.isExternalModuleReference(n.moduleReference))
-        add(n.moduleReference.expression, true);
+        add(n.moduleReference.expression, true, n.isTypeOnly);
       if (
         ts.isCallExpression(n) &&
         ts.isPropertyAccessExpression(n.expression) &&
@@ -448,10 +497,18 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
       ts.forEachChild(n, (child) => visit(child, n));
     }
     visit(ast);
+    (scan ??= environmentScan(ts, envReads)).add(
+      ast,
+      file,
+      environmentNodes,
+      frameworkObjects,
+      mark,
+    );
     const erased = [...types].filter((f) => !imports.has(f));
     if (erased.length) typeOnly[file] = erased;
     edges[file] = [...imports, ...erased];
   }
+  scan?.flush();
   return {
     files,
     edges,
@@ -459,8 +516,13 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
     base: baseFiles,
     settings,
     opaque: [...opaque],
+    nativeRequests: [...nativeRequests],
+    requests,
     typeOnly,
     envReads,
+    dynamicSites,
+    unsupported,
+    unsupportedEntries,
   };
 }
 
@@ -468,6 +530,11 @@ export interface Index {
   vitest?: ViteGraph;
   missingViteGraph?: boolean;
   unresolvedRead?: string;
+  unresolvedReads?: string[];
+  incompleteJournal?: boolean;
+  children?: Record<string, string[]>;
+  resolutions?: Record<string, Record<string, string[]>>;
+  jestSetup?: string[];
   inputs: Inputs;
   environment: string;
   configuration: string;
@@ -479,6 +546,131 @@ export interface Index {
   pending: string[];
   pendingFiles?: string[];
 }
+// A previous unfiltered run supplies the inventory, runtime reads and
+// framework setup. Undefined means the whole project remains in scope.
+export function environmentScope(
+  state: Index | undefined,
+  inputs: Inputs,
+  suite: Suite,
+  policy: Policy,
+  runnerConfig?: string,
+) {
+  if (
+    !state ||
+    !state.tests.length ||
+    state.incomplete ||
+    state.missingViteGraph ||
+    state.unresolvedRead ||
+    policy.adapter ||
+    policy.external
+  )
+    return;
+  const { command, type } = suite;
+  const engine = framework(command);
+  if (
+    type === 'node'
+      ? command !== nodeTestCommand
+      : (type !== 'jest' && type !== 'vitest') || !engine || engine === 'playwright'
+  )
+    return;
+  const vite = state.vitest;
+  if (engine === 'vitest' && !vite) return;
+  const tests = new Set(state.tests.map((t) => t.file));
+  const shared = new Set<string>(state.jestSetup);
+  if (runnerConfig) shared.add(runnerConfig);
+  if (vite) for (const file of [...vite.config, ...vite.setup]) shared.add(file);
+  const explicit = command.match(/(?:^|\s)--config(?:=|\s+)([^\s]+)/)?.[1];
+  if (explicit) shared.add(explicit.replace(/^\.\//, ''));
+  for (const file of Object.keys(inputs.files)) {
+    if (
+      (!explicit && engine === 'jest' && /^jest\.config\./.test(file)) ||
+      (!runnerConfig && file.startsWith('test-runner.config.')) ||
+      policy.inputs?.some((p) => declaredMatch(file, p)) ||
+      policy.rules?.some((rule) => ruleMatches(file, rule.input))
+    )
+      shared.add(file);
+  }
+  const graphs = inputs === state.inputs ? [inputs] : [state.inputs, inputs];
+  for (const graph of graphs) {
+    if (!graph.envReads || graph.sharedUnknown || graph.unknown.includes('*')) return;
+    for (const file of graph.shared ?? []) shared.add(file);
+  }
+  const roots = new Set([...tests, ...shared, ...Object.keys(vite?.edges ?? {})]);
+  const parents = new Map<string, Set<string>>();
+  function edge(from: string, to: string) {
+    roots.add(to);
+    const links = parents.get(to) ?? new Set<string>();
+    links.add(from);
+    parents.set(to, links);
+  }
+  for (const t of state.tests) for (const file of state.hits[t.id] ?? []) edge(t.file, file);
+  for (const [file, readers] of Object.entries(state.reads)) {
+    roots.add(file);
+    for (const reader of readers) {
+      if (!reader) shared.add(file);
+      else {
+        roots.add(reader);
+        edge(reader, file);
+      }
+    }
+  }
+  // Union old and current edges. A newly reachable module matters before
+  // it has ever appeared in coverage or a worker read journal.
+  const unresolved = new Set(graphs.flatMap((graph) => graph.unknown));
+  const opaque = new Set(
+    graphs.flatMap((graph) => [
+      ...(graph.opaque ?? []),
+      ...(vite ? (graph.nativeRequests ?? []) : []),
+    ]),
+  );
+  const gaps = new Set<string>();
+  for (const file of roots) {
+    if (file === './') continue;
+    const observed = engine === 'jest' ? state.resolutions?.[file] : undefined;
+    // Keep type dependencies for source edits. An explicit import type
+    // cannot execute module code, so it needs no runtime resolution.
+    const resolved = graphs.every((graph) => {
+      const names = graph.requests?.[file];
+      return (
+        graph.files[file] === state.inputs.files[file] &&
+        !!names?.length &&
+        names.every(({ id, kind }) => kind === 'Type-only import' || observed?.[id]?.length === 1)
+      );
+    });
+    if (
+      !Object.hasOwn(inputs.files, file) ||
+      opaque.has(file) ||
+      (unresolved.has(file) && !resolved && !(vite && Object.hasOwn(vite.edges, file)))
+    )
+      gaps.add(file);
+    if (observed)
+      for (const paths of Object.values(observed)) for (const dep of paths) edge(file, dep);
+    for (const graph of graphs)
+      if (Object.hasOwn(graph.edges, file))
+        for (const dep of graph.edges[file] ?? [])
+          if (!graph.typeOnly?.[file]?.includes(dep)) edge(file, dep);
+    if (vite && Object.hasOwn(vite.edges, file))
+      for (const dep of vite.edges[file] ?? []) edge(file, dep);
+  }
+  // Resolve only requested inputs. A shared path takes precedence over a
+  // known test reader, even when both routes point at the same dependency.
+  function ownership(file: string) {
+    const seen = new Set([file]);
+    const owners: string[] = [];
+    const sharedBy: string[] = [];
+    for (const f of seen) {
+      if (tests.has(f)) owners.push(f);
+      if (shared.has(f)) sharedBy.push(f);
+      for (const parent of parents.get(f) ?? []) seen.add(parent);
+    }
+    const scope = sharedBy.length ? 'suite' : !owners.length ? 'unknown' : 'files';
+    return { scope, owners, sharedBy: sharedBy.length ? sharedBy : undefined } as const;
+  }
+  return { roots, uncertain: gaps.values().next().value, gaps, ownership };
+}
+
+export const journalFailure = 'Incomplete read journal';
+
 export interface Plan {
   reason: string;
   cause?: NonNullable<SuiteResult['selection']>['cause'];
@@ -500,17 +692,22 @@ export function choose(
   policy: Policy,
   isolatedTests?: string,
   runnerConfig?: string,
+  dynamic?: Plan['cause'],
 ): Plan {
+  for (const graph of [inputs, state?.inputs])
+    if (graph?.unknown.includes('*'))
+      return full('Unsupported filesystem entry', {
+        file: graph.unsupported ?? '*',
+        setting: graph === inputs ? 'current snapshot' : 'previous snapshot',
+      });
   if (!state) return full('Cold index');
   if (state.configuration !== current.configuration)
     return full('Configuration or runtime changed');
+  if (state.incompleteJournal) return full(journalFailure);
+  if (dynamic) return full('Dynamic environment access', dynamic);
   if (state.environment !== current.environment) return full('Declared environment changed');
-  if (
-    inputs.unknown.includes('*') ||
-    state.inputs.unknown.includes('*') ||
-    state.tests.some((t) => !Object.hasOwn(inputs.files, t.file))
-  )
-    return full('Unsupported filesystem entry');
+  const missing = state.tests.find((t) => !Object.hasOwn(inputs.files, t.file));
+  if (missing) return full('Test file removed', { file: missing.file });
   const before = state.inputs,
     dirty = new Set(
       [...Object.keys(inputs.files), ...Object.keys(before.files)].filter(
@@ -669,7 +866,12 @@ export function choose(
       if (vite) {
         // A static Vite transform cannot prove what import(expression) or a
         // native require loaded. Do not discharge those with an alias match.
-        const opaque = new Set([...(before.opaque ?? []), ...(inputs.opaque ?? [])]);
+        const opaque = new Set([
+          ...(before.opaque ?? []),
+          ...(inputs.opaque ?? []),
+          ...(before.nativeRequests ?? []),
+          ...(inputs.nativeRequests ?? []),
+        ]);
         for (const file of unresolved) {
           if (
             file.startsWith('settings:') ||
@@ -694,6 +896,11 @@ export function choose(
           file,
           setting: inputs.settings?.[file] ?? before.settings?.[file],
         });
+      }
+      // Preserve the configuration diagnostic when Jest also reports the resolved setup.
+      for (const file of state.jestSetup ?? []) {
+        const dependency = [...dirty].find((f) => closure(file).has(f));
+        if (dependency) return full('Jest setup dependency changed', { file, dependency });
       }
       for (const file of globals) {
         if (!globalInput.test(file)) continue;
