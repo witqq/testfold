@@ -139,7 +139,13 @@ export const cliLoads = new WeakMap<
   object,
   { verify: ReturnType<typeof watchConfigLoad>; reads: import('./shared.js').SharedReads }
 >();
-export function snapshot(cwd: string, artifacts: string, base?: string, previous?: Inputs): Inputs {
+export function snapshot(
+  cwd: string,
+  artifacts: string,
+  base?: string,
+  previous?: Inputs,
+  preparationConfig?: string,
+): Inputs {
   const files: Inputs['files'] = Object.create(null),
     edges: Inputs['edges'] = Object.create(null),
     unknown: string[] = [];
@@ -262,9 +268,10 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
   for (const file of Object.keys(files)) {
     if (!source.test(file)) continue;
     // This classification is invariant across all nodes of a parsed source.
-    const global = globalInput.test(file);
+    const global = protectedInput.test(file);
     if (
       !global &&
+      file !== preparationConfig &&
       stable &&
       previous.opaque &&
       previous.typeOnly &&
@@ -439,7 +446,17 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
     const typeSpecifiers = new Set<Node>();
     const inventoryPatterns = new Set<Node>();
     let factories: Node[] | undefined;
-    function visit(n: Node, parent?: Node) {
+    function visit(n: Node, parent?: Node, preparing = false) {
+      if (
+        file === preparationConfig &&
+        (ts.isPropertyAssignment(n) || ts.isMethodDeclaration(n)) &&
+        (ts.isIdentifier(n.name) || ts.isStringLiteralLike(n.name)) &&
+        n.name.text === 'beforeSnapshot' &&
+        (ts.isMethodDeclaration(n) ||
+          ts.isArrowFunction(n.initializer) ||
+          ts.isFunctionExpression(n.initializer))
+      )
+        preparing = true;
       if (ts.isImportClause(n)) return;
       // Literal testMatch entries declare the test inventory. They do not
       // import a test into setup. Actual imports and reads remain edges.
@@ -508,10 +525,13 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
         ts.isShorthandPropertyAssignment(n) ||
         ts.isMethodDeclaration(n)
           ? n.name.getText(ast).replace(/['"]/g, '')
-          : global && ts.isIdentifier(n)
-            ? n.text
-            : undefined;
-      if (key && sharedKey(key)) {
+          : undefined;
+      const builtInEnvironment =
+        key === 'testEnvironment' &&
+        ts.isPropertyAssignment(n) &&
+        ts.isStringLiteralLike(n.initializer) &&
+        n.initializer.text === 'node';
+      if (key && sharedKey(key) && !builtInEnvironment) {
         settings[file] ??= key;
         unknown.push('settings:' + file);
       }
@@ -541,9 +561,19 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
         (n.expression.kind === ts.SyntaxKind.ImportKeyword ||
           (ts.isIdentifier(n.expression) && n.expression.text === 'require'))
       ) {
-        add(n.arguments[0], n.expression.kind !== ts.SyntaxKind.ImportKeyword);
+        // The CLI observes literal local imports in preparation before it
+        // snapshots. A branch for a different suite need not load at all.
+        const arg = n.arguments[0];
+        if (
+          !preparing ||
+          n.expression.kind !== ts.SyntaxKind.ImportKeyword ||
+          !arg ||
+          !ts.isStringLiteralLike(arg) ||
+          !arg.text.startsWith('.')
+        )
+          add(arg, n.expression.kind !== ts.SyntaxKind.ImportKeyword);
       }
-      ts.forEachChild(n, (child) => visit(child, n));
+      ts.forEachChild(n, (child) => visit(child, n, preparing));
     }
     visit(ast);
     if (factories?.some((n) => !factoryCalls?.has(n))) opaque.add(file);
@@ -647,10 +677,13 @@ export function environmentScope(
   }
   const roots = new Set([...tests, ...shared, ...Object.keys(vite?.edges ?? {})]);
   const parents = new Map<string, Set<string>>();
+  const children = new Map<string, Set<string>>();
   function edge(from: string, to: string) {
     roots.add(to);
     const links = parents.get(to) ?? new Set<string>();
     links.add(from);
+    if (!children.has(from)) children.set(from, new Set());
+    children.get(from)!.add(to);
     parents.set(to, links);
   }
   for (const t of state.tests) for (const file of state.hits[t.id] ?? []) edge(t.file, file);
@@ -709,7 +742,6 @@ export function environmentScope(
     const resolved = graphs.every((graph) => {
       const names = graph.requests?.[file];
       return (
-        graph.files[file] === state.inputs.files[file] &&
         !!names?.length &&
         names.every(({ id, kind }) => kind === 'Type-only import' || observed?.[id]?.length === 1)
       );
@@ -730,6 +762,10 @@ export function environmentScope(
     if (vite && Object.hasOwn(vite.edges, file))
       for (const dep of vite.edges[file] ?? []) edge(file, dep);
   }
+  // A known caller cannot vouch for a second reader with no path to any
+  // suite root. Mark detached readers before traversing their dependencies.
+  const reached = new Set([...tests, ...shared]);
+  for (const parent of reached) for (const child of children.get(parent) ?? []) reached.add(child);
   // Resolve only requested inputs. A shared path takes precedence over a
   // known test reader, even when both routes point at the same dependency.
   function ownership(file: string) {
@@ -741,10 +777,33 @@ export function environmentScope(
       if (shared.has(f)) sharedBy.push(f);
       for (const parent of parents.get(f) ?? []) seen.add(parent);
     }
-    const scope = sharedBy.length ? 'suite' : !owners.length ? 'unknown' : 'files';
+    const scope = sharedBy.length
+      ? 'suite'
+      : !owners.length || [...seen].some((f) => !reached.has(f))
+        ? 'unknown'
+        : 'files';
     return { scope, owners, sharedBy: sharedBy.length ? sharedBy : undefined } as const;
   }
-  return { roots, verified, uncertain: gaps.values().next().value, gaps, ownership };
+  const isolated = (engine === 'jest' || !!vite?.isolated) && policy.unit !== 'command';
+  const gapOwners = new Set<string>();
+  const localGaps =
+    isolated &&
+    [...gaps].every((file) => {
+      const reader = ownership(file);
+      if (reader.scope !== 'files') return false;
+      for (const path of reader.owners) gapOwners.add(path);
+      return true;
+    });
+  return {
+    roots,
+    verified,
+    uncertain: gaps.values().next().value,
+    gaps,
+    ownership,
+    isolated,
+    localGaps,
+    gapOwners,
+  };
 }
 
 export const journalFailure = 'Incomplete read journal';
@@ -771,6 +830,7 @@ export function choose(
   isolatedTests?: string,
   runnerConfig?: string,
   dynamic?: Plan['cause'],
+  scope?: ReturnType<typeof environmentScope>,
 ): Plan {
   for (const graph of [inputs, state?.inputs])
     if (graph?.unknown.includes('*'))
@@ -807,6 +867,7 @@ export function choose(
     ...state.pending,
     ...state.tests.filter((t) => t.status === 'failed').map((t) => t.id),
   ]);
+  let cause: Plan['cause'];
   const reasons = chosen.size ? ['failed or unfinished'] : [];
   if (state.missingViteGraph) return full('Incomplete Vitest dependency graph');
   if (state.unresolvedRead)
@@ -842,7 +903,12 @@ export function choose(
         if (!graph.unknown.includes('shared-config')) continue;
         // A command opts into declaring all its inputs. Stable resolver
         // settings cannot by themselves invalidate an unrelated edit.
-        if (command && !Object.values(graph.settings ?? {}).includes('invalid JSON')) continue;
+        if (
+          (command || scope?.isolated) &&
+          !Object.values(graph.settings ?? {}).includes('invalid JSON') &&
+          !Object.keys(graph.settings ?? {}).some((path) => dirty.has(path))
+        )
+          continue;
         const file = Object.keys(graph.settings ?? {}).find((f) => /\.jsonc?$/i.test(f));
         return full(
           'Shared setup or custom resolution',
@@ -853,6 +919,9 @@ export function choose(
       const reach = new Map<string, Set<string>>();
       function expand(seen: Set<string>) {
         for (const f of seen) {
+          if (scope && state?.resolutions && Object.hasOwn(state.resolutions, f))
+            for (const paths of Object.values(state.resolutions[f]!))
+              for (const dep of paths) seen.add(dep);
           if (vite && Object.hasOwn(vite.edges, f)) for (const dep of vite.edges[f]!) seen.add(dep);
           for (const graph of [before, inputs])
             if (Object.hasOwn(graph.edges, f))
@@ -885,18 +954,21 @@ export function choose(
       const tests = new Set(state.tests.map((t) => t.file));
       const roots = state.tests.map((t) => [t.file, ...(state.hits[t.id] ?? [])].map(closure));
       const traversed = new Set<string>();
-      for (const members of reach.values()) for (const file of members) traversed.add(file);
+      if (!vite && !command)
+        for (const members of reach.values()) for (const file of members) traversed.add(file);
       // Compiler presets can have arbitrary names. Their recorded edges
       // outrank independence even when there is no Vite project.
-      if (vite || command || policy.independent?.length) {
+      if (scope?.isolated || vite || command || policy.independent?.length) {
         for (const file of Object.keys(inputs.files).filter((f) => compilerConfig.test(f))) {
           // A sibling application can inherit an unavailable compiler preset.
           // Only ancestor configs of Vite inputs can affect their transforms.
           const directory = file.slice(0, file.lastIndexOf('/') + 1);
           if (
             (inputs.unknown.includes(file) || before.unknown.includes(file)) &&
-            (!vite ||
-              [...Object.keys(vite.edges), ...vite.config].some((f) => f.startsWith(directory)))
+            (!vite && scope?.isolated
+              ? [...scope.roots].some((f) => source.test(f) && f.startsWith(directory))
+              : !vite ||
+                [...Object.keys(vite.edges), ...vite.config].some((f) => f.startsWith(directory)))
           )
             return full('Unresolved compiler configuration', { file });
           const dependency = [...dirty].find((changed) => closure(file).has(changed));
@@ -921,12 +993,32 @@ export function choose(
         (f) =>
           (vite
             ? !runnerConfig && f.startsWith('test-runner.config.')
-            : globalInput.test(f) || (!command && !traversed.has(f))) &&
+            : scope?.isolated
+              ? scope.roots.has(f) && scope.ownership(f).scope === 'suite'
+              : globalInput.test(f) || (!command && !traversed.has(f))) &&
           source.test(f) &&
           !tests.has(f) &&
           !/(test|spec)\.[cm]?[jt]sx?$/.test(f),
       );
       const unresolved = new Set([...before.unknown, ...inputs.unknown]);
+      if (scope?.isolated && !vite) {
+        // The actual Jest resolver already attested these imports, including
+        // mapper order. Never extend that proof to an unobserved request.
+        for (const file of scope.roots) if (!scope.gaps.has(file)) unresolved.delete(file);
+        // A type-only chain remains available for edits to its source, but
+        // an erased request cannot load code at runtime.
+        for (const file of traversed) {
+          if (
+            [before, inputs].every(
+              (g) =>
+                g.requests?.[file]?.length &&
+                !g.opaque?.includes(file) &&
+                g.requests[file]!.every((r) => r.kind === 'Type-only import'),
+            )
+          )
+            unresolved.delete(file);
+        }
+      }
       // Testfold loads its own config outside Vite. A helper can feed a hook
       // and also be imported by a single test. The hook affects the suite.
       if (runnerConfig) {
@@ -967,8 +1059,25 @@ export function choose(
         const dep = [...declared].find((f) => unresolved.has(f));
         if (dep) return full('Unresolved suite input', { file: dep });
       }
-      const setting = [...unresolved].find((x) => x.startsWith('settings:'));
-      if (setting && !command) {
+      const setting = [...unresolved].find((x) => {
+        if (!x.startsWith('settings:')) return false;
+        const path = x.slice('settings:'.length);
+        // Data in tests can have fields such as paths or alias. Only a
+        // configuration or a module it loads can set framework options.
+        return (
+          protectedInput.test(path) ||
+          scope?.ownership(path).scope === 'suite' ||
+          globals.some((root) => protectedInput.test(root) && closure(root).has(path))
+        );
+      });
+      if (
+        setting &&
+        !command &&
+        (!scope?.isolated ||
+          dirty.has(setting.slice('settings:'.length)) ||
+          !scope.localGaps ||
+          [...dirty].some((f) => closure(setting.slice('settings:'.length)).has(f)))
+      ) {
         const file = setting.slice('settings:'.length);
         return full('Shared framework settings', {
           file,
@@ -989,11 +1098,23 @@ export function choose(
         const dependency = [...dirty].find((changed) => closure(file).has(changed));
         if (dependency) return full('Global dependency changed', { file, dependency });
       }
+      if (scope?.localGaps)
+        for (const test of state.tests) {
+          if (scope.gapOwners.has(test.file)) {
+            rediscover.add(test.file);
+            chosen.add(test.id);
+          }
+        }
       for (const [i, groups] of roots.entries()) {
         for (const group of groups) {
           const dependency = [...unresolved].find((f) => group.has(f));
-          if (dependency)
-            return full('Unresolved dependency', { file: state.tests[i]!.file, dependency });
+          if (!dependency) continue;
+          const file = state.tests[i]!.file;
+          if (!scope?.localGaps || scope.ownership(dependency).scope !== 'files')
+            return full('Unresolved dependency', { file, dependency });
+          cause ??= { file, dependency };
+          chosen.add(state.tests[i]!.id);
+          rediscover.add(file);
         }
       }
       for (const file of dirty) {
@@ -1008,7 +1129,7 @@ export function choose(
           !Object.hasOwn(before.files, file) ||
           !Object.hasOwn(inputs.files, file) ||
           ((globalInput.test(file) || tests.has(file)) &&
-            !(vite && tests.has(file)) &&
+            !((vite || scope?.isolated) && tests.has(file)) &&
             !independent)
         )
           return full('Inventory or global input: ' + file, { file });
@@ -1029,6 +1150,23 @@ export function choose(
               (rule) => ruleMatches(file, rule.input) && ruleMatches(t.file, rule.tests),
             ),
         );
+        if (
+          !matched.length &&
+          scope?.isolated &&
+          scope.localGaps &&
+          !scope.roots.has(file) &&
+          (!source.test(file) || !vite) &&
+          !globalInput.test(file) &&
+          !policy.inputs?.length &&
+          !policy.independent?.length &&
+          !state.children &&
+          !inputs.sharedChild &&
+          !before.sharedChild &&
+          !independent
+        ) {
+          reasons.push('No project reader: ' + file);
+          continue;
+        }
         if (!matched.length && independent) {
           reasons.push('Independent input: ' + file);
           continue;
@@ -1055,6 +1193,7 @@ export function choose(
   return {
     selected,
     rediscover: [...rediscover],
+    cause,
     reason: reasons.join(', ') || 'Inputs unchanged',
     reused: state.tests.filter((t) => t.status === 'passed' && !selected.includes(t)).length,
     skipped: state.tests.filter((t) => t.status === 'skipped' && !selected.includes(t)).length,

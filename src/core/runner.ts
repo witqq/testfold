@@ -124,7 +124,7 @@ export class TestRunner {
           groups: suiteNames?.filter((name) => Object.hasOwn(this.config.groups ?? {}, name)) ?? [],
           env: options.env,
         });
-      await (verifyLoad ? verifyLoad.reads.observeChildren(prepare) : prepare());
+      await (verifyLoad ? verifyLoad.reads.prepare(cwd, prepare) : prepare());
     }
     const session = new Session(
       this.config,

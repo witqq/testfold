@@ -89,6 +89,33 @@ function compareFailure(actual, reference) {
 try {
   for (const engine of ['jest', 'vitest']) {
     const { write, run } = project(engine);
+    const api =
+      engine === 'vitest'
+        ? "import {test,expect} from 'vitest';import fs from 'node:fs';"
+        : "const fs=require('node:fs');";
+    if (engine === 'jest')
+      write('jest.config.cjs', "module.exports={testEnvironment:'node',transform:{}}");
+    write('guide.md', 'small');
+    write('notes.md', 'small');
+    write(
+      'A.test.js',
+      api + "const row={paths:[]};test('size',()=>expect(fs.statSync('guide.md').size).toBe(5))",
+    );
+    run(0);
+    write('notes.md', 'longer');
+    assert.equal(run(0).selection.reused, 2);
+    write('guide.md', 'longer');
+    const changed = run(1);
+    assert.equal(changed.selection.reused, 1, JSON.stringify(changed.selection.causes));
+    compareFailure(changed, run(1, {}, '--full'));
+    write('guide.md', 'small');
+    write('B.js', (engine === 'jest' ? 'module.exports=' : 'export default ') + 'false');
+    const both = run(0);
+    assert.equal(both.selection.executed, 2);
+    assert.equal(both.summary.suites[0].processes.length, 1);
+  }
+  for (const engine of ['jest', 'vitest']) {
+    const { write, run } = project(engine);
     assert.doesNotMatch(run(0).stderr, /Testfold warning/);
     assert.equal(run(0).selection.reused, 2);
     const local = run(0, { TF_A: '' }, '--plan').selection;
@@ -314,11 +341,19 @@ try {
   compareFailure(mapped, alias.run(1, input, '--full'));
   alias.write(
     'A.js',
-    "if(global.branch)require('@example/unseen');module.exports=require('@example/index').value",
+    "if(process.env.TF_A)require('@example/unseen');module.exports=require('@example/index').value",
   );
   alias.run(0, {}, '--full');
   const uncertain = alias.run(0, {}, '--plan').selection;
-  assert.equal(uncertain.reused, 0);
+  assert.equal(uncertain.reused, 1);
+  assert.deepEqual(
+    uncertain.tests.map((t) => t.file),
+    ['A.test.js'],
+  );
+  assert.equal(
+    alias.run(2, input).summary.exitCode,
+    alias.run(2, input, '--full').summary.exitCode,
+  );
   assert(uncertain.causes.some((c) => c.file === 'A.js' && c.source === 'import'));
   const esm = { NODE_OPTIONS: '--experimental-vm-modules' };
   alias.write(

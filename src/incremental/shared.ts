@@ -1,3 +1,6 @@
+import { registerHooks } from 'node:module';
+import { fileURLToPath } from 'node:url';
+import { relative } from 'node:path';
 import { watchReads } from '../instrumentation/reads.js';
 import { duringChildObservation } from '../instrumentation/children.js';
 import type { Inputs } from './inputs.js';
@@ -13,6 +16,26 @@ export class SharedReads {
     return duringChildObservation(() => {
       this.child = true;
     }, call);
+  }
+  async prepare<T>(cwd: string, call: () => T) {
+    const hooks = registerHooks({
+      resolve: (name, context, next) => {
+        const result = next(name, context);
+        if (result.url.startsWith('file:')) {
+          const file = relative(cwd, fileURLToPath(result.url)).replaceAll('\\', '/');
+          if (!file.split('/').includes('node_modules')) {
+            if (file.startsWith('../')) this.unknown = true;
+            else this.files.add(file);
+          }
+        }
+        return result;
+      },
+    });
+    try {
+      return await this.during(cwd, call);
+    } finally {
+      hooks.deregister();
+    }
   }
   async during<T>(cwd: string, call: () => T): Promise<Awaited<T>> {
     const stop = watchReads(

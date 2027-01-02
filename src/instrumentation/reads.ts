@@ -20,6 +20,8 @@ function patch() {
   ] as const) {
     const target = api as unknown as Record<string, unknown>;
     for (const [operation, kind] of Object.entries({
+      stat: 'file',
+      lstat: 'file',
       readFile: 'file',
       createReadStream: 'file',
       open: 'file',

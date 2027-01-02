@@ -21,7 +21,13 @@ const digest = z.string().regex(/^[0-9a-f]{64}$/);
 const edges = z.record(path, z.array(path));
 const schema = z.object({
   vitest: z
-    .object({ config: z.array(path), setup: z.array(path), globalSetup: z.array(path), edges })
+    .object({
+      isolated: z.boolean().optional(),
+      config: z.array(path),
+      setup: z.array(path),
+      globalSetup: z.array(path),
+      edges,
+    })
     .optional(),
   missingViteGraph: z.boolean().optional(),
   environment: digest,

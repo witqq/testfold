@@ -75,7 +75,10 @@ function caller(cwd: string, event: { kind: string }) {
         (normalized.includes('/node_modules/vitest/dist/') &&
           (frame.includes('ModuleTransformService.readFileConcurrently ') ||
             frame.includes('getSpecificationsOptions ') ||
-            frame.includes('getSpecificationDocblock '))) ||
+            frame.includes('getSpecificationDocblock ') ||
+            frame.includes('getFileSizes ') ||
+            frame.includes('FilesStatsCache.updateStats ') ||
+            frame.includes('readFileStats '))) ||
         (normalized.includes('/node_modules/vite/dist/') && frame.includes('loadAndTransform ')) ||
         /\/node_modules\/testfold\/(dist|src)\/instrumentation\/playwright\.[jt]s$/.test(
           normalized,

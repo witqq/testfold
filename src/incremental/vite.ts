@@ -6,6 +6,7 @@ import type { Reporter, TestModule } from 'vitest/node';
 import type { Index } from './inputs.js';
 
 export interface ViteGraph {
+  isolated?: boolean;
   config: string[];
   setup: string[];
   globalSetup: string[];
@@ -69,7 +70,14 @@ export default class Dependencies implements Reporter {
       if (![...files, ...setup].every((f) => Object.hasOwn(edges, f))) return;
       writeFileSync(
         output,
-        JSON.stringify({ files, config: [...inputs], setup, globalSetup, edges }),
+        JSON.stringify({
+          isolated: project.config.isolate === true,
+          files,
+          config: [...inputs],
+          setup,
+          globalSetup,
+          edges,
+        }),
         {
           flag: 'wx',
           mode: 0o600,
@@ -113,11 +121,13 @@ export function incorporateGraph(path: string, state: Index, checks: { file: str
     )
       throw Error('Incomplete Vitest inputs');
     const graph = (state.vitest ??= {
+      isolated: true,
       config: [],
       setup: [],
       globalSetup: [],
       edges: Object.create(null),
     });
+    graph.isolated = !!graph.isolated && data.isolated === true;
     graph.config = [...new Set([...graph.config, ...data.config])];
     graph.globalSetup = [...new Set([...graph.globalSetup, ...data.globalSetup])];
     graph.setup = [...new Set([...graph.setup, ...data.setup])];

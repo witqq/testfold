@@ -7,6 +7,7 @@ import type { Suite, Config, SuiteResult, AggregatedResults } from '../config/ty
 import type { RunOptions } from '../core/runner.js';
 import {
   hash,
+  framework,
   reportEngine,
   checkSchema,
   usesVitest,
@@ -81,10 +82,14 @@ function batches(tests: Check[]) {
 // Resolve every partial command before reserving history or entering hooks.
 // Defer only the private output directory, which does not exist for --plan.
 const placeholder = '__TESTFOLD_SELECTION__';
-function prepare(job: Job) {
+function prepare(job: Job, suite: Suite) {
   const { plan, previous, adapter } = job;
   if (!plan.selected || !previous || !adapter) return;
   job.commands = [];
+  const engine = !job.policy.adapter && framework(suite.command);
+  const combineFiles = engine === 'jest' || engine === 'vitest';
+  let batch: Prepared | undefined;
+  let bytes = 0;
   for (const tests of batches(plan.selected)) {
     const file = tests[0]!.file;
     const discover = !!plan.rediscover?.includes(file) && !adapter.fixedInventory;
@@ -96,7 +101,23 @@ function prepare(job: Job) {
         list = data;
       });
     if (!args) return full('Cannot isolate identities');
-    job.commands.push({ tests, args, list, discover });
+    // Only validated full-file selectors compose. Name filters and retries
+    // stay separate so one file cannot satisfy another file's assertion.
+    if (combineFiles && discover) {
+      const size = Buffer.byteLength(file) + 1;
+      if (batch && bytes + size < 32768) {
+        batch.tests.push(...tests);
+        batch.args.push(file);
+        bytes += size;
+        continue;
+      }
+      bytes = size;
+      batch = { tests, args, discover };
+      job.commands.push(batch);
+    } else {
+      batch = undefined;
+      job.commands.push({ tests, args, list, discover });
+    }
   }
   return undefined;
 }
@@ -231,7 +252,7 @@ export class Session {
         policy.adapter ||
         Object.values(s.environments ?? {}).some((env) => env.urlExtractor);
       const configuration = hash([
-        'config-v37-worker-inputs',
+        'config-v38-selection',
         callbacks && !portable ? this.instance : undefined,
         extra,
         s,
@@ -295,6 +316,9 @@ export class Session {
         : await this.history.previous(family, (file) => {
             duplicate = file;
           });
+      const runnerConfig = o.configPath
+        ? relative(this.cwd, resolve(this.cwd, o.configPath)).replaceAll('\\', '/')
+        : undefined;
       if (!this.inputs) {
         const start = performance.now();
         this.inputs = snapshot(
@@ -304,6 +328,7 @@ export class Session {
           o.rebuildIndex || job.previous?.configuration !== configuration
             ? undefined
             : job.previous.inputs,
+          !this.instance && this.config.hooks?.beforeSnapshot ? runnerConfig : undefined,
         );
         this.shared.apply(this.inputs);
         this.indexing = {
@@ -311,9 +336,6 @@ export class Session {
           entries: Object.keys(this.inputs.files).length,
         };
       }
-      const runnerConfig = o.configPath
-        ? relative(this.cwd, resolve(this.cwd, o.configPath)).replaceAll('\\', '/')
-        : undefined;
       const inputs = this.inputs;
       const automatic = policy.environment === 'auto';
       const entries = automatic ? Object.entries(inputs.envReads ?? {}) : [];
@@ -385,6 +407,7 @@ export class Session {
                 portable?.isolatedTests,
                 runnerConfig,
                 dynamic,
+                ownership,
               );
       const previousVariables = job.previous?.variables;
       if (
@@ -414,7 +437,7 @@ export class Session {
         (job.plan.selected || job.previous.environment === job.environment)
       )
         this.shared.merge(job.previous.inputs, !!job.plan.selected);
-      const fallback = prepare(job);
+      const fallback = prepare(job, s);
       if (fallback) {
         job.plan = fallback;
         job.causes.push({ reason: fallback.reason, source: 'selection', scope: 'suite' });
@@ -720,6 +743,9 @@ export class Session {
       if (!result.success && !ran.some((t) => t.status === 'failed')) return false;
       if (result.errorCategory === 'infra_error' || result.errorCategory === 'timeout')
         return false;
+      const expectedFiles =
+        prepared?.discover && tests ? new Set(tests.map((t) => t.file)) : undefined;
+      const reportedFiles = new Set(checks.map((t) => t.file));
       if (
         j.notCached ||
         ambiguous.length ||
@@ -731,7 +757,9 @@ export class Session {
             ? !checks.length ||
               (!ran.length &&
                 (checks.length !== result.skipped || checks.some((t) => t.blocked))) ||
-              checks.some((t) => t.file !== tests[0]!.file)
+              !expectedFiles ||
+              reportedFiles.size !== expectedFiles.size ||
+              [...expectedFiles].some((f) => !reportedFiles.has(f))
             : covered.length !== tests.length ||
               tests.some((t) => !covered.some((r) => r.id === t.id))))
       ) {
@@ -763,7 +791,7 @@ export class Session {
           if (failure) diagnoses.set(t.id, failure);
         }
       if (tests && prepared?.discover) {
-        state.tests = [...state.tests.filter((t) => t.file !== tests[0]!.file), ...checks];
+        state.tests = [...state.tests.filter((t) => !reportedFiles.has(t.file)), ...checks];
         for (const t of tests) pending.delete(t.id);
       }
       for (const t of covered) {

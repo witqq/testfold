@@ -1,6 +1,7 @@
 import type { SelectionCause, SelectionWarning } from '../config/types.js';
 import type { Policy } from './engine.js';
 import {
+  choose,
   dynamicSites,
   type environmentScope,
   withGroups,
@@ -27,11 +28,11 @@ export function refineSelection(plan: Plan, evidence: Evidence) {
   const { scope, state, inputs, changed, required, automatic, policy, runnerConfig } = evidence;
   const causes: SelectionCause[] = [];
   const seen = new Set<string>();
-  const files = new Set<string>();
+  const files = new Set<string>(scope?.localGaps ? scope.gapOwners : []);
   let local =
     automatic &&
     !!scope &&
-    !scope.uncertain &&
+    (!scope.uncertain || scope.localGaps) &&
     policy.unit !== 'command' &&
     !policy.external &&
     !state?.incomplete &&
@@ -57,7 +58,10 @@ export function refineSelection(plan: Plan, evidence: Evidence) {
         ])
       : undefined;
   function add(c: SelectionCause, affectsEnvironment = false) {
-    if (affectsEnvironment) {
+    if (
+      affectsEnvironment &&
+      !(scope?.localGaps && c.file && !scope.roots.has(c.file) && c.source === 'environment')
+    ) {
       if (c.scope !== 'files' || !c.owners?.length) local = false;
       else for (const file of c.owners) files.add(file);
     }
@@ -109,7 +113,11 @@ export function refineSelection(plan: Plan, evidence: Evidence) {
       });
     if (dirty.size && graph && !state?.vitest && policy.unit !== 'command') {
       for (const [file, key] of Object.entries(graph.settings ?? {}))
-        if (graph.unknown.includes('settings:' + file) || graph.unknown.includes('shared-config'))
+        if (
+          plan.cause?.file === file &&
+          (plan.reason === 'Shared framework settings' ||
+            plan.reason === 'Shared setup or custom resolution')
+        )
           add({
             file,
             setting: key,
@@ -254,15 +262,20 @@ export function refineSelection(plan: Plan, evidence: Evidence) {
     add({ source: 'selection', reason: plan.reason, scope: 'suite' });
 
   // A local key change must rediscover the whole file: the key can alter
-  // the test inventory. On simultaneous edits keep the wider plan.
+  // the test inventory. File edits must independently pass all planner
+  // guards before we can union their owners with environment readers.
   if (
     state &&
     local &&
-    !dirty.size &&
     files.size &&
     (plan.reason === 'Dynamic environment access' || plan.reason === 'Declared environment changed')
   ) {
-    const ids = new Set(state.pending);
+    const edits = dirty.size
+      ? choose(state, inputs, state, policy, undefined, runnerConfig, undefined, scope)
+      : undefined;
+    if (edits && !edits.selected) return { plan, causes, changes: dirty.size + changed.length };
+    for (const f of edits?.rediscover ?? []) files.add(f);
+    const ids = new Set([...state.pending, ...(edits?.selected ?? []).map((t) => t.id)]);
     for (const f of state.pendingFiles ?? []) files.add(f);
     for (const t of state.tests) if (t.status === 'failed' || files.has(t.file)) ids.add(t.id);
     const selected = withGroups(state.tests, ids, policy);

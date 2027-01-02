@@ -100,6 +100,20 @@ try {
     assert.equal(!!lastIndex().inputs.sharedChild, point !== 'import', point);
   }
   rmSync(join(cwd, 'test-runner.config.mjs'));
+  // A second hook must not turn the inactive preparation branch into
+  // a shared process. Running the branch must still block automatic reuse.
+  for (const target of ['other', 'jest']) {
+    write(
+      'test-runner.config.mjs',
+      `export default {suites:['jest'],hooks:{
+      beforeSnapshot:async({suites})=>{if(suites.includes('${target}')) (await import('./build.cjs')).default()},
+      afterSuite:async()=>{}
+    }}`,
+    );
+    full();
+    assert.equal(run(0)[0].reused, target === 'other' ? 1 : 0);
+  }
+  rmSync(join(cwd, 'test-runner.config.mjs'));
   rmSync(join(cwd, 'build.cjs'));
   write('other.js', `const name='${variable}';module.exports=process.env[name]`);
   write('unused.js', 'module.exports=process.env.TESTFOLD_UNRELATED');
