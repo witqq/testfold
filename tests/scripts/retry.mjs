@@ -11,7 +11,6 @@ import {
   mkdirSync,
   rmSync,
   renameSync,
-  cpSync,
 } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -153,25 +152,14 @@ assert.equal(calls(), 'ac');
 // Stop between independent file commands, exactly at the second child registration.
 write('one.js', 'module.exports=1');
 write('a.test.js', mark + "require('./one');test('first',()=>call('a'))");
-cpSync('dist', path('node_modules/testfold/dist'), { recursive: true });
-cpSync('package.json', path('node_modules/testfold/package.json'));
 function interrupt(hook, pending = false) {
-  // Built-in discovery batches both files. Use the same Jest engine as an
-  // explicit adapter to keep a real second child for the interruption probes.
-  const hooks =
+  configure(
+    { retrySafe: true },
     hook === 'guard'
       ? "hooks:{afterSuite:async()=>{if(globalThis.interruptRun){process.kill(process.pid,'SIGKILL');return {ok:false}}}}"
       : hook
         ? "hooks:{afterAll:async()=>{if(globalThis.interruptRun)process.kill(process.pid,'SIGKILL')}}"
-        : '';
-  write(
-    'test-runner.config.mjs',
-    `
-    import {resolveEngine} from 'testfold';
-    const suite = ${JSON.stringify(suite)};
-    suite.incremental = {retrySafe:true, adapter:resolveEngine(suite)};
-    export default {artifactsDir:'out', suites:[suite], reporters:['json','console'], ${hooks}};
-  `,
+        : '',
   );
   fresh();
   run(0, '--full');

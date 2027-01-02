@@ -202,6 +202,13 @@ try {
     rmSync(join(cwd, 'dormant.js'));
     rmSync(join(cwd, 'alias'));
     assert.deepEqual(plan().cause, { file: 'alias', setting: 'previous snapshot' });
+    write(
+      'case.test.js',
+      fixture + "\ntest('link',()=>require('node:fs').symlinkSync('unused.js','late-link'))",
+    );
+    assert.match(full().notCached, /Project input changed during execution: late-link/);
+    rmSync(join(cwd, 'late-link'));
+    write('case.test.js', fixture);
   }
   // Separate file inventories in one CLI invocation must not share the environment scope.
   rmSync(join(cwd, 'jest.config.cjs'));

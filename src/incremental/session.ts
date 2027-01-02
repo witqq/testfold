@@ -22,6 +22,7 @@ import {
   dynamicSites,
   environmentScope,
   journalFailure,
+  changedInput,
   snapshot,
   full,
   withGroups,
@@ -39,6 +40,7 @@ import { collect } from '../instrumentation/collect.js';
 type Invoke = (suite: Suite, args: string[], rediscover?: boolean) => Promise<SuiteResult>;
 type Prepared = { tests: Check[]; args: string[]; list?: string; discover: boolean };
 type Job = {
+  checkpoint: boolean;
   commands?: Prepared[];
   family: string;
   environment: string;
@@ -88,7 +90,8 @@ function prepare(job: Job, suite: Suite) {
   if (!plan.selected || !previous || !adapter) return;
   job.commands = [];
   const engine = !job.policy.adapter && framework(suite.command);
-  const combineFiles = engine === 'jest' || engine === 'vitest';
+  // A single framework process cannot checkpoint each completed file.
+  const combineFiles = !job.checkpoint && (engine === 'jest' || engine === 'vitest');
   let batch: Prepared | undefined;
   let bytes = 0;
   for (const tests of batches(plan.selected)) {
@@ -270,6 +273,8 @@ export class Session {
         process.arch,
       ]);
       const job: Job = {
+        checkpoint:
+          !!policy.retrySafe && !this.config.hooks && !policy.coverage && !policy.external,
         family,
         scope,
         configuration,
@@ -447,6 +452,47 @@ export class Session {
         job.commands = undefined;
       }
     }
+  }
+  observations(s: Suite) {
+    const job = this.jobs.get(s.name)!;
+    const state = job.previous;
+    // A reusable result after an unrelated edit is not a fresh graph.
+    // Planning also cannot attest to hooks which only run during execution.
+    if (
+      !state ||
+      job.plan.selected?.length !== 0 ||
+      job.changes !== 0 ||
+      this.config.hooks?.beforeSnapshot ||
+      this.config.hooks?.beforeReuse ||
+      state.pending.length ||
+      state.pendingFiles?.length ||
+      state.incomplete ||
+      state.environment !== job.environment ||
+      state.configuration !== job.configuration ||
+      state.tests.some((t) => t.status !== 'passed' || t.attempts.length !== 1)
+    )
+      return;
+    return {
+      edges: state.inputs.edges,
+      resolutions: state.resolutions,
+      vitest: state.vitest,
+      // Filesystem events name reading files, not individual assertions.
+      readersByFile: state.reads,
+      outside: state.calls?.outside,
+      tests: state.tests.map(({ id, file, titles, status, duration }) => ({
+        id,
+        file,
+        titles,
+        status,
+        duration,
+        calls: state.calls?.tests[id],
+        hits: state.hits[id],
+      })),
+      complete: {
+        calls: state.tests.every((t) => !!state.calls?.tests[t.id]),
+        readsById: false as const,
+      },
+    };
   }
   notices(s: Suite) {
     const job = this.jobs.get(s.name)!;
@@ -831,13 +877,9 @@ export class Session {
       );
       if (
         tests &&
-        !this.config.hooks &&
-        !j.policy.coverage &&
-        !j.policy.external &&
-        j.policy.retrySafe &&
+        j.checkpoint &&
         pending.size &&
-        hash(state.inputs.files) ===
-          hash(snapshot(this.cwd, this.root, undefined, state.inputs).files)
+        changedInput(this.cwd, this.root, state.inputs) === undefined
       ) {
         this.shared.apply(state.inputs);
         // URL extraction for another batch may still be pending.
@@ -956,14 +998,8 @@ export class Session {
   finish(results: AggregatedResults) {
     if (!this.history) return;
     if (this.inputs) this.shared.apply(this.inputs);
-    const before = this.inputs?.files;
-    const after = before && snapshot(this.cwd, this.root, undefined, this.inputs).files;
-    const changed =
-      before &&
-      after &&
-      (Object.keys(before).find((f) => before[f] !== after[f]) ??
-        Object.keys(after).find((f) => !Object.hasOwn(before, f)));
-    const stable = before && changed === undefined;
+    const changed = this.inputs && changedInput(this.cwd, this.root, this.inputs);
+    const stable = this.inputs && changed === undefined;
     if (!stable && this.partial)
       throw Error('Project inputs changed during partial execution. Run again.');
     for (const [name, j] of this.jobs) {

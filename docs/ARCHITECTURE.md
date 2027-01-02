@@ -159,6 +159,10 @@ interface Reporter {
 
 ### Engine adapters
 
+The internal `ObservationPlan` uses the same read-only planning path as `TestRunner`. Only an unchanged, reusable suite with successful single attempts can supply observations. A missing entry requires fresh evidence. Call records and coverage hits use test IDs. Filesystem observations retain their reader paths, including the empty shared reader. They cannot establish which assertion read a file. Call completeness means every test supplied a record, and does not certify execution of individual source lines.
+
+Testfold batches whole-file discovery unless a safe retry policy permits checkpoints between files. Each checkpoint and the final check rescan names, contents and permissions without rebuilding the dependency graph. A change during partial execution invalidates the run.
+
 For eligible Jest and Vitest files the worker samples V8 function counters around individual tests. The worker begins recording before test module evaluation and keeps calls outside test boundaries separate. A private invocation directory contains digests of test identities and file/function pairs. The counters belong to one isolate. Overlap, duplicate names, absent evidence and coverage conflicts cannot certify independence. Never replace a project's existing setup to obtain a trace. Run `node tests/scripts/calls.mjs` after building to check attribution against the actual reporter IDs and module initialization.
 
 The file planner runs first. A single changed input can narrow that plan if its structural digest and test registrations are stable, the old and new bodies belong to the supported expression subset, and each candidate test has positive call evidence. A file-level rediscovery remains mandatory when those checks fail. A partial run replaces evidence for executed IDs and retains untouched IDs. Local and portable snapshots carry hashes of structure and function bodies. The trace does not contain source text.

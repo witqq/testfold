@@ -141,19 +141,9 @@ export const cliLoads = new WeakMap<
   object,
   { verify: ReturnType<typeof watchConfigLoad>; reads: import('./shared.js').SharedReads }
 >();
-export function snapshot(
-  cwd: string,
-  artifacts: string,
-  base?: string,
-  previous?: Inputs,
-  preparationConfig?: string,
-  candidates?: Set<string>,
-): Inputs {
+function fingerprints(cwd: string, artifacts: string) {
   const files: Inputs['files'] = Object.create(null),
-    edges: Inputs['edges'] = Object.create(null),
-    unknown: string[] = [];
-  let unsupported: string | undefined;
-  const unsupportedEntries: string[] = [];
+    unsupportedEntries: string[] = [];
   const fingerprint = (path: string) =>
     createHash('sha256').update(String(lstatSync(path).mode) + '\0');
   files['./'] = fingerprint(cwd).digest('hex');
@@ -163,9 +153,7 @@ export function snapshot(
     (path, file, regular) => {
       if (regular) files[file] = fingerprint(path).update(readFileSync(path)).digest('hex');
       else {
-        unsupported ??= file;
         unsupportedEntries.push(file);
-        unknown.push('*');
       }
     },
     (file) => {
@@ -178,6 +166,33 @@ export function snapshot(
     if (existsSync(path) && lstatSync(path).isFile())
       files[file] = fingerprint(path).update(readFileSync(path)).digest('hex');
   }
+  return { files, unsupportedEntries };
+}
+
+// Checkpoints and final validation need the same bytes and modes, never a new graph.
+export function changedInput(cwd: string, artifacts: string, before: Inputs) {
+  const { files, unsupportedEntries } = fingerprints(cwd, artifacts);
+  const prior = before.unsupportedEntries ?? [];
+  return (
+    unsupportedEntries.find((file, i) => file !== prior[i]) ??
+    prior[unsupportedEntries.length] ??
+    Object.keys(before.files).find((f) => before.files[f] !== files[f]) ??
+    Object.keys(files).find((f) => !Object.hasOwn(before.files, f))
+  );
+}
+
+export function snapshot(
+  cwd: string,
+  artifacts: string,
+  base?: string,
+  previous?: Inputs,
+  preparationConfig?: string,
+  candidates?: Set<string>,
+): Inputs {
+  const { files, unsupportedEntries } = fingerprints(cwd, artifacts);
+  const unsupported = unsupportedEntries[0];
+  const edges: Inputs['edges'] = Object.create(null);
+  const unknown: string[] = unsupported ? ['*'] : [];
   // Check configuration keys, never package names or arbitrary text values.
   let customCompiler = Object.keys(files).some((f) =>
     /(^|\/)(babel\.config\.|\.babelrc|\.swcrc)/.test(f),

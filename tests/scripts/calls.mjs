@@ -13,6 +13,7 @@ import {
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { callKey } from '../../dist/instrumentation/calls.js';
+import { ObservationPlan, TestRunner } from '../../dist/core/runner.js';
 const parent = resolve('agent_temp_files_local');
 mkdirSync(parent, { recursive: true });
 for (const engine of ['jest', 'vitest'])
@@ -124,9 +125,26 @@ for (const engine of ['jest', 'vitest'])
     const update = (i, from, to) =>
       write(module(i), readFileSync(at(module(i)), 'utf8').replace(from, to));
     if (layout === 'module') {
+      const runner = await TestRunner.fromConfigFile(at('package.json'), cwd);
+      const history = new ObservationPlan();
+      const runs = () => readdirSync(at('test-results/runs'));
+      const prior = runs();
+      await runner.run(undefined, history);
+      const [evidence] = history.suites.values();
+      assert.deepEqual(evidence?.complete, { calls: true, readsById: false });
+      for (const test of evidence.tests) {
+        assert.equal(test.status, 'passed');
+        assert(test.duration >= 0);
+        assert.deepEqual(test.calls, trace.tests[test.id]);
+      }
+      assert.deepEqual(runs(), prior);
       // Preserve observations for the untouched cases between partial runs.
       for (const i of [1, 3]) {
         update(i, 'shared(' + i + ')', 'shared(' + i + ' + 0)');
+        const beforePlan = runs();
+        await runner.run(undefined, history);
+        assert.deepEqual([...history.suites.values()], [undefined]);
+        assert.deepEqual(runs(), beforePlan);
         const edit = run(0);
         assert.equal(edit.executed, 1);
         assert.equal(edit.results[0].id, start.results.find((t) => t.titles[0] === 'case ' + i).id);

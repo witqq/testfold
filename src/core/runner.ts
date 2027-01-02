@@ -63,6 +63,14 @@ export interface RunOptions {
   file?: string | string[];
 }
 
+// Internal consumers use the normal read-only plan, including configuration,
+// suite selection and environment validation. Never serialize the graph in CLI output.
+export class ObservationPlan {
+  readonly plan = true;
+  readonly suites = new Map<string, ReturnType<Session['observations']>>();
+  constructor(readonly env?: string) {}
+}
+
 export class TestRunner {
   private config: ValidatedConfig;
   private readonly instance = randomUUID();
@@ -103,6 +111,7 @@ export class TestRunner {
     suiteNames?: string[],
     options: RunOptions = {},
   ): Promise<AggregatedResults & RunContext> {
+    if (options instanceof ObservationPlan) options.suites.clear();
     options.signal?.throwIfAborted();
     const cwd = options.cwd ?? this.cwd;
     // Load environment-specific .env file
@@ -150,7 +159,10 @@ export class TestRunner {
         verifyLoad?.verify(resolve(cwd, this.config.artifactsDir));
       if (!options.plan && !options.explain)
         for (const s of suitesToRun) warn(s.name, session.notices(s));
-      if (options.plan || options.explain) {
+      if (options instanceof ObservationPlan) {
+        for (const suite of suitesToRun)
+          options.suites.set(suite.name, session.observations(suite));
+      } else if (options.plan || options.explain) {
         for (const s of suitesToRun) {
           const report = session.report(s, true);
           const scope = report.selected
