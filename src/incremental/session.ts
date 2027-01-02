@@ -570,6 +570,7 @@ export class Session {
     }
     let batch = 0;
     let executed = 0;
+    let ambiguousSkips = 0;
     const base = dirname(s.env!.TESTFOLD_RESULT_FILE!);
     const attempts: Record<string, string[]> = Object.create(null);
     const results: SuiteResult[] = [];
@@ -655,9 +656,13 @@ export class Session {
           console.error(
             JSON.stringify({ suite: s.name, reason: 'Duplicate test identity', cause: { file } }),
           );
-        executed += ambiguous
-          .flatMap((g) => g.observations)
-          .filter((t) => t.status !== 'skipped').length;
+        for (const group of ambiguous) {
+          for (const observation of group.observations) {
+            if (observation.status !== 'skipped') executed++;
+            else if (!tests || prepared?.discover || tests.some((t) => t.id === group.id))
+              ambiguousSkips++;
+          }
+        }
       }
       incorporateReads(observed.env.TESTFOLD_READ_EVENTS, state, checks);
       if (
@@ -835,7 +840,8 @@ export class Session {
     const ran = [...actual.values()].filter((t) => t.status !== 'skipped');
     // Current observations already exclude name-filter placeholders and
     // retain the last outcome per ID, even if a later command failed.
-    const skipped = [...reported.values()].filter((t) => t.status === 'skipped').length;
+    const skipped =
+      ambiguousSkips + [...reported.values()].filter((t) => t.status === 'skipped').length;
     if (ok && j.plan.selected && !ran.length && !j.plan.reused) {
       const last = results.at(-1)!;
       last.success = false;

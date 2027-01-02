@@ -227,6 +227,20 @@ try {
       if (code === 1) compareFailure({ selection: actual }, reference);
       if (code !== 2) assert.equal(actual.executed, 1);
     }
+    write(
+      'A.test.js',
+      api +
+        `if (process.env.TF_A) {
+      test.skip('same',()=>{});test.skip('same',()=>{});
+    } else test('A',()=>{})`,
+    );
+    run(0, {}, '--full');
+    const collision = run(2, env);
+    assert.equal(collision.summary.totals.skipped, 2);
+    assert.equal(collision.selection.ambiguous[0].observations.length, 2);
+    assert.equal(collision.selection.attemptsFiles.length, 1);
+    assert.equal(run(0, env, '--plan').selection.reused, 0);
+    assert.equal(run(0, env, '--full').summary.totals.skipped, 3);
     console.log(engine, 'rediscovered skips and aggregate status passed');
   }
   for (const meta of ['(import.meta)', '(import.meta as any)']) {

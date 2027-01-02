@@ -235,7 +235,7 @@ Set `incremental: false` to run on every invocation while keeping observations f
 
 The terminal previews up to six cases per suite with their file, nested title and action. In the redirected JSON plan, `tests` lists scheduled identities and `retained` lists previous passes and skips by ID, file, project, title path and status. An initial cold run has no known names yet.
 
-`selection.tests` describes the plan before rediscovery. Use `reusedIds` for previous passes and `skippedIds` for previous skips retained by the plan. Check `results` for newly observed skips. A cached suite may have no observations. Treat missing or ambiguous evidence as unverified.
+`selection.tests` describes the plan before rediscovery. Use `reusedIds` for previous passes and `skippedIds` for previous skips retained by the plan. Check `results` for newly observed skips and `ambiguous[].observations` for repeated IDs. If a collision prevents verification of a partial selection, Testfold returns 2 and still counts the observed skips. A cached suite may have no observations. Treat missing or ambiguous evidence as unverified.
 
 ### Select Vitest tests in a workspace
 
