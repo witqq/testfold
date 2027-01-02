@@ -328,6 +328,29 @@ for (const engine of ['jest', 'vitest'])
         assert.deepEqual(outcome(changed), outcome(run(1, '--full')));
         write('input.txt', 'yes');
       }
+      // Run the callback after the second case has started. Neither a late
+      // file read nor an environment lookup belongs to the waiting case.
+      write(
+        file,
+        header +
+          `
+        let ready;
+        const gate = new Promise(resolve=>{ready=resolve});
+        let finished;
+        const done = new Promise(resolve=>{finished=resolve});
+        test('origin',()=>{
+          setTimeout(async()=>{
+            await gate;
+            void process.env.TESTFOLD_CASE_LATE;
+            fs.readFileSync('input.txt');
+            finished();
+          },0);
+        });
+        test('waiter',async()=>{ready();await done});
+      `,
+      );
+      run(0, '--full');
+      assert.equal((await inspect())?.complete.readsById, false);
     }
     rmSync(cwd, { recursive: true });
   }
