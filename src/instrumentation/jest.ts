@@ -41,7 +41,9 @@ export function observeJest(
         const jsc = options?.jsc as Record<string, unknown> | undefined;
         return (
           Object.keys(options ?? {}).every((k) => ['jsc', 'module', 'sourceMaps'].includes(k)) &&
-          Object.keys(jsc ?? {}).every((k) => ['parser', 'target'].includes(k))
+          Object.keys(jsc ?? {}).every((k) => ['parser', 'target', 'transform'].includes(k)) &&
+          // The SWC Jest adapter inserts this flag during initialization.
+          (!jsc?.transform || JSON.stringify(jsc.transform) === '{"hidden":{"jest":true}}')
         );
       } catch {
         return false;

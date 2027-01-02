@@ -36,6 +36,9 @@ export function shape(
 ): Shape | undefined {
   const functions = new Map<string, FunctionDeclaration | ArrowFunction>();
   const bindings = new Set<string>();
+  // Property reads must stay on plain data constructed by a local
+  // computation. Following prototypes can expose shared runtime state.
+  const fields = new Map<string, Set<string>>();
   const initializers = new Set<string>();
   const descendants = new Map<string, Set<string>>();
   let callees = initializers;
@@ -83,7 +86,12 @@ export function shape(
       return [e.condition, e.whenTrue, e.whenFalse].every((x) => expression(x, locals));
     if (ts.isTemplateExpression(e))
       return e.templateSpans.every((s) => expression(s.expression, locals));
-    if (ts.isPropertyAccessExpression(e)) return expression(e.expression, locals);
+    if (ts.isPropertyAccessExpression(e))
+      return (
+        ts.isIdentifier(e.expression) &&
+        locals.has(e.expression.text) &&
+        fields.get(e.expression.text)?.has(e.name.text) === true
+      );
     if (
       ts.isCallExpression(e) &&
       ts.isIdentifier(e.expression) &&
@@ -136,6 +144,25 @@ export function shape(
       return s.declarationList.declarations.every((d) => {
         if (!ts.isIdentifier(d.name) || !d.initializer || !expression(d.initializer, locals))
           return false;
+        const init = d.initializer;
+        if (ts.isCallExpression(init) && ts.isIdentifier(init.expression)) {
+          const body = functions.get(init.expression.text)?.body;
+          const last = body && ts.isBlock(body) ? body.statements.at(-1) : undefined;
+          const result = last && ts.isReturnStatement(last) ? last.expression : undefined;
+          if (result && ts.isObjectLiteralExpression(result))
+            fields.set(
+              d.name.text,
+              new Set(
+                result.properties.flatMap((p) =>
+                  ts.isPropertyAssignment(p) &&
+                  ts.isIdentifier(p.name) &&
+                  !Object.hasOwn(Object.prototype, p.name.text)
+                    ? [p.name.text]
+                    : [],
+                ),
+              ),
+            );
+        }
         locals.add(d.name.text);
         return true;
       });
@@ -212,7 +239,8 @@ export function shape(
     // Accessing a returned field still invokes the same function. Keep
     // computed keys and additional calls outside the supported shape.
     let call = expect.arguments[0]!;
-    while (ts.isPropertyAccessExpression(call)) call = call.expression;
+    if (ts.isPropertyAccessExpression(call) && !Object.hasOwn(Object.prototype, call.name.text))
+      call = call.expression;
     if (
       !ts.isCallExpression(call) ||
       !ts.isIdentifier(call.expression) ||
@@ -227,6 +255,7 @@ export function shape(
   const structure: string[] = [];
   let cursor = 0;
   for (const [name, fn] of functions) {
+    fields.clear();
     const body = fn.body!;
     const args = new Set(fn.parameters.map((p) => p.name.getText(ast)));
     if (fn.parameters.some((p) => !ts.isIdentifier(p.name) || p.initializer || p.dotDotDotToken))

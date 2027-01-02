@@ -210,6 +210,25 @@ for (const engine of ['jest', 'vitest'])
       }
     }
     if (layout === 'module') {
+      const regex = (input) =>
+        "function first(){return /(.)/.test('" +
+        input +
+        "')} function second(){return /x/.constructor.$1} " +
+        (vite ? 'export ' : 'module.exports=') +
+        '{first,second}';
+      write('math.js', regex('a'));
+      write(
+        file,
+        (vite
+          ? "import {test,expect} from 'vitest';import {first,second} from './math.js';"
+          : "const {first,second}=require('./math.js');") +
+          "test('first',()=>expect(first()).toBe(true));test('second',()=>expect(second()).toBe('a'))",
+      );
+      run(0);
+      write('math.js', regex('b'));
+      const indirect = run(1);
+      assert.equal(indirect.executed, 2);
+      assert.deepEqual(outcome(indirect), outcome(run(1, '--full')));
       // A transform can change an untouched function in response to a
       // different body. The old trace alone cannot certify locality.
       fixture();
