@@ -549,6 +549,32 @@ Use via CLI: `testfold -r ./reporters/slack.ts` or in config `reporters: ['conso
 
 Use `hooks.beforeReuse` to validate readiness before accepting any previous passes, including partial reuse. It receives the suite before its execution hooks. An entirely cached run does not call `beforeAll`, `beforeSuite`, `afterSuite` or `afterAll`. Keep the guard independent of setup. Return nothing or `{ ok: true }` on success. Throwing or returning `{ ok: false }` fails the suite as infrastructure (exit 2), without claiming cached passes. The next local run must recheck that suite. The read-only plan marks a pending guard with `beforeReuse: true`. Forced full runs and filtered runs bypass reuse.
 
+For a shared service with a read-only health check, return `readiness(command)` from **both** guards. Return the object directly so the runner can recognize it. The following example checks one service for two suites. The unit suite can run on its own.
+
+```ts
+import { defineConfig, readiness, type Suite } from 'testfold';
+
+async function checkService(suite: Suite) {
+  if (suite.name === 'unit') return;
+  return readiness('node scripts/check-service.mjs');
+}
+
+export default defineConfig({
+  suites: [
+    { name: 'unit', type: 'jest', configFile: 'jest.unit.cjs' },
+    { name: 'api', type: 'jest', configFile: 'jest.api.cjs' },
+    { name: 'browser', type: 'playwright' },
+  ],
+  hooks: { beforeSuite: checkService, beforeReuse: checkService },
+});
+```
+
+Testfold runs each identical command once per invocation, including parallel suites and fully cached runs. The shell runs in the runner's working directory with its environment, without suite variables or test filters. Only the exit status determines readiness. A failed check blocks execution and reuse for its callers with exit code 2. With `failFast: false`, independent suites continue. The log is in the run directory. Keep secrets out of the command and its output.
+
+`--plan` shows pending reuse without running the check. `--dry-run` skips it too. Compatible workspace installations share the readiness protocol. If the CLI rejects an unsupported check, use compatible versions in the workspace and the package that loads the config.
+
+Use this check only for availability. Keep service code and data validation in place. [Verify the service revision](docs/TESTING.md#verify-a-separately-built-service) when using coverage with an external build. Commands launched directly inside hooks still count as shared observations.
+
 A changed import can register new cases. Jest and Vitest rediscover tests in affected files. The previous IDs in the plan are provisional for files listed under `rediscover`. Testfold checks whether all partial commands can be built before running hooks. Read `suite.env.TESTFOLD_PLAN` for an indexed command's mode and partial count. In `afterSuite`, check `result.selection?.selected` and the executed inventory instead of requiring every project file. Reused files do not appear in `testFiles`.
 
 Hooks can return a `GuardResult` to fail a suite even when all tests pass (e.g., leak detection):

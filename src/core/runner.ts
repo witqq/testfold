@@ -177,7 +177,17 @@ export class TestRunner {
             report.cause?.setting,
             report.changedEnvironment?.join(', '),
           ].filter(Boolean);
-          console.error([s.name, scope, 'reused ' + report.reused, ...why].join(' · '));
+          const reuse = report.beforeReuse
+            ? `reuse of ${report.reused} pending beforeReuse`
+            : 'reused ' + report.reused;
+          console.error(
+            [
+              s.name,
+              report.beforeReuse && scope === 'cached' ? 'planned' : scope,
+              reuse,
+              ...why,
+            ].join(' · '),
+          );
           let potential = 0;
           let imports = 0;
           for (const cause of report.causes ?? []) {
@@ -217,7 +227,7 @@ export class TestRunner {
           const rows = [
             ...(report.tests ?? []).map((t) => ({ label: 'run', ...t })),
             ...(report.retained ?? []).map((t) => ({
-              label: t.status === 'passed' ? 'reuse' : 'skip',
+              label: t.status !== 'passed' ? 'skip' : report.beforeReuse ? 'pending' : 'reuse',
               ...t,
             })),
           ];

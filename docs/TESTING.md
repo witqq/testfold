@@ -318,6 +318,10 @@ Use exact owned HTTP(S) origins with no trailing slash. Requests receive a rando
 
 Generate external v3 source maps with embedded `sourcesContent` in the same test build as the adjacent JavaScript. Map each URL pathname to its local `.js.map`. Use filesystem paths relative to the map for original sources inside the project. The fixture compares script and source contents and includes every source of an executed chunk. Bundle splitting improves selectivity. Keep the build and maps private. Coverage events contain relative file paths and opaque IDs. Raw test reports and logs can contain sensitive data.
 
+### Readiness checks
+
+Run `node tests/scripts/readiness.mjs` after building. It loads a separate package copy through a TypeScript workspace config and counts checks across parallel suites, previews and reuse. Compare the result for an unavailable service with `--full` and verify the independent suite still runs. Keep a control in which a hook passes command output to a different suite.
+
 ### Jest HTTP coverage
 
 Run `npm run test:docker` to exercise [two Jest clients](../tests/scripts/http-coverage.mjs) and a [private server](../tests/fixtures/http-server.mjs) before the browser tests. The clients use built-in fetch and a reusable Node HTTP client. The test edits each handler separately, breaks shared startup, checks the results against full runs and rejects a stale build.

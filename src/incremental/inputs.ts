@@ -187,9 +187,10 @@ export function snapshot(
   artifacts: string,
   base?: string,
   previous?: Inputs,
-  preparationConfig?: string,
+  config?: { file?: string; prepare: boolean },
   candidates?: Set<string>,
 ): Inputs {
+  const preparationConfig = config?.prepare ? config.file : undefined;
   const { files, unsupportedEntries } = fingerprints(cwd, artifacts);
   const unsupported = unsupportedEntries[0];
   const edges: Inputs['edges'] = Object.create(null);
@@ -506,13 +507,13 @@ export function snapshot(
       )
         preparing = true;
       if (ts.isImportClause(n)) return;
-      // Literal testMatch entries declare the test inventory. They do not
-      // import a test into setup. Actual imports and reads remain edges.
+      // Jest testMatch and the active Testfold config's files declare
+      // inventory. Actual imports and reads remain edges.
       if (
         global &&
         ts.isPropertyAssignment(n) &&
         (ts.isIdentifier(n.name) || ts.isStringLiteralLike(n.name)) &&
-        n.name.text === 'testMatch' &&
+        (n.name.text === 'testMatch' || (file === config?.file && n.name.text === 'files')) &&
         ts.isArrayLiteralExpression(n.initializer)
       )
         for (const pattern of n.initializer.elements)

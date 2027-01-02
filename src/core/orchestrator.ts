@@ -19,7 +19,8 @@ import { nodeParser } from '../parsers/node.js';
 import { JestParser } from '../parsers/jest.js';
 import { PlaywrightParser } from '../parsers/playwright.js';
 import { CustomParserLoader } from '../parsers/custom.js';
-import { executeCommand } from './executor.js';
+import { executeCommand, executeShellCommand } from './executor.js';
+import { readinessCommand } from './readiness.js';
 import { readEnvFileContent } from '../config/env-loader.js';
 import { createProgressCallback } from '../utils/progress.js';
 import { StaleBuild } from '../instrumentation/collect.js';
@@ -57,6 +58,7 @@ export class Orchestrator {
   private session?: Session;
   private readonly signal?: AbortSignal;
   private readonly completed: SuiteResult[] = [];
+  private readonly checks = new Map<string, Promise<GuardResult>>();
   private readonly context?: RunContext;
   private config: ValidatedConfig;
   private reporters: Reporter[];
@@ -87,6 +89,7 @@ export class Orchestrator {
 
   async run(suiteNames?: string[]): Promise<AggregatedResults> {
     this.completed.length = 0;
+    this.checks.clear();
     // Filter suites if specific ones requested
     const suitesToRun =
       suiteNames && suiteNames.length > 0
@@ -269,11 +272,44 @@ export class Orchestrator {
     return result;
   }
 
+  private async guard(suite: Suite, phase: 'beforeReuse' | 'beforeSuite') {
+    const result = await this.observed(() => this.config.hooks![phase]!(suite), suite);
+    const command = readinessCommand(result);
+    if (!command) return result;
+
+    // Share the pending check as well as its outcome across parallel suites.
+    // Only this separate process is a prerequisite. The hook above remains observed.
+    const pending = this.checks.get(command);
+    if (pending) return pending;
+    const runDir = this.context?.runDir;
+    const logFile = join(
+      runDir ?? resolve(this.cwd, this.config.artifactsDir),
+      `readiness-${this.checks.size}.log`,
+    );
+    const check = executeShellCommand(command, {
+      cwd: this.cwd,
+      signal: this.signal,
+      runDir,
+      logFile,
+    }).then(
+      ({ exitCode, stderr, stdout }) =>
+        exitCode === 0
+          ? { ok: true }
+          : {
+              ok: false,
+              error: `Readiness failed (${exitCode}): ${stderr.trim() || stdout.trim() || logFile}`,
+            },
+      () => ({ ok: false, error: 'Could not run the readiness check or save its log.' }),
+    );
+    this.checks.set(command, check);
+    return check;
+  }
+
   private async runSuite(suite: Suite, notify: boolean): Promise<SuiteResult> {
     if (this.config.hooks?.beforeReuse && this.session?.reuses(suite)) {
       let error: string | undefined;
       try {
-        const guard = await this.observed(() => this.config.hooks!.beforeReuse!(suite), suite);
+        const guard = await this.guard(suite, 'beforeReuse');
         if (guard === undefined || guard?.ok === true)
           this.session.verifyService(suite, 'reuse', guard);
         if (guard !== undefined && guard?.ok !== true)
@@ -305,7 +341,7 @@ export class Orchestrator {
     }
     let serviceGuard: GuardResult | undefined;
     if (this.config.hooks?.beforeSuite) {
-      const guardResult = await this.observed(() => this.config.hooks!.beforeSuite!(suite), suite);
+      const guardResult = await this.guard(suite, 'beforeSuite');
       if (guardResult?.ok === true) serviceGuard = guardResult;
       if (
         guardResult &&

@@ -192,12 +192,18 @@ export async function executeCommand(
   suite: Suite,
   options: ExecuteOptions,
 ): Promise<ExecuteResult> {
+  return executeShellCommand(buildCommand(suite, options), options);
+}
+
+export async function executeShellCommand(
+  actualCommand: string,
+  options: ExecuteOptions,
+): Promise<ExecuteResult> {
   if (options.signal?.aborted)
     return { exitCode: 1, stdout: '', stderr: 'Run cancelled before spawn', duration: 0 };
   const startTime = Date.now();
 
   return new Promise((resolve, reject) => {
-    const actualCommand = buildCommand(suite, options);
     if (!actualCommand) {
       resolve({
         exitCode: 1,

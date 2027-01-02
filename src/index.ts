@@ -23,6 +23,7 @@ export type {
   ErrorCategory,
 } from './config/index.js';
 export { ExitCode } from './config/index.js';
+export { readiness } from './core/readiness.js';
 
 // Environment loading
 export {

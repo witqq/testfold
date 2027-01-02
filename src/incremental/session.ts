@@ -427,7 +427,7 @@ export class Session {
           o.rebuildIndex || job.previous?.configuration !== configuration
             ? undefined
             : job.previous.inputs,
-          !this.instance && this.config.hooks?.beforeSnapshot ? runnerConfig : undefined,
+          { file: runnerConfig, prepare: !this.instance && !!this.config.hooks?.beforeSnapshot },
           this.callFiles,
         );
         this.shared.apply(this.inputs);
