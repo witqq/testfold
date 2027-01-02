@@ -31,6 +31,8 @@ function run(code, checks, args = [], env = {}) {
       TESTFOLD_KEEP: '1',
       TESTFOLD_CI_PROFILE: '',
       TF_STOP: undefined,
+      NO_COLOR: '1',
+      FORCE_COLOR: undefined,
       ...env,
     },
   });
@@ -81,6 +83,7 @@ try {
     `
     const fs=require('node:fs');
     fs.appendFileSync('test-results/checks','x');
+    if(process.env.NO_COLOR!=='1'||process.env.FORCE_COLOR!==undefined) throw Error('Runner environment changed');
     if(process.env.TF_SUITE || process.env.TESTFOLD_RESULT_FILE) throw Error('Worker environment leaked');
     if(fs.readFileSync('stand.txt','utf8')!=='up'){console.error('Stand offline');process.exit(17)}
   `,

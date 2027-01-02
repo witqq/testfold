@@ -192,12 +192,27 @@ export async function executeCommand(
   suite: Suite,
   options: ExecuteOptions,
 ): Promise<ExecuteResult> {
-  return executeShellCommand(buildCommand(suite, options), options);
+  const childEnv: NodeJS.ProcessEnv = {
+    ...process.env,
+    ...options.env,
+    FORCE_COLOR: '1',
+  };
+  delete childEnv.NO_COLOR;
+  if (options.env?.TESTFOLD_READ_EVENTS) {
+    const bootstrap = import.meta.url.endsWith('.ts') ? 'dev.cjs' : 'bootstrap.cjs';
+    const preload = fileURLToPath(new URL('../instrumentation/' + bootstrap, import.meta.url));
+    childEnv.NODE_OPTIONS = ['--require=' + JSON.stringify(preload), childEnv.NODE_OPTIONS]
+      .filter(Boolean)
+      .join(' ');
+  }
+
+  return executeShellCommand(buildCommand(suite, options), options, childEnv);
 }
 
 export async function executeShellCommand(
   actualCommand: string,
   options: ExecuteOptions,
+  childEnv: NodeJS.ProcessEnv = process.env,
 ): Promise<ExecuteResult> {
   if (options.signal?.aborted)
     return { exitCode: 1, stdout: '', stderr: 'Run cancelled before spawn', duration: 0 };
@@ -212,20 +227,6 @@ export async function executeShellCommand(
         duration: 0,
       });
       return;
-    }
-
-    const childEnv: NodeJS.ProcessEnv = {
-      ...process.env,
-      ...options.env,
-      FORCE_COLOR: '1',
-    };
-    delete childEnv.NO_COLOR;
-    if (options.env?.TESTFOLD_READ_EVENTS) {
-      const bootstrap = import.meta.url.endsWith('.ts') ? 'dev.cjs' : 'bootstrap.cjs';
-      const preload = fileURLToPath(new URL('../instrumentation/' + bootstrap, import.meta.url));
-      childEnv.NODE_OPTIONS = ['--require=' + JSON.stringify(preload), childEnv.NODE_OPTIONS]
-        .filter(Boolean)
-        .join(' ');
     }
 
     // If the runner dies inside spawn, cleanup must assume a writer may exist.
