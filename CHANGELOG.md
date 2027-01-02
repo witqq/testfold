@@ -2,6 +2,13 @@
 
 Notable changes to Testfold are documented here. The project follows Semantic Versioning.
 
+## 0.11.0 — 2027-01-02
+
+- Explain incremental selection with `causes`, `observedReads` and `warnings`. Existing `reason` and `cause` fields remain available. The CLI flags incomplete tracking and single changes that select at least 80% of two or more tests.
+- Track environment inputs by test file when the evidence supports it. Recognize local bindings, TypeScript wrappers and shared Jest setup. Rerun when indirect access, child processes or incomplete observations prevent safe reuse.
+- Preserve current skips separately from retained skips, including when a later command fails. A rediscovered file can report only skips when another file supplies a verified pass. Empty or entirely skipped suites still fail.
+- Refresh the dependency index on the first run after upgrading.
+
 ## 0.10.6 — 2027-01-01
 
 - Report unhandled Vitest errors once per run with the available cause. Preserve passing assertion statuses and independent module failures. A run error exits with code 2 and prevents reuse.
