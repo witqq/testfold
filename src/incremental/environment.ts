@@ -96,6 +96,9 @@ function readEnvironment(
       for (const part of bindings.elements) {
         if (part.isTypeOnly) continue;
         const key = (part.propertyName ?? part.name).text;
+        // Even signal 0 observes external process state. A named import
+        // has no process receiver at the call site and can escape via aliases.
+        if (key === 'kill') mark(part, 'Process state or signal: kill');
         if (key === 'env') environments.add(part.name.text);
         if (key === 'default') processes.add(part.name.text);
         if (key === moduleLoader) loaders.add(part.name.text);

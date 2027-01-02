@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import {
   chmodSync,
   copyFileSync,
@@ -81,15 +82,42 @@ function project(engine) {
   }
   return { dir, write, run };
 }
-function compareFailure(actual, reference) {
+function compareFailure(actual, reference, count = 1) {
   const failed = (report) =>
     report.selection.results
       .filter((t) => t.status === 'failed')
-      .map((t) => [t.id, t.file, report.selection.attempts[t.id]]);
-  assert.equal(failed(actual).length, 1);
+      .map((t) => [t.id, t.file, report.selection.attempts[t.id]])
+      .sort();
+  assert.equal(failed(actual).length, count);
   assert.deepEqual(failed(actual), failed(reference));
 }
 try {
+  if (process.platform !== 'win32') {
+    const { write, run } = project('vitest');
+    const child = spawn(process.execPath, ['-e', 'process.stdin.resume()']);
+    const exited = once(child, 'exit');
+    try {
+      for (const [file, binding, module, call] of [
+        ['A', 'kill', 'node:process', 'kill'],
+        ['alias', 'kill as probe', 'process', 'probe'],
+      ]) {
+        write(
+          file + '.test.js',
+          `import {test,expect} from 'vitest';
+           import {${binding}} from '${module}';
+           test('alive',()=>expect(${call}(${child.pid},0)).toBe(true))`,
+        );
+      }
+      run(0, {}, '--full');
+    } finally {
+      child.stdin.end();
+      assert.equal((await exited)[0], 0);
+    }
+    assert.throws(() => process.kill(child.pid, 0), { code: 'ESRCH' });
+    const actual = run(1);
+    assert.equal(actual.selection.reused, 1);
+    compareFailure(actual, run(1, {}, '--full'), 2);
+  }
   for (const engine of ['vitest', 'jest']) {
     const { write, run } = project(engine);
     if (engine === 'vitest') {
