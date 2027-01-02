@@ -68,7 +68,13 @@ function project(engine) {
     ).runDir;
     const summary = JSON.parse(readFileSync(join(runDir, 'summary.json')));
     assert.equal(summary.exitCode, code);
-    return { selection: summary.suites[0].selection, stderr: child.stderr, runDir };
+    return {
+      selection: summary.suites[0].selection,
+      stderr: child.stderr,
+      stdout: child.stdout,
+      summary,
+      runDir,
+    };
   }
   return { dir, write, run };
 }
@@ -167,7 +173,9 @@ try {
     const base = run(0, {}, '--full').selection.results;
     const id = (file) => base.find((t) => t.file === file + '.test.js').id;
     const env = { TF_A: 'skip' };
-    const partial = run(0, env).selection;
+    const single = run(0, env);
+    assert.equal(single.summary.totals.skipped, 1);
+    const partial = single.selection;
     assert.equal(partial.executed, 0);
     assert.deepEqual(partial.reusedIds, [id('B')]);
     assert.deepEqual(
@@ -195,9 +203,27 @@ try {
     ]) {
       run(0, {}, '--full');
       const change = { TF_A: a, TF_B: b };
-      const actual = run(code, change).selection;
+      const { selection: actual, summary, stdout } = run(code, change);
       assert.equal(actual.rediscover.length, 2);
       const reference = run(code, change, '--full');
+      const skipped = (checks) => checks.filter((t) => t.status === 'skipped').map((t) => t.id);
+      const current = skipped(actual.results);
+      assert.equal(summary.totals.skipped, current.length);
+      assert.equal(summary.retainedSkips, 1);
+      const line = JSON.parse(stdout.match(/TESTFOLD_RESULT:(.+)/)[1]);
+      assert.equal(line.skipped, current.length);
+      assert.equal(line.retainedSkips, 1);
+      if (b !== 'broken') {
+        assert.match(stdout, new RegExp('skipped ' + current.length + ', prior skips 1'));
+        assert.deepEqual(
+          [...current, ...actual.skippedIds].sort(),
+          skipped(reference.selection.results).sort(),
+        );
+        assert.equal(
+          summary.totals.skipped + summary.retainedSkips,
+          reference.summary.totals.skipped,
+        );
+      }
       if (code === 1) compareFailure({ selection: actual }, reference);
       if (code !== 2) assert.equal(actual.executed, 1);
     }

@@ -111,7 +111,7 @@ function combine(results: SuiteResult[], selection: SuiteResult['selection']): S
     success: results.every((r) => r.success),
     passed: results.reduce((n, r) => n + r.passed, 0),
     failed: results.reduce((n, r) => n + r.failed, 0),
-    skipped: selection?.selected ? 0 : results.reduce((n, r) => n + r.skipped, 0),
+    skipped: results.reduce((n, r) => n + r.skipped, 0),
     duration: results.reduce((n, r) => n + r.duration, 0),
     failures: results.flatMap((r) => r.failures),
     testFiles: results.every((r) => r.testFiles)
@@ -833,11 +833,9 @@ export class Session {
     }
     const first = results[0]!;
     const ran = [...actual.values()].filter((t) => t.status !== 'skipped');
-    const skipped = state.tests.filter(
-      (t) =>
-        t.status === 'skipped' &&
-        (!j.plan.selected || actual.has(t.id) || j.plan.rediscover?.includes(t.file)),
-    ).length;
+    // Current observations already exclude name-filter placeholders and
+    // retain the last outcome per ID, even if a later command failed.
+    const skipped = [...reported.values()].filter((t) => t.status === 'skipped').length;
     if (ok && j.plan.selected && !ran.length && !j.plan.reused) {
       const last = results.at(-1)!;
       last.success = false;
@@ -865,7 +863,7 @@ export class Session {
     };
     if (!ok || initial === results.length) {
       const combined = combine(results, selection);
-      if (j.plan.selected && ok) {
+      if (j.plan.selected) {
         combined.skipped = skipped;
         combined.testResults = combined.testResults?.filter((t) => t.status !== 'skipped');
       }
