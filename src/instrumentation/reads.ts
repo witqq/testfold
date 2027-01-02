@@ -4,7 +4,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { relative, isAbsolute, sep, join } from 'node:path';
 
-export type ReadKind = 'file' | 'directory' | 'copy' | 'unknown';
+export type ReadKind = 'file' | 'directory' | 'copy' | 'watch' | 'unknown';
 export type Observe = (kind: ReadKind, path: string) => void;
 const installed = Symbol.for('testfold.fs.observers');
 type Operation = ReadKind | 'glob';
@@ -50,8 +50,8 @@ function patch() {
       exists: 'file',
       realpath: 'file',
       statfs: 'unknown',
-      watch: 'unknown',
-      watchFile: 'unknown',
+      watch: 'watch',
+      watchFile: 'watch',
       stat: 'file',
       lstat: 'file',
       readFile: 'file',
@@ -136,6 +136,10 @@ export function watchReads(
       if (kind === 'glob' && options?.inventory) return;
       if (kind === 'glob' && physicalIgnore && privateGlob(input, globOptions, physicalIgnore))
         return;
+      if (kind === 'watch') {
+        observe('watch', '');
+        return;
+      }
       if (kind === 'unknown' || kind === 'glob') {
         observe('unknown', '');
         return;

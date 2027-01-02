@@ -16,6 +16,7 @@ function reads() {
   return { keys: new Set<string>(), files: new Set<string>() };
 }
 export function workerInputs(root: string, append: (event: string[]) => void) {
+  let source: string | undefined;
   let common: ReturnType<typeof reads> | undefined;
   let active: ReturnType<typeof reads> | undefined;
   let invalidate: (() => void) | undefined;
@@ -31,6 +32,9 @@ export function workerInputs(root: string, append: (event: string[]) => void) {
     return origin ?? common;
   }
   return {
+    testFile() {
+      return active && context.getStore() === active ? source : undefined;
+    },
     read(file: string) {
       destination()?.files.add(file);
     },
@@ -100,6 +104,7 @@ export function workerInputs(root: string, append: (event: string[]) => void) {
         return;
       }
       invalidate = lost;
+      source = file;
       common = shared;
       return {
         run<T>(name: string | undefined, invoke: () => T): T {
@@ -120,6 +125,7 @@ export function workerInputs(root: string, append: (event: string[]) => void) {
           if (target.env === proxy) target.env = env;
           active = undefined;
           invalidate = undefined;
+          source = undefined;
           common = undefined;
           if (!tests.size) return;
           const digest = (entry: ReturnType<typeof reads>) => {

@@ -297,8 +297,15 @@ try {
   full();
   const [a, b] = run(0);
   assert.equal(a.reused, 1);
-  assert.equal(b.executed, 1);
-  assert.equal(b.reason, 'Dynamic environment access');
+  assert.equal(b.reused, 1);
+  const changedKey = run(1, [], { [variable]: bad })[1];
+  assert.equal(changedKey.executed, 1);
+  assert.equal(changedKey.reason, 'Observed environment changed');
+  write('b.test.js', `import {test} from 'vitest';test('dynamic',()=>Object.keys(process.env))`);
+  full();
+  const opaque = run(0)[1];
+  assert.equal(opaque.executed, 1);
+  assert.equal(opaque.reason, 'Dynamic environment access');
   rejectsLikeFull();
   write(
     'helper.ts',

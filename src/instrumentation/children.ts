@@ -2,7 +2,7 @@ import childProcess from 'node:child_process';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { syncBuiltinESMExports } from 'node:module';
 
-type Observer = () => void;
+type Observer = (pid?: number) => void;
 const scoped = new AsyncLocalStorage<Observer>();
 let worker: Observer | undefined;
 let installed = false;
@@ -16,8 +16,15 @@ function install() {
     const api = target as Record<string, (...args: unknown[]) => unknown>;
     api[name] = new Proxy(api[name]!, {
       apply(fn, self, args) {
-        (scoped.getStore() ?? worker)?.();
-        return Reflect.apply(fn, self, args);
+        const capture = scoped.getStore() ?? worker;
+        let result;
+        try {
+          result = Reflect.apply(fn, self, args);
+          return result;
+        } finally {
+          const child = name === 'spawn' ? self : name === 'spawnSync' ? result : undefined;
+          capture?.((child as { pid?: number } | undefined)?.pid);
+        }
       },
     });
   }

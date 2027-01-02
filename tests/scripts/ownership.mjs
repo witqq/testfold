@@ -120,6 +120,84 @@ try {
     }
   }
   for (const engine of ['jest', 'vitest']) {
+    const { write, run } = project(engine);
+    const vitest = engine === 'vitest';
+    const api = vitest ? "import {test,expect} from 'vitest';" : '';
+    write(
+      'policy.js',
+      (vitest ? 'export ' : '') +
+        'function get(name){return process.env[name]}\n' +
+        (vitest ? 'export ' : '') +
+        'function two(){return 2}' +
+        (vitest ? '' : ';module.exports={get,two}'),
+    );
+    const common =
+      api +
+      (vitest ? "import {get,two} from './policy.js';" : "const {get,two}=require('./policy');");
+    write(
+      'A.test.js',
+      common + "test('reader',()=>expect(get(['TF','A'].join('_'))).not.toBe('fail'))",
+    );
+    write('B.test.js', common + "test('dormant',()=>expect(two()).toBe(2))");
+    run(0);
+    assert.equal(run(0).selection.reused, 2);
+    assert.equal(run(0, { TF_B: 'changed' }).selection.reused, 2);
+    for (const value of ['', 'fail', undefined]) {
+      const code = value === 'fail' ? 1 : 0;
+      const env = { TF_A: value };
+      const actual = run(code, env);
+      assert.equal(actual.selection.reused, 1, JSON.stringify(actual.selection.causes));
+      const ref = run(code, env, '--full');
+      if (code) compareFailure(actual, ref);
+      else
+        assert.deepEqual(
+          actual.selection.results,
+          ref.selection.results.filter((t) => t.file === 'A.test.js'),
+        );
+    }
+    // A new branch is an input even if nobody read its key in the previous run.
+    write('B.test.js', common + "test('now active',()=>expect(get('TF_'+'B')).not.toBe('fail'))");
+    const env = { TF_B: 'fail' };
+    compareFailure(run(1, env), run(1, env, '--full'));
+    const fsImport = vitest ? "import fs from 'node:fs';" : "const fs=require('node:fs');";
+    const cpImport = vitest
+      ? "import cp from 'node:child_process';"
+      : "const cp=require('node:child_process');";
+    write(
+      'grandchild.cjs',
+      "const fs=require('node:fs'); fs.readFileSync('policy.js'); fs.watch('.').close()",
+    );
+    write(
+      'child.cjs',
+      "process.exitCode=require('node:child_process').spawnSync(process.execPath,['grandchild.cjs']).status",
+    );
+    for (const body of [
+      fsImport + "test('local',()=>fs.watch('.').close())",
+      cpImport +
+        `test('child',()=>expect(cp.spawnSync(process.execPath,['-e',"require('fs').watch('.').close()"]).status).toBe(0))`,
+      cpImport +
+        "test('nested',()=>expect(cp.spawnSync(process.execPath,['child.cjs']).status).toBe(0))",
+    ]) {
+      write('B.test.js', api + body);
+      run(0, {}, '--full');
+      const repeat = run(0).selection;
+      if (body.includes('nested')) {
+        assert(repeat.observedReads['policy.js'].includes('B.test.js'));
+        assert(!repeat.observedReads['policy.js'].includes(''));
+      }
+      assert.equal(repeat.reused, 1, JSON.stringify(repeat.causes));
+      assert.deepEqual(
+        repeat.results.map((t) => t.file),
+        ['B.test.js'],
+      );
+      assert(
+        repeat.causes.some(
+          (c) => c.reason === 'Active filesystem watcher' && c.owners.includes('B.test.js'),
+        ),
+      );
+    }
+  }
+  for (const engine of ['jest', 'vitest']) {
     const { dir, write, run } = project(engine);
     const api =
       engine === 'vitest'

@@ -49,7 +49,7 @@ export function serverCoverage(data?: { root: string; prefix: string }) {
     watchReads(
       resolve(data.root),
       (kind, file) => {
-        if (kind === 'unknown') return incomplete();
+        if (kind === 'unknown' || kind === 'watch') return incomplete();
         // posix.join preserves a copied tree's trailing slash even if this
         // request already listed the same directory.
         runtime[key]!(posix.join(data.prefix, file));

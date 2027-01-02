@@ -1,3 +1,4 @@
+import { keyDigest } from '../instrumentation/case-inputs.js';
 import { collectCalls, narrow } from './functions.js';
 import { suitePaths } from '../config/defaults.js';
 import { restore, publish } from './portable.js';
@@ -258,7 +259,7 @@ export class Session {
         policy.adapter ||
         Object.values(s.environments ?? {}).some((env) => env.urlExtractor);
       const configuration = hash([
-        'config-v44-case-inputs',
+        'config-v46-watch-owners',
         callbacks && !portable ? this.instance : undefined,
         extra,
         s,
@@ -361,11 +362,67 @@ export class Session {
           hash([configuration, key, Object.hasOwn(process.env, key) ? process.env[key] : null]),
         ]),
       );
+      // Preserve the pre-hook environment locally. Persist only fingerprints
+      // for keys actually probed, distinguishing absent keys from empty strings.
+      const computed = entries.filter(([file]) =>
+        inputs.dynamicSites?.[file]?.some(
+          (site) => site.kind === 'Computed process environment key',
+        ),
+      );
+      const values = computed.length
+        ? new Map(Object.entries(process.env).map(([name, value]) => [keyDigest(name), value]))
+        : undefined;
+      function keyValue(id: string) {
+        return hash([configuration, id, values?.get(id) ?? null]);
+      }
       function fingerprint(target: Pick<Index, 'variables' | 'environment'>, state?: Index) {
         const scope =
           runnerConfig || !callbacks
             ? environmentScope(state, inputs, s, policy, runnerConfig)
             : undefined;
+        if (
+          values &&
+          state &&
+          scope?.isolated &&
+          !state.incompleteJournal &&
+          process.platform !== 'win32'
+        ) {
+          const binding = target === state;
+          if (binding) state.observedValues = Object.create(null);
+          const covered = new Map<string, Set<string> | undefined>();
+          for (const t of state.tests) {
+            const trace = state.caseReads?.[t.file];
+            const record = trace?.tests[t.id];
+            if (!trace || !record || t.attempts.length !== 1 || t.status === 'skipped') {
+              covered.set(t.file, undefined);
+              continue;
+            }
+            if (!covered.has(t.file)) covered.set(t.file, new Set(trace.shared.keys));
+            const keys = covered.get(t.file);
+            if (keys) for (const id of record.keys) keys.add(id);
+          }
+          for (const [file] of computed) {
+            const owners = scope.ownership(file);
+            if (owners.scope !== 'files' || !owners.owners.length || !state.observedValues)
+              continue;
+            // A missing trace in one isolated owner cannot vouch for that file,
+            // but it need not discard another owner's complete journal.
+            const untracked: string[] = [];
+            scope.untrackedReaders.set(file, untracked);
+            for (const owner of owners.owners) {
+              const keys = covered.get(owner);
+              if (!keys) {
+                untracked.push(owner);
+                continue;
+              }
+              for (const id of keys) {
+                const value = keyValue(id);
+                if (binding) state.observedValues[id] = value;
+                else if (state.observedValues[id] !== value) scope.changedReaders.add(owner);
+              }
+            }
+          }
+        }
         const keys = new Set(required);
         let dynamic: Plan['cause'];
         for (const [file, reads] of entries) {
@@ -670,6 +727,7 @@ export class Session {
       vitest: j.plan.selected ? j.previous?.vitest : undefined,
       missingViteGraph: j.plan.selected ? j.previous?.missingViteGraph : undefined,
       unresolvedRead: j.plan.selected ? j.previous?.unresolvedRead : undefined,
+      watches: j.plan.selected ? structuredClone(j.previous?.watches) : undefined,
       children: j.plan.selected ? structuredClone(j.previous?.children) : undefined,
       resolutions: j.plan.selected ? structuredClone(j.previous?.resolutions) : undefined,
       jestSetup: j.plan.selected ? j.previous?.jestSetup?.slice() : undefined,

@@ -84,6 +84,7 @@ function caller(cwd: string, event: { kind: string }) {
         (normalized.includes('/node_modules/vitest/dist/') &&
           (frame.includes('ModuleTransformService.readFileConcurrently ') ||
             frame.includes('getSpecificationsOptions ') ||
+            frame.includes('TestRun.getExternalSourceMap ') ||
             frame.includes('getSpecificationDocblock ') ||
             frame.includes('getFileSizes ') ||
             frame.includes('FilesStatsCache.updateStats ') ||
@@ -129,6 +130,7 @@ if (directory && root && ignored) {
         }
       }
     };
+    append(['process', String(process.pid), String(process.ppid)]);
     const inputs = workerInputs(root, append);
     Object.defineProperty(process, inputsKey, { value: inputs, configurable: true });
     const record = (kind: string, file: string) => {
@@ -137,6 +139,8 @@ if (directory && root && ignored) {
       if (owner) {
         if (owner.length && (kind === 'file' || kind === 'directory'))
           inputs.read(kind === 'directory' ? file + '/' : file);
+        const test = inputs.testFile();
+        if (test && !owner.includes(test)) owner.push(test);
         append([event.kind, file, ...owner]);
       }
     };
@@ -146,7 +150,7 @@ if (directory && root && ignored) {
       (file) => append(['setup', file]),
     );
     watchReads(resolve(root), record, ignored);
-    observeWorkerChildren(() => record('child', ''));
+    observeWorkerChildren((pid) => record('child', pid ? String(pid) : ''));
   } catch {
     try {
       writeFileSync(failed, '');

@@ -670,12 +670,14 @@ export interface Index {
   unresolvedReads?: string[];
   incompleteJournal?: boolean;
   children?: Record<string, string[]>;
+  watches?: Record<string, string[]>;
   resolutions?: Record<string, Record<string, string[]>>;
   jestSetup?: string[];
   inputs: Inputs;
   environment: string;
   configuration: string;
   variables?: string[];
+  observedValues?: Record<string, string>;
   tests: Check[];
   reads: Record<string, string[]>;
   hits: Record<string, string[]>;
@@ -854,6 +856,8 @@ export function environmentScope(
   return {
     roots,
     verified,
+    untrackedReaders: new Map<string, string[]>(),
+    changedReaders: new Set<string>(),
     uncertain: gaps.values().next().value,
     gaps,
     ownership,
@@ -900,6 +904,8 @@ export function choose(
     return full('Configuration or runtime changed');
   if (state.incompleteJournal) return full(journalFailure);
   if (dynamic) return full('Dynamic environment access', dynamic);
+  if (current !== state && state.watches) return full('Active filesystem watcher');
+  if (current !== state && scope?.changedReaders.size) return full('Observed environment changed');
   if (state.environment !== current.environment) return full('Declared environment changed');
   const missing = state.tests.find((t) => !Object.hasOwn(inputs.files, t.file));
   if (missing) return full('Test file removed', { file: missing.file });
@@ -1281,7 +1287,11 @@ export function dynamicSites(
   file: string,
   scope: ReturnType<typeof environmentScope>,
 ) {
-  const sites = inputs.dynamicSites?.[file];
+  const sites = inputs.dynamicSites?.[file]?.filter(
+    (site) =>
+      site.kind !== 'Computed process environment key' ||
+      scope?.untrackedReaders.get(file)?.length !== 0,
+  );
   const pending = inputs.requests?.[file]?.filter(
     (r) => r.kind === fixedLoader && !scope?.verified.has(r),
   );

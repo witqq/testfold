@@ -39,6 +39,7 @@ const schema = z.object({
   environment: digest,
   configuration: digest,
   variables: z.array(digest).optional(),
+  observedValues: z.record(digest, digest).optional(),
   inputs: z.object({
     shapes: z.record(path, shapeSchema).optional(),
     files: z.record(path, digest),
@@ -80,6 +81,7 @@ const schema = z.object({
   jestSetup: z.array(path).optional(),
   unresolvedReads: z.array(path).optional(),
   incompleteJournal: z.boolean().optional(),
+  watches: z.record(path, z.array(path)).optional(),
   children: z.record(path, z.array(z.union([path, z.literal('')]))).optional(),
   pending: z.array(z.string()),
   pendingFiles: z.array(path).optional(),

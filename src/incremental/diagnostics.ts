@@ -192,6 +192,29 @@ export function refineSelection(plan: Plan, evidence: Evidence) {
       automatic,
     );
   }
+  for (const file of scope?.changedReaders ?? [])
+    add(
+      {
+        file,
+        reason: 'Observed environment changed',
+        source: 'environment',
+        scope: 'files',
+        owners: [file],
+      },
+      true,
+    );
+  for (const [file, owners] of Object.entries(state?.watches ?? {})) {
+    add(
+      {
+        source: 'read',
+        file,
+        owners,
+        scope: owners.length && scope ? 'files' : 'unknown',
+        reason: 'Active filesystem watcher',
+      },
+      true,
+    );
+  }
   const matched = new Set<string>();
   const keys = new Set(changed);
   if (automatic && state)
@@ -209,6 +232,10 @@ export function refineSelection(plan: Plan, evidence: Evidence) {
               setting: site?.kind,
               line: site?.line || undefined,
               ...owners(file),
+              ...(site?.kind === 'Computed process environment key' &&
+              scope?.untrackedReaders.has(file)
+                ? { owners: scope.untrackedReaders.get(file) }
+                : {}),
             },
             true,
           );
@@ -268,7 +295,10 @@ export function refineSelection(plan: Plan, evidence: Evidence) {
     state &&
     local &&
     files.size &&
-    (plan.reason === 'Dynamic environment access' || plan.reason === 'Declared environment changed')
+    (plan.reason === 'Dynamic environment access' ||
+      plan.reason === 'Active filesystem watcher' ||
+      plan.reason === 'Observed environment changed' ||
+      plan.reason === 'Declared environment changed')
   ) {
     const edits = dirty.size
       ? choose(state, inputs, state, policy, undefined, runnerConfig, undefined, scope)

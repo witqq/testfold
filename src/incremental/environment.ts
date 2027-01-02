@@ -260,6 +260,15 @@ function readEnvironment(
       if (name !== undefined) {
         if (exposesReceiver(parent, name)) mark(n, 'Computed or escaped environment');
         else names.add(name);
+      } else if (
+        ts.isPropertyAccessExpression(n) &&
+        processObject(n.expression) &&
+        ((ts.isElementAccessExpression(parent) && parent.expression === target) ||
+          (ts.isBinaryExpression(parent) &&
+            parent.operatorToken.kind === ts.SyntaxKind.InKeyword &&
+            parent.right === target))
+      ) {
+        mark(n, 'Computed process environment key');
       } else if (ts.isVariableDeclaration(parent) && ts.isObjectBindingPattern(parent.name)) {
         for (const part of parent.name.elements) {
           const key = part.propertyName ?? part.name;

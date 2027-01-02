@@ -41,7 +41,7 @@ export class SharedReads {
     const stop = watchReads(
       cwd,
       (kind, path) => {
-        if (kind === 'unknown') this.unknown = true;
+        if (kind === 'unknown' || kind === 'watch') this.unknown = true;
         else if (kind !== 'directory') this.files.add(path);
       },
       undefined,
