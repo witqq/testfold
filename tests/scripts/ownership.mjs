@@ -103,10 +103,12 @@ try {
         'jest.config.cjs',
         `module.exports={
       extensionsToTreatAsEsm:['.ts'], setupFilesAfterEnv:['<rootDir>/setup.ts'],
-      moduleNameMapper:{'^@sample/tools$':'<rootDir>/${target}.ts'},
+      moduleNameMapper:{'^@sample/tools$':'<rootDir>/${target}'},
       transform:{'^.+[.]ts$':['@swc/jest',{jsc:{parser:{syntax:'typescript'},target:'es2022'},module:{type:'es6'}}]}}`,
       );
-    config('first');
+    config('first.ts');
+    write('notes.md', '7');
+    write('shared.txt', 'ready');
     write('setup.ts', 'globalThis.ready=true');
     write(
       'loader.ts',
@@ -150,6 +152,24 @@ try {
       );
       assert.equal(warm.reused, 3);
     }
+    write('notes.md', '8');
+    const unrelated = run(0, esm).selection;
+    assert.deepEqual(
+      unrelated.results.map((t) => t.file),
+      ['A.test.js'],
+    );
+    assert.equal(unrelated.reused, 3);
+    // The next edit adds a reader of the previously unrelated data.
+    const reading =
+      "import {readFileSync} from 'node:fs';" +
+      reader.replace('undefined:7', "undefined:Number(readFileSync('notes.md','utf8'))");
+    write('left.test.ts', reading);
+    check(run(1, esm), esm, 1);
+    write('notes.md', '7');
+    run(0, esm, '--full');
+    write('notes.md', '9');
+    check(run(1, esm), esm, 1);
+    write('left.test.ts', reader);
     // No unrelated dynamic access should be needed to trigger the fallback.
     write('A.test.js', "test('enumerate',()=>expect(true).toBe(true))");
     run(0, esm, '--full');
@@ -177,6 +197,7 @@ try {
     } finally {
       db.close();
     }
+    write('notes.md', '10');
     const lost = run(0, esm).selection;
     assert.deepEqual(lost.results.map((t) => t.file).sort(), ['right.test.ts']);
     write(
@@ -190,7 +211,7 @@ try {
     check(first, active, 2);
     write('first.ts', 'export const value=7');
     run(0, active, '--full');
-    config('second');
+    config('second.ts');
     const switched = run(1, active);
     assert.equal(switched.selection.reused, 0);
     check(switched, active, 2);
@@ -201,10 +222,35 @@ try {
     );
     run(0, esm, '--full');
     assert.equal(run(0, esm).selection.reused, 2);
+    write('notes.md', '11');
     const onlyRight = { ...esm, TF_DIRECT_VALUE: 'on' };
     const incomplete = run(1, onlyRight);
     assert.equal(incomplete.selection.reused, 2);
     check(incomplete, onlyRight, 1);
+    // A new file can shadow the directory selected by Jest's mapper.
+    mkdirSync(join(dir, 'tools'));
+    write('tools/index.ts', 'export const value=7');
+    config('tools');
+    write(
+      'right.test.ts',
+      "import {value} from '@sample/tools';" + reader.replace('undefined:7', 'undefined:value'),
+    );
+    write(
+      'setup.ts',
+      "import {readFileSync} from 'node:fs';globalThis.ready=readFileSync('shared.txt','utf8')==='ready'",
+    );
+    write('left.test.ts', reader.replace('undefined:7', 'undefined:globalThis.ready?7:0'));
+    run(0, esm, '--full');
+    write('shared.txt', 'broken');
+    const common = run(1, esm);
+    assert.equal(common.selection.reused, 0);
+    check(common, esm, 1);
+    write('shared.txt', 'ready');
+    run(0, esm, '--full');
+    write('tools.ts', 'export const value=9');
+    check(run(1, esm), esm, 1);
+    write('right.test.ts', neighbor);
+    write('left.test.ts', reader);
     write('setup.ts', "import {read} from './loader.ts';globalThis.fallback=read");
     run(0, esm, '--full');
     assert.equal(run(0, esm).selection.reused, 0);

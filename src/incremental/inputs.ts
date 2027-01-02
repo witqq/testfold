@@ -803,23 +803,38 @@ export function environmentScope(
   }
   const candidates = new Set<string>();
   const verified = new Set<ModuleRequest>();
-  // A request witnessed before a resolver, file or inventory change cannot
-  // certify the new graph. Require a new full observation in that case.
-  let sameTree: boolean | undefined;
+  // Fixed loaders require the same tree. For deferred lookups, reconsider
+  // existing data files only after all possible readers are known.
+  function dataEdits(previous: Inputs) {
+    if (inputs.base.length) return false;
+    if (inputs === previous) return [];
+    const before = previous.files;
+    const paths = Object.keys(inputs.files);
+    if (paths.length !== Object.keys(before).length) return false;
+    const edits: string[] = [];
+    for (const path of paths) {
+      if (!Object.hasOwn(before, path)) return false;
+      if (before[path] === inputs.files[path]) continue;
+      if (
+        path.endsWith('/') ||
+        source.test(path) ||
+        globalInput.test(path) ||
+        /\.jsonc?$/i.test(path)
+      )
+        return false;
+      edits.push(path);
+    }
+    return edits;
+  }
+  let edits: string[] | false | undefined;
   for (const file of roots) {
     if (file === './') continue;
     const observed = engine === 'jest' ? state.resolutions?.[file] : undefined;
     const fixed = inputs.requests?.[file]?.filter((r) => r.kind === fixedLoader);
     const lazy = engine === 'jest' && inputs.requests?.[file]?.some((r) => r.literal);
     if (((fixed?.length && observed) || lazy) && !opaque.has(file)) {
-      sameTree ??=
-        !inputs.base.length &&
-        (inputs === state.inputs ||
-          (Object.keys(inputs.files).length === Object.keys(state.inputs.files).length &&
-            Object.keys(inputs.files).every(
-              (path) => inputs.files[path] === state.inputs.files[path],
-            )));
-      if (sameTree && fixed && observed) {
+      edits ??= dataEdits(state.inputs);
+      if (edits && !edits.length && fixed && observed) {
         for (const request of fixed) {
           const { id, target } = request;
           const paths = observed[id];
@@ -855,7 +870,7 @@ export function environmentScope(
     // until ownership has been computed over the entire graph.
     const lookups = deferred.get(file);
     if (
-      sameTree &&
+      edits &&
       lazy &&
       gaps.has(file) &&
       !opaque.has(file) &&
@@ -907,7 +922,18 @@ export function environmentScope(
       .map((t) => t.file),
   );
   const unconfirmed = new Map<string, string[]>();
-  if (isolated) {
+  if (
+    isolated &&
+    candidates.size &&
+    edits &&
+    edits.every(
+      (path) =>
+        !roots.has(path) &&
+        !graphs.some((graph) =>
+          Object.values(graph.typeOnly ?? {}).some((deps) => deps.includes(path)),
+        ),
+    )
+  ) {
     for (const file of candidates) {
       const { scope, owners } = ownership(file);
       const lookups = inputs.requests![file]!.map((r) => deferred.get(file)?.get(r.id));
@@ -1369,13 +1395,15 @@ export function choose(
             )
           )
             chosen.add(state.tests[i]!.id);
+          const file = state.tests[i]!.file;
           const dependency = [...unresolved].find(
             (f) =>
               group.has(f) &&
+              // A sibling's missing lookup does not invalidate this owner's proof.
+              (!scope?.localGaps || scope.unconfirmed.get(f)?.includes(file) !== false) &&
               !(pendingHandlers.has(f) && state.hits[state.tests[i]!.id]?.includes(f)),
           );
           if (!dependency) continue;
-          const file = state.tests[i]!.file;
           if (!scope?.localGaps || scope.ownership(dependency).scope !== 'files')
             return full('Unresolved dependency', { file, dependency });
           cause ??= { file, dependency };
