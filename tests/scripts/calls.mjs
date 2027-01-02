@@ -1,0 +1,139 @@
+import { performance } from 'node:perf_hooks';
+import assert from 'node:assert/strict';
+import {
+  existsSync,
+  mkdtempSync,
+  mkdirSync,
+  symlinkSync,
+  writeFileSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+} from 'node:fs';
+import { join, resolve } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { callKey } from '../../dist/instrumentation/calls.js';
+const parent = resolve('agent_temp_files_local');
+mkdirSync(parent, { recursive: true });
+for (const engine of ['jest', 'vitest'])
+  for (const layout of ['module', 'separate', 'inline']) {
+    const vite = engine === 'vitest',
+      cwd = mkdtempSync(join(parent, 'calls-'));
+    const at = (f) => join(cwd, f);
+    const write = (f, v) => writeFileSync(at(f), v);
+    mkdirSync(at('node_modules/.bin'), { recursive: true });
+    for (const f of [engine, '.bin/' + engine])
+      symlinkSync(resolve('node_modules', f), at('node_modules/' + f));
+    symlinkSync(resolve('dist/cli/index.js'), at('node_modules/.bin/testfold'));
+    symlinkSync(resolve('.'), at('node_modules/testfold'), 'dir');
+    write(
+      'package.json',
+      JSON.stringify({
+        private: true,
+        type: vite ? 'module' : 'commonjs',
+        scripts: { test: 'testfold' },
+        devDependencies: { [engine]: vite ? '5' : '30' },
+      }),
+    );
+    const ids = [1, 2, 3, 4],
+      file = 'math.test.js';
+    const module = (i) =>
+      layout === 'inline' ? file : layout === 'module' ? 'math.js' : 'lib' + i + '.js';
+    function fixture(change = 0, offset = 0, init = 0) {
+      let code = vite ? "import {test,expect} from 'vitest';\n" : '';
+      for (const path of new Set(ids.map(module))) {
+        const members = ids.filter((i) => module(i) === path);
+        const names = members.map((i) => 'score' + i).join(',');
+        const source =
+          'function seed(){return ' +
+          init +
+          '}\nconst base=seed();\nfunction shared(x){return x+' +
+          offset +
+          '}\n' +
+          members
+            .map(
+              (i) =>
+                'function score' +
+                i +
+                '(){return shared(' +
+                i +
+                ')+base+' +
+                (i === 2 ? change : 0) +
+                '}',
+            )
+            .join('\n');
+        if (layout === 'inline') code += source + '\n';
+        else {
+          write(path, source + '\n' + (vite ? 'export ' : 'module.exports=') + '{' + names + '}');
+          code +=
+            (vite
+              ? 'import {' + names + '} from "./' + path + '";'
+              : 'const {' + names + '}=require("./' + path + '");') + '\n';
+        }
+      }
+      write(
+        file,
+        code +
+          ids
+            .map((i) => "test('case " + i + "',()=>expect(score" + i + '()).toBe(' + i + '))')
+            .join('\n'),
+      );
+    }
+    function run(expected, ...flags) {
+      const start = performance.now();
+      const child = spawnSync('npm', ['test', ...(flags.length ? ['--', ...flags] : [])], {
+        cwd,
+        encoding: 'utf8',
+        timeout: 45000,
+        env: { ...process.env, TESTFOLD_KEEP: '1', TESTFOLD_CI_PROFILE: '' },
+      });
+      assert.equal(child.status, expected, child.stderr + child.stdout);
+      const result = JSON.parse(child.stdout.split('TESTFOLD_RESULT:').at(-1));
+      const suite = JSON.parse(readFileSync(join(result.runDir, 'summary.json'))).suites[0];
+      console.log(
+        engine,
+        layout,
+        Math.round(performance.now() - start),
+        suite.selection.executed,
+        result.reused,
+        result.runDir,
+      );
+      return {
+        dir: join(result.runDir, 'artifacts/suites', suite.name, 'calls'),
+        ...suite.selection,
+      };
+    }
+    fixture();
+    const start = run(0);
+    const traces = readdirSync(start.dir)
+      .filter((f) => f.endsWith('.json'))
+      .map((f) => JSON.parse(readFileSync(join(start.dir, f))));
+    assert.equal(traces.length, 1);
+    const [trace] = traces;
+    console.log('counter ms', trace.elapsed);
+    for (const i of ids) {
+      const id = start.results.find((t) => t.titles[0] === 'case ' + i).id;
+      const calls = trace.tests[id];
+      assert(calls?.includes(callKey(module(i), 'score' + i)), JSON.stringify(trace).slice(0, 280));
+      assert(calls.includes(callKey(module(i), 'shared')));
+      assert(trace.outside.includes(callKey(module(i), 'seed')));
+      for (const j of ids) if (i !== j) assert(!calls.includes(callKey(module(j), 'score' + j)));
+    }
+    if (layout === 'module') {
+      fixture(1);
+      const failure = run(1);
+      const full = run(1, '--full');
+      const failures = (r) => r.results.filter((t) => t.status === 'failed').map((t) => t.id);
+      assert.deepEqual(failures(failure), [start.results.find((t) => t.titles[0] === 'case 2').id]);
+      assert.deepEqual(failures(full), failures(failure));
+      fixture();
+      write(
+        file,
+        readFileSync(at(file), 'utf8').replaceAll("test('case ", "test.concurrent('case "),
+      );
+      const concurrent = run(0, '--full');
+      assert.equal(concurrent.executed, 4);
+      assert(!existsSync(concurrent.dir));
+    }
+    rmSync(cwd, { recursive: true });
+  }

@@ -145,6 +145,7 @@ export function snapshot(
   base?: string,
   previous?: Inputs,
   preparationConfig?: string,
+  candidates?: Set<string>,
 ): Inputs {
   const files: Inputs['files'] = Object.create(null),
     edges: Inputs['edges'] = Object.create(null),
@@ -272,8 +273,10 @@ export function snapshot(
     if (!source.test(file)) continue;
     // This classification is invariant across all nodes of a parsed source.
     const global = protectedInput.test(file);
+    const testSource = candidates && /\.(?:test|spec)\.[cm]?[jt]sx?$/.test(file);
     if (
       !global &&
+      !testSource &&
       file !== preparationConfig &&
       stable &&
       previous.opaque &&
@@ -296,6 +299,23 @@ export function snapshot(
     const ts = createRequire(import.meta.url)('typescript') as typeof import('typescript');
     const path = resolve(cwd, file),
       ast = ts.createSourceFile(path, readFileSync(path, 'utf8'), ts.ScriptTarget.Latest);
+    // Only direct, synchronous test registrations can currently be
+    // reconciled with a complete inventory without executing discovery.
+    if (
+      testSource &&
+      ast.statements.some(
+        (s) =>
+          ts.isExpressionStatement(s) &&
+          ts.isCallExpression(s.expression) &&
+          ts.isIdentifier(s.expression.expression) &&
+          ['test', 'it'].includes(s.expression.expression.text) &&
+          s.expression.arguments.length === 2 &&
+          ts.isStringLiteralLike(s.expression.arguments[0]!) &&
+          ts.isArrowFunction(s.expression.arguments[1]!) &&
+          !s.expression.arguments[1].modifiers?.length,
+      )
+    )
+      candidates.add(file);
     const imports = new Set<string>();
     const types = new Set<string>();
     if ((ast as typeof ast & { parseDiagnostics?: unknown[] }).parseDiagnostics?.length) {

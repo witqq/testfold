@@ -1,6 +1,6 @@
 import { resolve } from 'node:path';
 import Dependencies from './vite.js';
-import type { Reporter, TestModule } from 'vitest/node';
+import type { TestModule } from 'vitest/node';
 
 // Copy only the diagnostic, never arbitrary properties of a thrown object.
 function describe(error: unknown) {
@@ -20,9 +20,9 @@ function describe(error: unknown) {
 
 // Place this reporter before JSON. Assertion statuses alone cannot distinguish
 // a failed assertion from one combined with a failed nested teardown.
-export default class Attempts implements Reporter {
+export default class Attempts extends Dependencies {
   onTestRunEnd(modules: ReadonlyArray<TestModule>, errors: readonly unknown[] = []) {
-    new Dependencies().onTestRunEnd(modules);
+    super.onTestRunEnd(modules);
     // Vitest JSON has no run-level metadata. Carry this once, independently
     // of the assertion status and the lifecycle status of the hosting module.
     let runError = errors.length ? errors.map(describe).join('\n\n') : undefined;

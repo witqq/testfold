@@ -198,6 +198,7 @@ export class Session {
   private history?: History;
   private effects?: Effects;
   private inputs?: Inputs;
+  private callFiles = new Set<string>();
   private indexing?: NonNullable<SuiteResult['selection']>['indexing'];
   private root: string;
   constructor(
@@ -329,6 +330,7 @@ export class Session {
             ? undefined
             : job.previous.inputs,
           !this.instance && this.config.hooks?.beforeSnapshot ? runnerConfig : undefined,
+          this.callFiles,
         );
         this.shared.apply(this.inputs);
         this.indexing = {
@@ -643,6 +645,22 @@ export class Session {
             };
       const retry = !!tests && !prepared;
       const observed = observeCommand(command, dir, this.cwd, this.root);
+      const engine = framework(command.command);
+      if (
+        this.callFiles.size &&
+        !j.policy.adapter &&
+        !j.policy.unit &&
+        (engine === 'vitest' || engine === 'jest') &&
+        !import.meta.url.endsWith('.ts')
+      ) {
+        const output = join(dir, 'calls');
+        mkdirSync(output, { mode: 0o700 });
+        writeFileSync(join(output, 'files'), JSON.stringify([...this.callFiles]), {
+          mode: 0o600,
+          flag: 'wx',
+        });
+        Object.assign(observed.env, { TESTFOLD_CALL_EVENTS: output });
+      }
       // A CLI reporter overrides configured reporters. Without an explicit
       // JSON flag, testfold/vitest can observe the graph from the config.
       const explicitJson = /(?:^|\s)--reporter=json(?:\s|$)/.test(command.command);

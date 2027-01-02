@@ -52,7 +52,7 @@
     "prepack": "npm run build",
     "test:commands": "node tests/scripts/commands.mjs",
     "test:defaults": "node tests/scripts/defaults.mjs",
-    "test:selection": "node tests/scripts/defaults.mjs && node tests/scripts/commands.mjs && node tests/scripts/engines.mjs && node tests/scripts/incremental.mjs && node tests/scripts/reads.mjs && node tests/scripts/vitest-selection.mjs && node tests/scripts/retry.mjs && node tests/scripts/interrupt.mjs && node tests/scripts/environment.mjs && node tests/scripts/ownership.mjs",
+    "test:selection": "node tests/scripts/defaults.mjs && node tests/scripts/commands.mjs && node tests/scripts/engines.mjs && node tests/scripts/incremental.mjs && node tests/scripts/reads.mjs && node tests/scripts/vitest-selection.mjs && node tests/scripts/retry.mjs && node tests/scripts/interrupt.mjs && node tests/scripts/environment.mjs && node tests/scripts/ownership.mjs && node tests/scripts/calls.mjs",
     "test:incremental": "npm run build && node tests/scripts/incremental.mjs",
     "test:docker": "npm run build && node tests/scripts/docker-e2e.mjs",
     "test:vitest-selection": "node tests/scripts/vitest-selection.mjs",

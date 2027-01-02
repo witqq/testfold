@@ -1,3 +1,4 @@
+import { observeCalls } from './calls.js';
 import { createRequire } from 'node:module';
 import { realpathSync } from 'node:fs';
 import { isAbsolute, relative, sep } from 'node:path';
@@ -30,6 +31,42 @@ export function observeJest(
     // an ordinary test importer, and its name can be computed at runtime.
     const Runtime = createRequire(entry)(runtime).default;
     if (typeof Runtime?.createResolver !== 'function') return;
+    const output = process.env.TESTFOLD_CALL_EVENTS;
+    if (output && typeof Runtime.prototype.setGlobalsForRuntime === 'function') {
+      type Globals = {
+        beforeEach(fn: () => void): void;
+        afterEach(fn: () => void): void;
+        afterAll(fn: () => void): void;
+        expect: { getState(): { testPath?: string; currentTestName?: string } };
+      };
+      Runtime.prototype.setGlobalsForRuntime = new Proxy(Runtime.prototype.setGlobalsForRuntime, {
+        apply(fn: (globals: Globals) => void, self, args: [Globals]) {
+          const result = Reflect.apply(fn, self, args);
+          const [api] = args;
+          const runtime = self as {
+            _testPath?: string;
+            _globalConfig?: { collectCoverage?: boolean };
+            _config?: { setupFiles?: string[]; setupFilesAfterEnv?: string[] };
+          };
+          if (
+            runtime._globalConfig?.collectCoverage ||
+            runtime._config?.setupFiles?.length ||
+            runtime._config?.setupFilesAfterEnv?.length
+          )
+            return result;
+          const trace = observeCalls(root, output, runtime._testPath);
+          if (trace) {
+            api.beforeEach(() => {
+              const state = api.expect.getState();
+              trace.before(state.testPath, state.currentTestName);
+            });
+            api.afterEach(() => trace.after());
+            api.afterAll(() => trace.finish());
+          }
+          return result;
+        },
+      });
+    }
     Runtime.createResolver = new Proxy(Runtime.createResolver, {
       apply(fn: (...args: unknown[]) => unknown, self, args) {
         const result = Reflect.apply(fn, self, args);
