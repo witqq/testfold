@@ -22,6 +22,7 @@ import { CustomParserLoader } from '../parsers/custom.js';
 import { executeCommand } from './executor.js';
 import { readEnvFileContent } from '../config/env-loader.js';
 import { createProgressCallback } from '../utils/progress.js';
+import { StaleBuild } from '../instrumentation/collect.js';
 import { usesVitest } from '../incremental/engine.js';
 import {
   matchesVitestFile,
@@ -277,8 +278,8 @@ export class Orchestrator {
           this.session.verifyService(suite, 'reuse', guard);
         if (guard !== undefined && guard?.ok !== true)
           error = guard?.error || 'beforeReuse guard failed';
-      } catch {
-        error = 'beforeReuse guard threw';
+      } catch (cause) {
+        error = cause instanceof StaleBuild ? cause.message : 'beforeReuse guard threw';
       }
       if (error) {
         this.session.invalidate(suite);
@@ -328,8 +329,16 @@ export class Orchestrator {
       // invocation must still drain it before propagating the failure.
       if (this.config.hooks?.beforeSuite && this.config.hooks.afterSuite) {
         this.session?.invalidate(suite);
-        const failure = this.guardFailure(suite, false, 'beforeSuite', 'Service or command failed');
-        await this.observed(() => this.config.hooks!.afterSuite!(suite, failure), suite);
+        const message = error instanceof Error ? error.message : String(error);
+        const failure = this.guardFailure(suite, false, 'beforeSuite', message);
+        await this.cleanup(suite, failure, true);
+        const secondary = failure.failures[1]?.error;
+        if (secondary)
+          throw new AggregateError(
+            [error, new Error(secondary)],
+            message + '\nafterSuite: ' + secondary,
+            { cause: error },
+          );
       }
       throw error;
     }
@@ -362,12 +371,30 @@ export class Orchestrator {
       }
     }
     this.completed.push(result);
-    // Run after hook and check guard result
+    await this.cleanup(suite, result);
+
+    // Notify reporters (after guard check so reporters see final state)
+    if (notify) {
+      for (const reporter of this.reporters) {
+        reporter.onSuiteComplete(suite, result);
+      }
+    }
+
+    return result;
+  }
+
+  private async cleanup(suite: Suite, result: SuiteResult, combining = false) {
     if (this.config.hooks?.afterSuite) {
-      const guardResult = await this.observed(
-        () => this.config.hooks!.afterSuite!(suite, result),
-        suite,
-      );
+      let guardResult: GuardResult | void;
+      try {
+        guardResult = await this.observed(
+          () => this.config.hooks!.afterSuite!(suite, result),
+          suite,
+        );
+      } catch (error) {
+        if (!combining) throw error;
+        guardResult = { ok: false, error: error instanceof Error ? error.message : String(error) };
+      }
       if (
         guardResult &&
         typeof guardResult === 'object' &&
@@ -385,15 +412,6 @@ export class Orchestrator {
         }
       }
     }
-
-    // Notify reporters (after guard check so reporters see final state)
-    if (notify) {
-      for (const reporter of this.reporters) {
-        reporter.onSuiteComplete(suite, result);
-      }
-    }
-
-    return result;
   }
 
   private async observed<T>(call: () => T, suite?: Suite) {

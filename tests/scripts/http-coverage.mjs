@@ -33,6 +33,7 @@ let omit = false;
 let readiness = true;
 let guardCalls = 0;
 let stops = 0;
+let cleanupFailure;
 
 let mount;
 
@@ -93,6 +94,8 @@ const runner = new TestRunner(
         [requests] = await replies;
         assert.deepEqual(await stopped, [0]);
         stops++;
+        if (cleanupFailure === 'throw') throw Error('failed to drain');
+        if (cleanupFailure === 'guard') return { ok: false, error: 'failed to drain' };
       },
     },
   },
@@ -172,6 +175,14 @@ try {
   await run(0, true);
   write('one.ts', lazy.replace("'ok'", "'wrong'"));
   const local = await run(1);
+  assert.deepEqual(local.causes.find((c) => c.file === 'one.ts' && c.source === 'input').owners, [
+    'api.test.cjs',
+  ]);
+  assert.ok(
+    local.causes.some(
+      (c) => c.file === 'one.ts' && c.source === 'import' && c.potential && c.scope === 'files',
+    ),
+  );
   assert.equal(local.executed, 1);
   assert.equal(local.reused, 1);
   assert.deepEqual(
@@ -215,6 +226,16 @@ try {
   omit = true;
   assert.equal((await run(0)).executed, 2);
   omit = false;
+  const running = stops;
+  sources.set('one.ts', 'incorrect');
+  const rejected = await runner.run();
+  assert.equal(rejected.exitCode, 2);
+  assert.match(
+    rejected.suites[0].failures[0].error,
+    /Server build differs from project input: one.ts/,
+  );
+  assert.equal(stops, running);
+  await run(0, true);
   readiness = false;
   assert.equal((await runner.run()).exitCode, 2);
   assert.ok(guardCalls > 0);
@@ -237,6 +258,25 @@ try {
   sources.set('one.ts', 'invalid');
   await assert.rejects(run(0, true), /Server build differs/);
   assert.equal(stops, prior + 1);
+  for (cleanupFailure of ['throw', 'guard']) {
+    let report;
+    await assert.rejects(
+      runner.run(undefined, {
+        full: true,
+        onRunStart: ({ runDir }) => {
+          report = join(runDir, 'summary.json');
+        },
+      }),
+      /Server build differs[\s\S]*failed to drain/,
+    );
+    const summary = JSON.parse(readFileSync(report, 'utf8'));
+    assert.equal(summary.exitCode, 2);
+    const errors = summary.errors;
+    assert.match(errors[0], /Server build differs/);
+    assert.equal(errors[1], 'failed to drain');
+  }
+  cleanupFailure = undefined;
+  assert.equal(stops, prior + 3);
   sources.clear();
   write('one.ts', good + ' // different revision');
   await assert.rejects(

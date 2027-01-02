@@ -888,6 +888,23 @@ export const full = (reason: string, cause?: Plan['cause']): Plan => ({
   reused: 0,
   skipped: 0,
 });
+export function handlerImports(state: Index, inputs: Inputs, file: string) {
+  if (!state.serviceRevision || !state.served?.includes(file)) return;
+  const before = state.inputs;
+  const prior = before.requests?.[file];
+  const current = inputs.requests?.[file];
+  if (
+    prior?.length &&
+    current?.length === prior.length &&
+    ![inputs, before].some((g) => g.opaque?.includes(file) || g.nativeRequests?.includes(file)) &&
+    current.every(
+      (req, i) => req.staticImport === prior[i]?.staticImport && req.id === prior[i]?.id,
+    )
+  )
+    return current.every((req) => req.staticImport) ? 'static' : 'pending';
+  return undefined;
+}
+
 export function choose(
   state: Index | undefined,
   inputs: Inputs,
@@ -1091,21 +1108,9 @@ export function choose(
       const pendingHandlers = new Set<string>();
       if (policy.coverage && state.serviceRevision && [...dirty].every((f) => served.has(f))) {
         for (const file of served) {
-          const prior = before.requests?.[file];
-          const current = inputs.requests?.[file];
-          if (
-            prior?.length &&
-            current?.length === prior.length &&
-            ![inputs, before].some(
-              (g) => g.opaque?.includes(file) || g.nativeRequests?.includes(file),
-            ) &&
-            current.every(
-              (req, i) => req.staticImport === prior[i]?.staticImport && req.id === prior[i]?.id,
-            )
-          ) {
-            if (current.every((req) => req.staticImport)) unresolved.delete(file);
-            else pendingHandlers.add(file);
-          }
+          const kind = handlerImports(state, inputs, file);
+          if (kind === 'static') unresolved.delete(file);
+          if (kind === 'pending') pendingHandlers.add(file);
         }
       }
       if (scope?.isolated && !vite) {

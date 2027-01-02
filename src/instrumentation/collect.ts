@@ -16,7 +16,7 @@ const record = z.object({
   manifest: z.array(z.string()),
   requests: z.array(token),
 });
-class StaleBuild extends Error {}
+export class StaleBuild extends Error {}
 function sourceDigest(cwd: string, file: string) {
   try {
     const path = resolve(cwd, file);

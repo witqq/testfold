@@ -2,6 +2,7 @@ import type { SelectionCause, SelectionWarning } from '../config/types.js';
 import type { Policy } from './engine.js';
 import {
   choose,
+  handlerImports,
   dynamicSites,
   type environmentScope,
   withGroups,
@@ -38,8 +39,29 @@ export function refineSelection(plan: Plan, evidence: Evidence) {
     !state?.incomplete &&
     !state?.missingViteGraph;
   const ownership = new Map<string, ReturnType<NonNullable<Scope>['ownership']>>();
+  const coverageOwners = new Map<string, Set<string>>();
+  if (!scope && policy.coverage && state && !state.incomplete) {
+    for (const test of state.tests)
+      for (const file of state.hits[test.id] ?? []) {
+        if (!coverageOwners.has(file)) coverageOwners.set(file, new Set());
+        coverageOwners.get(file)!.add(test.file);
+      }
+  }
   function owners(file: string) {
-    if (!scope) return { scope: 'unknown' as const, owners: [] };
+    if (!scope) {
+      const files = coverageOwners.get(file);
+      if (files)
+        return {
+          scope:
+            inputs.shared?.includes(file) ||
+            state?.inputs.shared?.includes(file) ||
+            state?.reads[file]?.includes('')
+              ? ('suite' as const)
+              : ('files' as const),
+          owners: [...files],
+        };
+      return { scope: 'unknown' as const, owners: [] };
+    }
     if (!ownership.has(file)) ownership.set(file, scope.ownership(file));
     return ownership.get(file)!;
   }
@@ -172,8 +194,22 @@ export function refineSelection(plan: Plan, evidence: Evidence) {
   }
   if (state && !scope && (dirty.size || automatic))
     for (const file of new Set([...inputs.unknown, ...state.inputs.unknown]))
-      if (Object.hasOwn(inputs.files, file) || Object.hasOwn(state.inputs.files, file))
-        add({ file, source: 'import', scope: 'unknown', reason: 'Incomplete dependency graph' });
+      if (Object.hasOwn(inputs.files, file) || Object.hasOwn(state.inputs.files, file)) {
+        const service = policy.coverage && handlerImports(state, inputs, file);
+        if (service === 'static' && [...dirty].every((f) => state.served?.includes(f))) continue;
+        const sites =
+          service === 'pending'
+            ? inputs.requests?.[file]?.filter((r) => !r.staticImport)
+            : undefined;
+        for (const site of sites?.length ? sites : [undefined])
+          add({
+            file,
+            source: 'import',
+            reason: 'Incomplete dependency graph',
+            ...owners(file),
+            ...(site ? { line: site.line, setting: site.kind, potential: true } : {}),
+          });
+      }
   if (inputs.sharedChild || state?.inputs.sharedChild)
     add(
       { file: runnerConfig, source: 'process', reason: 'Observed child process', scope: 'suite' },
