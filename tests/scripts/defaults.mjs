@@ -178,7 +178,7 @@ try {
   rmSync(join(root, 'browser.spec.js'));
   write(
     'playwright.config.mjs',
-    `export default {projects:[
+    `export default {captureGitInfo:{commit:false,diff:false},projects:[
     {name:'setup',testMatch:'**/setup.spec.js'},
     {name:'client',testMatch:'**/client.spec.js',dependencies:['setup'],retries:1}
   ]}`,
@@ -247,6 +247,26 @@ try {
     assert.match(unverified.notCached, /independent/);
     assert.deepEqual(unverified.results, fullProjects.results);
   }
+  // A complete multi-project run can only be reused together. Never
+  // bypass dependency setup or split a failed invocation for a retry.
+  write('client.spec.js', pw + "test('ready',()=>{})");
+  const joint = run(0, '--full').suites[0].selection;
+  assert.equal(joint.executed, 2);
+  assert.equal(run(0).suites[0].selection.reused, 2);
+  write('client.spec.js', pw + "test('ready',()=>expect(1).toBe(2))");
+  const failedClient = run(1).suites[0];
+  assert.equal(failedClient.processes.length, 1);
+  assert.equal(failedClient.selection.executed, 2);
+  assert.deepEqual(failedClient.selection.results, run(1, '--full').suites[0].selection.results);
+  write('client.spec.js', pw + "test('ready',()=>{})");
+  assert.equal(run(0).suites[0].selection.executed, 2);
+  write('setup.spec.js', pw + "test('ready',()=>{throw Error('setup failed')})");
+  const stopped = run(1).suites[0].selection;
+  assert.deepEqual(
+    stopped.results.map((t) => t.status),
+    ['failed', 'skipped'],
+  );
+  assert.deepEqual(stopped.results, run(1, '--full').suites[0].selection.results);
   for (const file of ['playwright.config.mjs', 'setup.spec.js', 'client.spec.js'])
     rmSync(join(root, file));
   mkdirSync(join(root, 'tests'));

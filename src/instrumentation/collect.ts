@@ -6,20 +6,45 @@ import { z } from 'zod';
 
 const token = z.string().uuid();
 const record = z.object({
-  kind: z.enum(['open', 'close', 'client', 'request', 'hit', 'incomplete']),
-  id: token,
+  kind: z.enum(['open', 'close', 'client', 'jest', 'startup', 'request', 'hit', 'incomplete']),
+  id: z.union([token, z.string().regex(/^[a-f0-9]{64}$/)]),
+  source: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/)
+    .optional(),
   files: z.array(z.string()),
   manifest: z.array(z.string()),
   requests: z.array(token),
 });
-export function collect(dir: string, cwd: string, checks: Check[]) {
+class StaleBuild extends Error {}
+export function collect(dir: string, cwd: string, checks: Check[], jest = false) {
   try {
-    const data = readdirSync(dir).map((f) => {
-      const content = readFileSync(join(dir, f), 'utf8');
-      return { ...record.parse(JSON.parse(content)), hash: digest(content) };
-    });
+    const data = readdirSync(dir)
+      .filter((f) => f !== '.active.json')
+      .map((f) => {
+        const content = readFileSync(join(dir, f), 'utf8');
+        return { ...record.parse(JSON.parse(content)), hash: digest(content) };
+      });
+    // Compare the source used to compile each handler with the checked-out
+    // file. Never open a path from a report outside the project.
+    const revisions = new Map<string, string>();
+    for (const hit of data) {
+      if ((hit.kind !== 'hit' && hit.kind !== 'startup') || !hit.source) continue;
+      const [file] = hit.files;
+      if (!file || hit.files.length !== 1) return;
+      const path = resolve(cwd, file);
+      if (
+        !path.startsWith(resolve(cwd) + '/') ||
+        relative(realpathSync(cwd), realpathSync(path)).replaceAll('\\', '/') !== file
+      )
+        return;
+      if (!revisions.has(file)) revisions.set(file, digest(readFileSync(path, 'utf8')));
+      if (revisions.get(file) !== hit.source)
+        throw new StaleBuild('Server build differs from project input: ' + file);
+    }
+    if (!revisions.size) return;
     const actual = data
-      .filter((d) => d.kind === 'hit' || d.kind === 'request')
+      .filter((d) => d.kind === 'hit' || d.kind === 'startup' || d.kind === 'request')
       .map((d) => d.hash)
       .sort();
     const declared = data.flatMap((d) => (d.kind === 'close' ? d.manifest : [])).sort();
@@ -42,16 +67,21 @@ export function collect(dir: string, cwd: string, checks: Check[]) {
       )
     )
       return;
-    const tokens = checks.flatMap((t) => t.tokens ?? []);
-    if (!exact('client', tokens) || checks.some((t) => t.tokens?.length !== t.attempts.length))
-      return;
-    const requests = entries('client').flatMap((d) => d.requests);
+    const tokens = (test: Check) => (jest ? [test.id] : (test.tokens ?? []));
+    const client = jest ? 'jest' : 'client';
     if (
-      entries('client').some(
+      entries(jest ? 'client' : 'jest').length ||
+      !exact(client, checks.flatMap(tokens)) ||
+      checks.some((t) => tokens(t).length !== t.attempts.length)
+    )
+      return;
+    const requests = entries(client).flatMap((d) => d.requests);
+    if (
+      entries(client).some(
         (d) =>
           !d.requests.length ||
-          !d.files.length ||
-          !d.requests.some((id) => entries('hit').some((hit) => hit.id === id)),
+          (!jest && !d.files.length) ||
+          !d.requests.some((id) => entries('hit').some((hit) => hit.id === id && hit.source)),
       ) ||
       !requests.length ||
       !exact('request', requests) ||
@@ -60,11 +90,13 @@ export function collect(dir: string, cwd: string, checks: Check[]) {
       return;
     const hits: Record<string, string[]> = Object.create(null);
     for (const t of checks) {
-      const clients = entries('client').filter((d) => t.tokens!.includes(d.id));
+      const clients = entries(client).filter((d) => tokens(t).includes(d.id));
       const ids = clients.flatMap((d) => d.requests);
-      const files = [...clients, ...entries('hit').filter((d) => ids.includes(d.id))].flatMap(
-        (d) => d.files,
-      );
+      const files = [
+        ...entries('startup'),
+        ...clients,
+        ...entries('hit').filter((d) => ids.includes(d.id)),
+      ].flatMap((d) => d.files);
       if (
         !files.length ||
         files.some(
@@ -78,7 +110,8 @@ export function collect(dir: string, cwd: string, checks: Check[]) {
       hits[t.id] = [...new Set(files)];
     }
     return hits;
-  } catch {
+  } catch (error) {
+    if (error instanceof StaleBuild) throw error;
     return;
   }
 }

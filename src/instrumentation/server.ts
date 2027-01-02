@@ -1,13 +1,19 @@
 import { watchReads } from './reads.js';
-import { resolve, posix } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { join, resolve, posix } from 'node:path';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { createRequire } from 'node:module';
-import { emit } from './events.js';
+import { digest, emit } from './events.js';
 
-function testOnly() {
+function testOnly(runtime = false) {
   const dir = process.env.TESTFOLD_COVERAGE_DIR;
+  if (runtime && dir && process.env.NODE_ENV === 'production' && process.env.TESTFOLD_RUN_ID) {
+    const marker = JSON.parse(readFileSync(join(dir, '.active.json'), 'utf8'));
+    if (marker.run === process.env.TESTFOLD_RUN_ID) return dir;
+    throw Error('Wrong Testfold coverage run');
+  }
   if (process.env.NODE_ENV !== 'test' || !dir)
     throw Error(
       'Testfold instrumentation requires NODE_ENV=test and a private TESTFOLD_COVERAGE_DIR',
@@ -15,9 +21,9 @@ function testOnly() {
   return dir;
 }
 const key = Symbol.for('testfold.hit');
-type Runtime = typeof globalThis & { [key]?: (file: string) => void };
+type Runtime = typeof globalThis & { [key]?: (file: string, source?: string) => void };
 export function serverCoverage(data?: { root: string; prefix: string }) {
-  const dir = testOnly();
+  const dir = testOnly(true);
   const runtime = globalThis as Runtime;
   if (runtime[key]) throw Error('Coverage already active');
   const instance = randomUUID();
@@ -26,9 +32,9 @@ export function serverCoverage(data?: { root: string; prefix: string }) {
     closed = false;
   const manifest: string[] = [];
   let lost = false;
-  function record(kind: string, id?: string, files?: string[]) {
+  function record(kind: string, id?: string, files?: string[], source?: string) {
     try {
-      manifest.push(emit(dir, kind, id, files));
+      manifest.push(emit(dir, kind, id, files, [], [], source));
     } catch (error) {
       lost = true;
       throw error;
@@ -36,12 +42,22 @@ export function serverCoverage(data?: { root: string; prefix: string }) {
   }
   const incomplete = () => record('incomplete');
   emit(dir, 'open', instance);
-  runtime[key] = (file) => {
+  // Before dispatch, all clients depend on setup. Later unbound callbacks
+  // may be lost request work and must invalidate the trace.
+  const startup = new Set<string>();
+  let started = false;
+  runtime[key] = (file, source) => {
     const scope = context.getStore();
+    const identity = JSON.stringify([file, source]);
+    if (!started && !closed) {
+      if (!startup.has(identity)) record('startup', instance, [file], source);
+      startup.add(identity);
+      return;
+    }
     if (!scope?.open || closed) return incomplete();
-    if (!scope.seen.has(file)) {
-      record('hit', scope.id, [file]);
-      scope.seen.add(file);
+    if (!scope.seen.has(identity)) {
+      record('hit', scope.id, [file], source);
+      scope.seen.add(identity);
     }
   };
   const stop =
@@ -58,11 +74,14 @@ export function serverCoverage(data?: { root: string; prefix: string }) {
     );
   return {
     request<T>(req: IncomingMessage, res: ServerResponse, handle: () => T) {
-      const id = req.headers['x-testfold-id'];
+      started = true;
+      const supplied = req.headers['x-testfold-id'];
+      const id = supplied ?? randomUUID();
       if (closed || typeof id !== 'string' || !/^[0-9a-f-]{36}$/.test(id)) {
         incomplete();
         return handle();
       }
+      if (!supplied) res.setHeader('x-testfold-id', id);
       const scope = { id, open: true, seen: new Set<string>() };
       active++;
       const finish = () => {
@@ -95,6 +114,7 @@ export function instrument(code: string, file: string) {
   if (!file || file.startsWith('/') || file.includes('..') || file.includes('\\'))
     throw Error('Use a project-relative source path');
   const ts = createRequire(import.meta.url)('typescript') as typeof import('typescript');
+  const source = digest(code);
   const output = ts.transpileModule(code, {
     fileName: file,
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
@@ -114,7 +134,7 @@ export function instrument(code: string, file: string) {
                   ),
                 ),
                 undefined,
-                [f.createStringLiteral(file)],
+                [f.createStringLiteral(file), f.createStringLiteral(source)],
               ),
             );
           const visit: import('typescript').Visitor = (node) => {
@@ -153,7 +173,7 @@ export function instrument(code: string, file: string) {
     },
   });
   return (
-    'if(process.env.NODE_ENV!=="test"||!process.env.TESTFOLD_COVERAGE_DIR)throw Error("Test-only build");\n' +
+    'if(!process.env.TESTFOLD_COVERAGE_DIR||(process.env.NODE_ENV!=="test"&&!(process.env.NODE_ENV==="production"&&process.env.TESTFOLD_RUN_ID&&globalThis[Symbol.for("testfold.hit")])))throw Error("Test-only build");\n' +
     output.outputText
   );
 }

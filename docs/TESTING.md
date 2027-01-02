@@ -318,6 +318,14 @@ Use exact owned HTTP(S) origins with no trailing slash. Requests receive a rando
 
 Generate external v3 source maps with embedded `sourcesContent` in the same test build as the adjacent JavaScript. Map each URL pathname to its local `.js.map`. Use filesystem paths relative to the map for original sources inside the project. The fixture compares script and source contents and includes every source of an executed chunk. Bundle splitting improves selectivity. Keep the build and maps private. Coverage events contain relative file paths and opaque IDs. Raw test reports and logs can contain sensitive data.
 
+### Jest HTTP coverage
+
+Run `npm run test:docker` to exercise [two Jest clients](../tests/scripts/http-coverage.mjs) and a [private server](../tests/fixtures/http-server.mjs) before the browser tests. The clients use built-in fetch and a reusable Node HTTP client. The test edits each handler separately, breaks shared startup, checks the results against full runs and rejects a stale build.
+
+Use a Jest suite with `incremental: { coverage: true }` and `NODE_ENV=test`. Keep requests inside the test body and await response consumption. The worker observes Node HTTP and Undici at dispatch. A test server returns a random request ID in the response if the request has no browser correlation header. The worker never adds an outbound header. A match requires corresponding private server events and a completed response. Request URLs, credentials and response bodies are excluded from coverage events.
+
+Requests in global hooks, concurrent or repeated attempts, redirects, unclosed streams and unsupported transports can leave gaps. Use `incremental: false` if traffic can bypass observation. Creating a client in `beforeAll` is fine when it sends requests only during tests. A transport that keeps an open connection across tests needs a separate way to prove which test caused each server operation.
+
 ### Node setup
 
 In the suite preparation hook give a **separate test build process** `NODE_ENV=test` and the suite's `TESTFOLD_COVERAGE_DIR`. Transform each application module with `instrument(code, projectRelativePath)` from `testfold/server` and write the returned ESM into that build. Keep generated code, maps, the event directory and instrumentation imports out of production. Mount the build read-only and mount that same event directory writable at the server's `TESTFOLD_COVERAGE_DIR`. Restrict the test server to the isolated test network.
@@ -327,12 +335,17 @@ import { serverCoverage } from 'testfold/server';
 import { createServer } from 'node:http';
 
 const coverage = serverCoverage();
+const { handle } = await import('./private-build/app.mjs');
 const server = createServer((req, res) => {
   coverage.request(req, res, () => handle(req, res));
 });
 ```
 
-Wrap all application requests before dispatch. The transform records entries into functions with the current request context. AsyncLocalStorage carries the ID. It cannot partition global V8 counters. Cover module initialization, shared values, indirect reads and uninstrumented code with broad explicit rules. Call `coverage.incomplete()` for any lost work or incomplete instrumentation. Disable reuse if the integration cannot guarantee these boundaries.
+If the application must exercise its `NODE_ENV=production` branches, keep the compiler and test client in test mode. Start the isolated server with the application's environment, the current suite's `TESTFOLD_RUN_ID` and its private writable `TESTFOLD_COVERAGE_DIR` including the run marker. Call `serverCoverage()` before importing the instrumented application in **each** server process. Use a fresh directory for each invocation. Never deploy the test build or expose this directory to other processes.
+
+The collector checks the source hash of each recorded function against the working tree. A mismatch fails the run. A warm reuse can skip server startup entirely, so a persistent endpoint must also verify the build and its inputs in `beforeReuse` and `beforeSuite`. Return `{ ok: false, error: 'Stale build' }` when that check fails. If there is no reliable way to check the endpoint, disable reuse.
+
+Instrumented calls before the first request are shared by all observed tests. Later calls without an active request invalidate coverage. Wrap all application requests before dispatch. The transform records entries into functions with the current request context. AsyncLocalStorage carries the ID. It cannot partition global V8 counters. Cover top-level statements outside instrumented functions, shared values, indirect reads and uninstrumented code with broad explicit rules. Call `coverage.incomplete()` for any lost work or incomplete instrumentation. Disable reuse if the integration cannot guarantee these boundaries.
 
 In `afterSuite`, stop accepting requests, await server shutdown, then `await coverage.close(drainJobs)` in the server process. The drain callback must wait for all registered work. Wait for every process to exit before returning from the hook. See [the server example](../tests/fixtures/browser/server.mjs). Incomplete attempts, missing request pairs, missing hits, a missing close manifest or background hits after response completion force broad selection on changes. A failed hook remains an infrastructure failure.
 

@@ -18,10 +18,10 @@ export interface ProgressState {
 const JEST_PASS = /^\s*(✓|✔|PASS)\s/;
 const JEST_FAIL = /^\s*(✕|✗|✘|FAIL)\s/;
 
-// Playwright patterns: ok/failed count lines or ✓/✘ markers
-const PLAYWRIGHT_RESULT = /(\d+)\s+passed|(\d+)\s+failed/;
-const PLAYWRIGHT_PASS = /^\s*(✓|ok)\s/i;
-const PLAYWRIGHT_FAIL = /^\s*(✘|✗|failed)\s/i;
+// List reporter rows have a numbered test and a location. Setup output
+// can contain the same check marks, or even mention a passed count.
+const PLAYWRIGHT_RESULT = /^(\d+) (passed|failed)(?: \([^)]+\))?$/;
+const PLAYWRIGHT_ROW = /^(✓|✔|ok|✘|✗|failed)\s+\d+\s+.+:\d+:\d+\s+›\s+/i;
 
 /**
  * Create a progress callback for streaming executor output.
@@ -50,22 +50,19 @@ export function createProgressCallback(
       if (JEST_PASS.test(line)) state.passed++;
       else if (JEST_FAIL.test(line)) state.failed++;
     } else if (framework === 'playwright') {
-      if (PLAYWRIGHT_PASS.test(line)) state.passed++;
-      else if (PLAYWRIGHT_FAIL.test(line)) state.failed++;
-      else {
-        const match = line.match(PLAYWRIGHT_RESULT);
-        if (match) {
-          if (match[1]) state.passed = parseInt(match[1], 10);
-          if (match[2]) state.failed = parseInt(match[2], 10);
-        }
+      const row = line.match(PLAYWRIGHT_ROW);
+      if (row) {
+        if (/^(✓|✔|ok)$/i.test(row[1]!)) state.passed++;
+        else state.failed++;
+      } else {
+        const result = line.match(PLAYWRIGHT_RESULT);
+        if (result?.[2] === 'passed') state.passed = Number(result[1]);
+        if (result?.[2] === 'failed') state.failed = Number(result[1]);
       }
     }
 
     const currentTotal = state.passed + state.failed;
-    if (
-      currentTotal > 0 &&
-      currentTotal - lastReportedTotal >= REPORT_INTERVAL
-    ) {
+    if (currentTotal > 0 && currentTotal - lastReportedTotal >= REPORT_INTERVAL) {
       emitProgress(state);
       lastReportedTotal = currentTotal;
     }

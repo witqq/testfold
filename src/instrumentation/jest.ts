@@ -1,3 +1,4 @@
+import { observeHttp } from './http.js';
 import { inputsKey, type InputProcess } from './case-inputs.js';
 import { observeCalls } from './calls.js';
 import { createRequire } from 'node:module';
@@ -55,6 +56,8 @@ export function observeJest(
     // initialization so their reads stay separate from individual cases.
     const active = new WeakMap<object, ReturnType<NonNullable<typeof observer>['open']>>();
     if (observer && typeof Runtime.prototype.installGetBuiltinModule === 'function') {
+      const dir = process.env.TESTFOLD_COVERAGE_DIR;
+      const http = dir && process.env.NODE_ENV === 'test' ? observeHttp(dir) : undefined;
       Runtime.prototype.installGetBuiltinModule = new Proxy(
         Runtime.prototype.installGetBuiltinModule,
         {
@@ -82,12 +85,17 @@ export function observeJest(
                   for (let parent = event.test.parent; parent?.parent; parent = parent.parent)
                     names.unshift(parent.name);
                   const title = names.join(' ');
+                  const file = local(self._testPath);
                   event.test.fn = new Proxy(event.test.fn, {
                     apply(original, receiver, parameters) {
-                      return inputs.run(title, () => Reflect.apply(original, receiver, parameters));
+                      const invoke = () =>
+                        inputs.run(title, () => Reflect.apply(original, receiver, parameters));
+                      return http && file ? http.run(file, names, invoke) : invoke();
                     },
                   });
                 }
+                if (event.name === 'test_fn_success' || event.name === 'test_fn_failure')
+                  http?.end();
                 return handle?.call(this, event, state);
               };
             }

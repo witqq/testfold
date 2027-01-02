@@ -2,7 +2,7 @@ import { keyDigest } from '../instrumentation/case-inputs.js';
 import { collectCalls, narrow } from './functions.js';
 import { suitePaths } from '../config/defaults.js';
 import { restore, publish } from './portable.js';
-import { mkdirSync, readFileSync, existsSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, existsSync, writeFileSync, rmSync } from 'node:fs';
 import { relative, resolve, join, dirname, basename } from 'node:path';
 import { hostname } from 'node:os';
 import type { Suite, Config, SuiteResult, AggregatedResults } from '../config/types.js';
@@ -65,6 +65,8 @@ type Job = {
   dir?: string;
   single?: string[];
   checks?: Check[];
+  jestCoverage?: boolean;
+  marker?: string;
 };
 const selected = (o: RunOptions) =>
   !!(
@@ -92,6 +94,13 @@ function prepare(job: Job, suite: Suite) {
   if (!plan.selected || !previous || !adapter) return;
   job.commands = [];
   const engine = !job.policy.adapter && framework(suite.command);
+  if (
+    engine === 'playwright' &&
+    !job.policy.independentProjects &&
+    plan.selected.length &&
+    previous.tests.some((test) => test.project !== previous.tests[0]?.project)
+  )
+    return full('Playwright projects run together');
   // A single framework process cannot checkpoint each completed file.
   const combineFiles = !job.checkpoint && (engine === 'jest' || engine === 'vitest');
   let batch: Prepared | undefined;
@@ -222,6 +231,7 @@ export class Session {
   close() {
     this.effects?.close();
     this.history?.close();
+    for (const job of this.jobs.values()) if (job.marker) rmSync(job.marker, { force: true });
   }
   async plan(suites: Suite[]) {
     const o = this.options;
@@ -259,7 +269,7 @@ export class Session {
         policy.adapter ||
         Object.values(s.environments ?? {}).some((env) => env.urlExtractor);
       const configuration = hash([
-        'config-v46-watch-owners',
+        s.incremental && s.incremental.coverage ? 'config-v47-http' : 'config-v46-watch-owners',
         callbacks && !portable ? this.instance : undefined,
         extra,
         s,
@@ -292,9 +302,13 @@ export class Session {
         ),
       };
       // A readable report need not be a safe inventory for selection or retries.
-      job.reader = reportEngine(s, (reason) => {
-        job.notCached = reason;
-      });
+      job.reader = reportEngine(
+        s,
+        (reason) => {
+          job.notCached = reason;
+        },
+        true,
+      );
       if (s.incremental !== false) job.adapter = job.reader;
       job.single = job.adapter?.singleAttempt?.(s);
       if (
@@ -649,7 +663,10 @@ export class Session {
       }
       j.dir = join(s.env!.TESTFOLD_ARTIFACTS_DIR!, 'coverage');
       if (j.policy.coverage) {
-        mkdirSync(j.dir, { recursive: true });
+        mkdirSync(j.dir, { recursive: true, mode: 0o700 });
+        const marker = join(j.dir, '.active.json');
+        writeFileSync(marker, JSON.stringify({ run }), { flag: 'wx', mode: 0o600 });
+        j.marker = marker;
         s.env!.TESTFOLD_COVERAGE_DIR = j.dir;
       }
       if (!j.adapter) continue;
@@ -1017,6 +1034,7 @@ export class Session {
     if (ok && (ran.length || j.plan.reused)) {
       j.next = state;
       j.checks = ran;
+      j.jestCoverage = framework(s.command) === 'jest';
     }
     const selection = {
       ...this.report(s),
@@ -1079,7 +1097,7 @@ export class Session {
       const state = stable && results.exitCode <= 1 && j.next;
       if (state && state.inputs.sharedUnknown) state.incomplete = true;
       if (state && j.policy.coverage && j.checks) {
-        const hits = collect(j.dir!, this.cwd, j.checks!);
+        const hits = collect(j.dir!, this.cwd, j.checks!, j.jestCoverage);
         if (!hits) state.incomplete = true;
         else
           for (const [id, files] of Object.entries(hits)) {

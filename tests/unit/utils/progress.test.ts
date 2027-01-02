@@ -59,8 +59,15 @@ describe('Progress formatter', () => {
   describe('Playwright pattern detection', () => {
     it('should count Playwright pass markers', () => {
       const { onOutput, getState } = createProgressCallback('e2e', 'playwright');
-      onOutput('  ✓ test passes\n');
-      expect(getState().passed).toBe(1);
+      onOutput('✓ Loaded fixture\n✓ Ready\n'.repeat(3));
+      onOutput('note: 50 passed yesterday\n');
+      for (let i = 1; i <= 44; i++) {
+        onOutput(`  ✓  ${i} [setup] › tests/example.spec.ts:12:3 › case ${i} (1ms)\n`);
+      }
+      expect(getState().passed).toBe(44);
+      expect(stderrWrites).toHaveLength(4);
+      onOutput('  ✘ 45 tests/client.spec.ts:1:8 › failure (1ms)\n');
+      expect(getState().failed).toBe(1);
     });
 
     it('should parse summary line with counts', () => {
