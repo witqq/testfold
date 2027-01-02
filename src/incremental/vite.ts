@@ -28,6 +28,9 @@ export default class Dependencies implements Reporter {
     )
       return;
     try {
+      // A standalone reporter may be installed without the worker hooks.
+      // createRequire accepts a base path even when that file is missing.
+      createRequire(import.meta.url).resolve(calls);
       // A different Vitest instance cannot supply the active hook registry.
       if (
         createRequire(calls).resolve('vitest') !==
