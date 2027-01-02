@@ -259,7 +259,8 @@ export function refineSelection(plan: Plan, evidence: Evidence) {
       if (outside && !scope.uncertain) continue;
       const sites = dynamicSites(inputs, file, scope);
       if (sites?.length ?? reads === null) {
-        for (const site of sites?.length ? sites : [undefined])
+        for (const site of sites?.length ? sites : [undefined]) {
+          const pending = scope?.untracked(file, site?.kind);
           add(
             {
               file,
@@ -268,13 +269,11 @@ export function refineSelection(plan: Plan, evidence: Evidence) {
               setting: site?.kind,
               line: site?.line || undefined,
               ...owners(file),
-              ...(site?.kind === 'Computed process environment key' &&
-              scope?.untrackedReaders.has(file)
-                ? { owners: scope.untrackedReaders.get(file) }
-                : {}),
+              ...(pending ? { owners: pending } : {}),
             },
             true,
           );
+        }
       }
       for (const key of reads ?? [])
         if (keys.has(key)) {
@@ -332,6 +331,7 @@ export function refineSelection(plan: Plan, evidence: Evidence) {
     local &&
     files.size &&
     (plan.reason === 'Dynamic environment access' ||
+      plan.reason === 'Observed child process' ||
       plan.reason === 'Active filesystem watcher' ||
       plan.reason === 'Observed environment changed' ||
       plan.reason === 'Declared environment changed')

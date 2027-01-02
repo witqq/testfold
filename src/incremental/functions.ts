@@ -325,6 +325,7 @@ export function narrow(
     state.pendingFiles?.length ||
     state.jestSetup?.length ||
     state.vitest?.setup.length ||
+    state.vitest?.config.length ||
     state.children ||
     policy.rules?.length ||
     policy.inputs?.length ||

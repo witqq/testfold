@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { subscribe } from 'node:diagnostics_channel';
 import { digest, emit } from './events.js';
 
-type Attempt = { id: string; requests: string[]; pending: number };
+type Attempt = { id: string; shared: boolean; requests: string[]; pending: number };
 type Message = {
   request: object;
   response: { statusCode: number; headers: Record<string, string> | Buffer[] };
@@ -13,6 +13,7 @@ type Message = {
 export function observeHttp(dir: string) {
   const context = new AsyncLocalStorage<Attempt>();
   const owners = new WeakMap<object, Attempt>();
+  const draining = new Set<Attempt>();
   let active: Attempt | undefined;
   const lost = () => {
     emit(dir, 'incomplete');
@@ -26,7 +27,7 @@ export function observeHttp(dir: string) {
   function finish(message: unknown) {
     const { request, response } = message as Message;
     const attempt = owners.get(request);
-    if (!attempt || attempt !== active) return lost();
+    if (!attempt || (attempt !== active && !draining.has(attempt))) return lost();
 
     const headers = response.headers;
     let id: string | undefined;
@@ -49,7 +50,7 @@ export function observeHttp(dir: string) {
   function complete(message: unknown) {
     const { request } = message as Message;
     const attempt = owners.get(request);
-    if (!attempt || active !== attempt) return lost();
+    if (!attempt || (active !== attempt && !draining.has(attempt))) return lost();
     owners.delete(request);
     attempt.pending--;
   }
@@ -58,16 +59,33 @@ export function observeHttp(dir: string) {
   subscribe('undici:request:create', start);
   subscribe('undici:request:headers', finish);
   subscribe('undici:request:trailers', complete);
+  function report(attempt: Attempt) {
+    if (attempt.pending || (!attempt.shared && !attempt.requests.length)) lost();
+    else if (attempt.requests.length)
+      emit(dir, attempt.shared ? 'jest-hook' : 'jest', attempt.id, [], attempt.requests);
+  }
   return {
-    run<T>(file: string, names: string[], fn: () => T) {
+    run<T>(file: string, names: string[] | undefined, fn: () => T) {
       if (active) lost();
-      active = { id: digest(JSON.stringify([file, names])), requests: [], pending: 0 };
+      active = {
+        id: names ? digest(JSON.stringify([file, names])) : digest(file),
+        shared: !names,
+        requests: [],
+        pending: 0,
+      };
       return context.run(active, fn);
     },
     end() {
-      if (!active || active.pending || !active.requests.length) lost();
-      else emit(dir, 'jest', active.id, [], active.requests);
+      // A hook may have dispatched a background request for the entire file.
+      // Only a response already in flight can finish outside that hook.
+      if (!active) lost();
+      else if (active.shared && active.pending) draining.add(active);
+      else report(active);
       active = undefined;
+    },
+    finishFile() {
+      for (const attempt of draining) report(attempt);
+      draining.clear();
     },
   };
 }

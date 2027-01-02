@@ -105,6 +105,15 @@ export function serverCoverage(
       }
       if (!supplied) res.setHeader('x-testfold-id', id);
       const scope = { id, open: true, seen: new Set<string>() };
+      // Request body events may originate from the socket's async resource,
+      // which predates dispatch and can be shared across several requests.
+      req.emit = new Proxy(req.emit, {
+        apply(original, receiver, args) {
+          if (receiver === req && (args[0] === 'data' || args[0] === 'end'))
+            return context.run(scope, () => Reflect.apply(original, receiver, args));
+          return Reflect.apply(original, receiver, args);
+        },
+      });
       active++;
       const finish = () => {
         if (!scope.open) return;

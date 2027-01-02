@@ -72,6 +72,7 @@ export function observeJest(
               env.handleTestEvent = function (
                 event: {
                   name: string;
+                  hook?: { type: string; fn: (...args: unknown[]) => unknown };
                   test: {
                     fn: (...args: unknown[]) => unknown;
                     name: string;
@@ -80,6 +81,22 @@ export function observeJest(
                 },
                 state: unknown,
               ) {
+                const hook = event.hook;
+                if (event.name === 'run_finish') http?.finishFile();
+                if (http && (hook?.type === 'beforeAll' || hook?.type === 'afterAll')) {
+                  const file = local(self._testPath);
+                  if (file && event.name === 'hook_start') {
+                    hook.fn = new Proxy(hook.fn, {
+                      apply(original, receiver, parameters) {
+                        return http.run(file, undefined, () =>
+                          Reflect.apply(original, receiver, parameters),
+                        );
+                      },
+                    });
+                  }
+                  if (file && (event.name === 'hook_success' || event.name === 'hook_failure'))
+                    http.end();
+                }
                 if (event.name === 'test_fn_start' && typeof event.test.fn === 'function') {
                   const names = [event.test.name];
                   for (let parent = event.test.parent; parent?.parent; parent = parent.parent)

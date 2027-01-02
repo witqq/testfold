@@ -8,6 +8,8 @@ import { observeJest } from './jest.js';
 import { watchReads } from './reads.js';
 
 const directory = process.env.TESTFOLD_READ_EVENTS;
+const tag = /^testfold-v1:(\d+):([0-9a-f-]{36})$/.exec(process.env.TESTFOLD_PARENT_LAUNCH ?? '');
+if (tag) delete process.env.TESTFOLD_PARENT_LAUNCH;
 const root = process.env.TESTFOLD_READ_ROOT;
 const ignored = process.env.TESTFOLD_READ_IGNORE;
 const here = fileURLToPath(new URL('.', import.meta.url));
@@ -85,6 +87,13 @@ function caller(cwd: string, event: { kind: string }) {
           (frame.includes('ModuleTransformService.readFileConcurrently ') ||
             frame.includes('getSpecificationsOptions ') ||
             frame.includes('TestRun.getExternalSourceMap ') ||
+            // Older Vitest versions inline the same diagnostic in error parsing.
+            (frame.includes('Object.getSourceMap ') &&
+              stack.some(
+                (line) =>
+                  line.includes('parseErrorStacktrace ') &&
+                  line.replaceAll('\\', '/').includes('/node_modules/vitest/dist/'),
+              )) ||
             frame.includes('getSpecificationDocblock ') ||
             frame.includes('getFileSizes ') ||
             frame.includes('FilesStatsCache.updateStats ') ||
@@ -130,7 +139,7 @@ if (directory && root && ignored) {
         }
       }
     };
-    append(['process', String(process.pid), String(process.ppid)]);
+    append(['process', String(process.pid), String(process.ppid), ...(tag ? tag.slice(1) : [])]);
     const inputs = workerInputs(root, append);
     Object.defineProperty(process, inputsKey, { value: inputs, configurable: true });
     const record = (kind: string, file: string) => {

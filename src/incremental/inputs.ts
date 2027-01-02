@@ -858,10 +858,33 @@ export function environmentScope(
       for (const path of reader.owners) gapOwners.add(path);
       return true;
     });
+  // Child launches are recorded separately by the preloaded worker.
+  // An import alone is insufficient evidence that a process executed.
+  const incomplete = new Set(
+    state.tests
+      .filter(
+        (t) =>
+          t.status !== 'passed' ||
+          t.attempts.length !== 1 ||
+          !state.caseReads?.[t.file]?.tests[t.id],
+      )
+      .map((t) => t.file),
+  );
+  const untrackedReaders = new Map<string, string[]>();
+  function untracked(file: string, kind?: string) {
+    if (kind === 'Computed process environment key') return untrackedReaders.get(file);
+    if (kind !== 'Execution API: node:child_process' && kind !== 'Execution API: child_process')
+      return;
+    if (!isolated || !localGaps || state?.incompleteJournal) return;
+    const reader = ownership(file);
+    if (reader.scope !== 'files') return;
+    return reader.owners.filter((owner) => incomplete.has(owner));
+  }
   return {
     roots,
+    untracked,
     verified,
-    untrackedReaders: new Map<string, string[]>(),
+    untrackedReaders,
     changedReaders: new Set<string>(),
     uncertain: gaps.values().next().value,
     gaps,
@@ -925,7 +948,11 @@ export function choose(
   if (state.configuration !== current.configuration)
     return full('Configuration or runtime changed');
   if (state.incompleteJournal) return full(journalFailure);
-  if (dynamic) return full('Dynamic environment access', dynamic);
+  if (dynamic)
+    return full(
+      dynamic.setting === 'Observed child process' ? dynamic.setting : 'Dynamic environment access',
+      dynamic,
+    );
   if (current !== state && state.watches) return full('Active filesystem watcher');
   if (current !== state && scope?.changedReaders.size) return full('Observed environment changed');
   if (state.environment !== current.environment) return full('Declared environment changed');
@@ -1251,6 +1278,17 @@ export function choose(
           const consumers = roots.flatMap((groups, i) =>
             groups.some((set) => set.has(owner)) ? [i] : [],
           );
+          if (!consumers.length && owner && scope?.isolated) {
+            // A child can load a helper without a static import from a test.
+            // Follow its verified launch and filesystem readers as well.
+            const ancestry = scope.ownership(owner);
+            if (ancestry.scope === 'files') {
+              const files = new Set(ancestry.owners);
+              state.tests.forEach((test, i) => {
+                if (files.has(test.file)) consumers.push(i);
+              });
+            }
+          }
           if (!consumers.length) return full('Shared filesystem read: ' + file, { file });
           for (const i of consumers) runtime.add(i);
         }
@@ -1275,7 +1313,9 @@ export function choose(
           !globalInput.test(file) &&
           !policy.inputs?.length &&
           !policy.independent?.length &&
-          !state.children &&
+          // The refinement pass already includes all confirmed child owners.
+          // The primary pass must still treat their hidden inputs as unknown.
+          (!state.children || current === state) &&
           !inputs.sharedChild &&
           !before.sharedChild &&
           !independent
@@ -1339,9 +1379,7 @@ export function dynamicSites(
   scope: ReturnType<typeof environmentScope>,
 ) {
   const sites = inputs.dynamicSites?.[file]?.filter(
-    (site) =>
-      site.kind !== 'Computed process environment key' ||
-      scope?.untrackedReaders.get(file)?.length !== 0,
+    (site) => scope?.untracked(file, site.kind)?.length !== 0,
   );
   const pending = inputs.requests?.[file]?.filter(
     (r) => r.kind === fixedLoader && !scope?.verified.has(r),

@@ -178,6 +178,10 @@ function readEnvironment(
     );
   }
   for (const n of nodes) {
+    // Nested qualified names in a type query have no runtime receiver.
+    let name = n;
+    while (name.parent && ts.isQualifiedName(name.parent)) name = name.parent;
+    if (name.parent && ts.isTypeQueryNode(name.parent)) continue;
     let target = n;
     while (target.parent && transparent(target.parent) && target.parent.expression === target)
       target = target.parent;
@@ -247,7 +251,13 @@ function readEnvironment(
       const key = property(parent, target);
       const scalar = meta
         ? key === 'resolve'
-        : key === 'cwd' || key === 'uptime' || key === 'memoryUsage';
+        : key === 'cwd' ||
+          key === 'uptime' ||
+          key === 'memoryUsage' ||
+          key === 'getuid' ||
+          key === 'geteuid' ||
+          key === 'getgid' ||
+          key === 'getegid';
       if (!key || key === 'default' || key === moduleLoader || exposesReceiver(parent, key, scalar))
         mark(n, 'Indirect execution or global access');
     }

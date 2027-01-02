@@ -6,7 +6,17 @@ import { z } from 'zod';
 
 const token = z.string().uuid();
 const record = z.object({
-  kind: z.enum(['open', 'close', 'client', 'jest', 'startup', 'request', 'hit', 'incomplete']),
+  kind: z.enum([
+    'open',
+    'close',
+    'client',
+    'jest',
+    'jest-hook',
+    'startup',
+    'request',
+    'hit',
+    'incomplete',
+  ]),
   id: z.union([token, z.string().regex(/^[a-f0-9]{64}$/)]),
   source: z
     .string()
@@ -71,6 +81,7 @@ export function collect(
   checks: Check[],
   jest = false,
   revision?: string,
+  explain?: (detail: string) => void,
 ) {
   try {
     const data = evidence(dir);
@@ -89,6 +100,24 @@ export function collect(
     if (revision && servers.some((d) => d.source && d.source !== revision))
       throw new StaleBuild('Server revision differs from verified service');
     if (servers.some((d) => d.source !== revision)) return;
+    const entries = (kind: string) => data.filter((d) => d.kind === kind);
+    const hooks = entries('jest-hook');
+    const code = new Set(
+      entries('hit')
+        .filter((hit) => hit.source)
+        .map((hit) => hit.id),
+    );
+    if (jest && explain) {
+      const server = entries('request');
+      const linked = new Set([...entries('jest'), ...hooks].flatMap((d) => d.requests));
+      const missing = server.filter((r) => !linked.has(r.id)).length;
+      const uncovered = server.filter((r) => !code.has(r.id)).length;
+      const gaps = entries('incomplete').length;
+      if (missing || uncovered || gaps)
+        explain(
+          `HTTP: ${server.length} completed, ${missing} without a test or hook, ${uncovered} without handler coverage, ${gaps} incomplete events`,
+        );
+    }
     if (!revisions.size) return;
     const actual = data
       .filter((d) => d.kind === 'hit' || d.kind === 'startup' || d.kind === 'request')
@@ -96,7 +125,6 @@ export function collect(
       .sort();
     const declared = data.flatMap((d) => (d.kind === 'close' ? d.manifest : [])).sort();
     if (JSON.stringify(actual) !== JSON.stringify(declared)) return;
-    const entries = (kind: string) => data.filter((d) => d.kind === kind);
     const exact = (kind: string, ids: string[]) => {
       const actual = entries(kind).map((d) => d.id);
       return (
@@ -122,14 +150,14 @@ export function collect(
       checks.some((t) => tokens(t).length !== t.attempts.length)
     )
       return;
-    const code = new Set(
-      entries('hit')
-        .filter((hit) => hit.source)
-        .map((hit) => hit.id),
-    );
-    const requests = entries(client).flatMap((d) => d.requests);
+    // Shared Jest hooks run outside the individual attempt. Keep their
+    // requests in the exact ledger and attach them to every case in the file.
+    const filesWithTests = new Set(hooks.length ? checks.map((t) => digest(t.file)) : []);
+    if (hooks.some((h) => !jest || !filesWithTests.has(h.id))) return;
+    const reports = [...entries(client), ...hooks];
+    const requests = reports.flatMap((d) => d.requests);
     if (
-      entries(client).some(
+      reports.some(
         (d) =>
           !d.requests.length ||
           (!jest && !d.files.length) ||
@@ -142,7 +170,10 @@ export function collect(
       return;
     const hits: Record<string, string[]> = Object.create(null);
     for (const t of checks) {
-      const clients = entries(client).filter((d) => tokens(t).includes(d.id));
+      const fileId = hooks.length ? digest(t.file) : undefined;
+      const clients = reports.filter((d) =>
+        d.kind === 'jest-hook' ? d.id === fileId : tokens(t).includes(d.id),
+      );
       const ids = clients.flatMap((d) => d.requests);
       const files = [
         ...entries('startup'),

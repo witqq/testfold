@@ -242,8 +242,67 @@ try {
   readiness = true;
   write('api.test.cjs', cases.replace('/one', '/redirect'));
   assert.equal((await run(0, true)).notCached, 'Incomplete coverage');
-  write('api.test.cjs', cases + '\nbeforeAll(async()=>{await client()});');
-  assert.equal((await run(0, true)).notCached, 'Incomplete coverage');
+  // A shared client can send its own initialization and teardown requests.
+  // Neither operation belongs to the first or last test alone.
+  write(
+    'api.test.cjs',
+    cases +
+      `
+    const events=async last=> (await fetch(process.env.ORIGIN+'/events',{
+      method:'POST',body:'connect',headers:last?{'Last-Event-ID':last}:{}
+    })).text();
+    beforeAll(async()=>{await events()});
+    afterAll(async()=>{await events('1')});
+    test('resume',async()=>{
+      expect(await events()).toContain('id: 1');
+      expect(await events('1')).toContain('id: 2');
+    })`,
+  );
+  assert.equal((await run(0, true)).notCached, undefined);
+  assert.equal((await run(0)).reused, 3);
+  write('two.ts', good.replace("'ok'", "'wrong'"));
+  const withHooks = await run(1);
+  assert.equal(withHooks.executed, 3);
+  assert.deepEqual(withHooks.results, (await run(1, true)).results);
+  write('two.ts', good);
+  // Setup dispatches the request. The server completes it only when the
+  // first test calls /one. Its handler must stay shared across the file.
+  write(
+    'api.test.cjs',
+    cases +
+      `
+    let background;
+    beforeAll(async()=>{background=await fetch(process.env.ORIGIN+'/background')});
+    afterAll(async()=>{await background.text()})`,
+  );
+  assert.equal((await run(0, true)).notCached, undefined);
+  assert.equal((await run(0)).reused, 2);
+  write('two.ts', good.replace("'ok'", "'wrong'"));
+  assert.equal((await run(1)).executed, 2);
+  write('two.ts', good);
+  // A client-side cancellation is not a completed response.
+  write(
+    'api.test.cjs',
+    cases +
+      `
+    beforeAll(async()=>{
+      const stream=await fetch(process.env.ORIGIN+'/pending');
+      const reader=stream.body.getReader();
+      expect((await reader.read()).done).toBe(false);
+      await reader.cancel();
+    })`,
+  );
+  const cancelled = await run(0, true);
+  assert.equal(cancelled.notCached, 'Incomplete coverage');
+  assert(cancelled.causes.some((c) => c.setting?.includes('incomplete events')));
+  // A request with no confirmed handler still invalidates the run.
+  write(
+    'api.test.cjs',
+    cases + "\nbeforeAll(async()=>{await (await fetch(process.env.ORIGIN+'/health')).text()});",
+  );
+  const uncovered = await run(0, true);
+  assert.equal(uncovered.notCached, 'Incomplete coverage');
+  assert(uncovered.causes.some((c) => c.setting?.includes('1 without handler coverage')));
   write('api.test.cjs', cases);
   write(
     'api.test.cjs',

@@ -62,6 +62,7 @@ type Job = {
   seq?: number;
   duplicate?: string;
   notCached?: string;
+  coverageGap?: string;
   next?: Index;
   dir?: string;
   single?: string[];
@@ -106,8 +107,21 @@ function prepare(job: Job, suite: Suite) {
     previous.tests.some((test) => test.project !== previous.tests[0]?.project)
   )
     return full('Playwright projects run together');
-  // A single framework process cannot checkpoint each completed file.
-  const combineFiles = !job.checkpoint && (engine === 'jest' || engine === 'vitest');
+  // A checkpoint can save a completed file only when its result is reusable.
+  // Files that must run again on every invocation can share one process.
+  const mandatory = new Set<string>();
+  if (job.checkpoint && job.policy.environment === 'auto') {
+    for (const cause of job.causes ?? []) {
+      if (
+        cause.scope === 'files' &&
+        (cause.source === 'process' ||
+          cause.reason === 'Active filesystem watcher' ||
+          cause.reason === 'Dynamic environment access')
+      )
+        for (const owner of cause.owners ?? []) mandatory.add(owner);
+    }
+  }
+  const combineFiles = engine === 'jest' || engine === 'vitest';
   let batch: Prepared | undefined;
   let bytes = 0;
   for (const tests of batches(plan.selected)) {
@@ -123,7 +137,7 @@ function prepare(job: Job, suite: Suite) {
     if (!args) return full('Cannot isolate identities');
     // Only validated full-file selectors compose. Name filters and retries
     // stay separate so one file cannot satisfy another file's assertion.
-    if (combineFiles && discover) {
+    if (combineFiles && discover && (!job.checkpoint || mandatory.has(file))) {
       const size = Buffer.byteLength(file) + 1;
       if (batch && bytes + size < 32768) {
         batch.tests.push(...tests);
@@ -341,6 +355,10 @@ export class Session {
         process.version,
         process.platform,
         process.arch,
+        process.getuid?.(),
+        process.geteuid?.(),
+        process.getgid?.(),
+        process.getegid?.(),
       ]);
       const job: Job = {
         checkpoint:
@@ -455,6 +473,7 @@ export class Session {
         if (
           values &&
           state &&
+          !state.vitest?.config.length &&
           scope?.isolated &&
           !state.incompleteJournal &&
           process.platform !== 'win32'
@@ -1146,7 +1165,16 @@ export class Session {
       // which deliberately has no reusable index.
       if (!j.policy.coverage || !j.marker) continue;
       try {
-        const report = collect(j.dir!, this.cwd, j.checks ?? [], j.jestCoverage, j.serviceRevision);
+        const report = collect(
+          j.dir!,
+          this.cwd,
+          j.checks ?? [],
+          j.jestCoverage,
+          j.serviceRevision,
+          (detail) => {
+            j.coverageGap = detail;
+          },
+        );
         const files = j.serviceSources ? verifySources(this.cwd, j.serviceSources) : [];
         if (j.next && j.checks) {
           const state = j.next;
@@ -1223,13 +1251,18 @@ export class Session {
         if (state) result.selection.observedReads = state.reads;
         if (result.selection.notCached) {
           const causes = (result.selection.causes ??= []);
-          causes.push({ reason: result.selection.notCached, source: 'history', scope: 'unknown' });
+          causes.push({
+            reason: result.selection.notCached,
+            source: 'history',
+            scope: 'unknown',
+            setting: j.coverageGap,
+          });
           result.selection.warnings = warnings(
             j.plan,
             causes,
             j.previous?.tests.length ?? 0,
             j.changes ?? 0,
-            result.selection.notCached,
+            [result.selection.notCached, j.coverageGap].filter(Boolean).join(' · '),
           );
         }
       }

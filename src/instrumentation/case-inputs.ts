@@ -92,9 +92,11 @@ export function workerInputs(root: string, append: (event: string[]) => void) {
           lost();
           return Reflect.deleteProperty(obj, key);
         },
-        set(obj, key, value, receiver) {
+        set(obj, key, value, receiver): boolean {
           lost();
-          return Reflect.set(obj, key, value, receiver);
+          // An update through the proxy would define {value} on Node's
+          // native env, which requires a full descriptor. Preserve derived receivers.
+          return Reflect.set(obj, key, value, receiver === proxy ? obj : receiver);
         },
       });
       try {

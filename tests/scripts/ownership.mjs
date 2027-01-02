@@ -90,6 +90,210 @@ function compareFailure(actual, reference) {
   assert.deepEqual(failed(actual), failed(reference));
 }
 try {
+  for (const engine of ['vitest', 'jest']) {
+    const { write, run } = project(engine);
+    const v = engine === 'vitest';
+    write(
+      'api.js',
+      v
+        ? "import {execFileSync} from 'node:child_process';export const go=()=>execFileSync(process.execPath,['-v'])"
+        : "const {execFileSync}=require('node:child_process');exports.go=()=>execFileSync(process.execPath,['-v'])",
+    );
+    const head = v
+      ? "import {test,expect} from 'vitest';import {go} from './api.js';"
+      : "const {go}=require('./api.js');";
+    write('A.test.js', head + "test('unused',()=>expect(typeof go).toBe('function'))");
+    write(
+      'C.test.js',
+      head +
+        "test('launch',()=>{const keys=Object.keys(process.env);expect(go().length).toBeGreaterThan(0)})",
+    );
+    write(
+      'D.test.js',
+      head + "test('all keys',()=>expect(Object.keys(process.env).length).toBeGreaterThan(0))",
+    );
+    write(
+      'test-runner.config.mjs',
+      `export default {suites:[{type:'${engine}',incremental:{retrySafe:true,retries:1,nativeRetriesDisabled:true}}]}`,
+    );
+    run(0, {}, '--full');
+    const a = run(0).selection;
+    assert.equal(a.reused, 2);
+    assert.equal(a.attemptsFiles.length, 1);
+    assert.deepEqual(a.rediscover.sort(), ['C.test.js', 'D.test.js']);
+  }
+  for (const engine of ['vitest', 'jest']) {
+    const { write, run } = project(engine);
+    const api = engine === 'jest' ? '' : "import {test,expect} from 'vitest';";
+    write(
+      'A.test.js',
+      api +
+        `test('replace',()=>{
+      const original=process.env.HOME;
+      try {
+        process.env.HOME='temporary';
+        expect(process.env.HOME).toBe('temporary');
+        const derived=Object.create(process.env);
+        derived.HOME='other';
+        expect(process.env.HOME).toBe(${engine === 'jest' ? "'other'" : "'temporary'"});
+        expect(derived.HOME).toBe('other');
+      } finally {process.env.HOME=original}
+    })`,
+    );
+    run(0, { HOME: process.env.HOME ?? process.cwd() }, '--full');
+  }
+  if (process.platform !== 'win32') {
+    const { write, run } = project('jest');
+    write('note.json', '7');
+    write(
+      'helper.mjs',
+      "import fs from 'node:fs';fs.watch('.').close();process.stdout.write(fs.readFileSync('note.json','utf8'))",
+    );
+    write(
+      'call.sh',
+      `value=$("$1" --input-type=module -e "await import('./helper.mjs')") || exit 1
+printf '%s' "$value"`,
+    );
+    write(
+      'A.test.js',
+      `const cp=require('node:child_process');test('shell',()=>expect(cp.spawnSync('sh',['call.sh',process.execPath],{encoding:'utf8'}).stdout).toBe('7'))`,
+    );
+    run(0, {}, '--full');
+    const repeat = run(0).selection;
+
+    assert.equal(repeat.reused, 1);
+    assert.deepEqual(repeat.observedReads['helper.mjs'], ['A.test.js']);
+    write('note.json', '8');
+    const failure = run(1);
+    assert.equal(failure.selection.reused, 1);
+    compareFailure(failure, run(1, {}, '--full'));
+  }
+  for (const engine of ['vitest', 'jest']) {
+    const { write, run } = project(engine);
+    write(
+      'test-runner.config.mjs',
+      `export default {suites:[{type:'${engine}',incremental:{retrySafe:true,retries:1,nativeRetriesDisabled:true}}]}`,
+    );
+    const api =
+      engine === 'jest'
+        ? "const {spawnSync}=require('node:child_process');"
+        : "import {spawnSync} from 'node:child_process';import {test,expect} from 'vitest';";
+    const body = (name, n = 0) =>
+      api + `test('${name}',()=>expect(spawnSync(process.execPath,['-v']).status).toBe(${n}))`;
+    write('A.test.js', body('one'));
+    write('C.test.js', body('two'));
+    write('README.md', 'first');
+    run(0, {}, '--full');
+
+    const repeat = run(0).selection;
+
+    assert.equal(repeat.executed, 2);
+    assert.equal(repeat.reused, 1);
+    assert.equal(repeat.attemptsFiles.length, 1);
+    write('README.md', 'updated');
+    const unrelated = run(0).selection;
+
+    assert.equal(unrelated.executed, 2);
+    assert.equal(unrelated.reused, 1);
+    write('A.test.js', body('one', 1));
+    const failure = run(1);
+    compareFailure(failure, run(1, {}, '--full'));
+    assert.deepEqual(
+      Object.values(failure.selection.attempts).find((a) => a.length === 2),
+      ['failed', 'failed'],
+    );
+  }
+  for (const engine of ['jest', 'vitest']) {
+    const { write, run } = project(engine);
+    if (engine === 'vitest') write('vitest.config.js', 'export default {test:{maxWorkers:1}}');
+    const api =
+      engine === 'jest'
+        ? "const {execFileSync}=require('node:child_process');"
+        : "import {execFileSync} from 'node:child_process'; import {test,expect} from 'vitest';";
+    write(
+      'A.test.js',
+      api +
+        `test('identity',()=>{
+      if(process.getuid) expect(process.getuid()).toBeGreaterThanOrEqual(0);
+      if(process.env.TF_A) expect(execFileSync(process.execPath,['-p','process.env.TF_A'],{encoding:'utf8'}).trim()).toBe('good')
+    })`,
+    );
+    run(0, {}, '--full');
+    const cold = run(0).selection;
+    assert.equal(cold.reused, 2);
+    const enabled = run(0, { TF_A: 'good' }).selection;
+    assert.equal(enabled.reused, 1);
+    const live = run(0, { TF_A: 'good' }).selection;
+    assert.equal(live.reused, 1);
+    assert(live.causes.some((c) => c.source === 'process'));
+    const failure = run(1, { TF_A: 'bad' });
+    assert.equal(failure.selection.reused, 1);
+    compareFailure(failure, run(1, { TF_A: 'bad' }, '--full'));
+  }
+  {
+    const { write, run } = project('vitest');
+    write(
+      'types.ts',
+      'export const ctor=TextDecoder as unknown as typeof global.TextDecoder; export type Flag=typeof process.env.TF_A;',
+    );
+    write(
+      'A.test.js',
+      "import {test,expect} from 'vitest'; import {ctor} from './types.ts'; test('type',()=>expect(ctor).toBe(TextDecoder))",
+    );
+    run(0, {}, '--full');
+    const plan = run(0, { TF_A: 'new' }, '--plan').selection;
+    assert.equal(plan.reused, 2);
+    write(
+      'types.ts',
+      'export const ctor=process.env.TF_A ? null : TextDecoder as typeof global.TextDecoder',
+    );
+    compareFailure(run(1, { TF_A: 'new' }), run(1, { TF_A: 'new' }, '--full'));
+  }
+  {
+    const { write, run } = project('vitest');
+    const test = "import {test,expect} from 'vitest'; test('frame',()=>expect(1).toBe(2))";
+    write('A.test.js', test);
+    const failed = run(1, {}, '--full').selection;
+    assert(!failed.observedReads['A.test.js']?.includes(''));
+    const retry = run(1).selection;
+    assert.equal(retry.reused, 1);
+    write(
+      'A.test.js',
+      "import {readFileSync} from 'node:fs'; import {test} from 'vitest'; test('own',()=>void readFileSync(new URL(import.meta.url)))",
+    );
+    assert(run(0, {}, '--full').selection.observedReads['A.test.js'].includes('A.test.js'));
+  }
+  if (process.platform !== 'win32')
+    for (const engine of ['jest', 'vitest']) {
+      const { write, run } = project(engine);
+      const header =
+        engine === 'jest'
+          ? "const {execFileSync}=require('node:child_process');"
+          : "import {execFileSync} from 'node:child_process'; import {test,expect} from 'vitest';";
+      write('item.json', '7');
+      write(
+        'read.cjs',
+        "const fs=require('node:fs'); if(process.env.TESTFOLD_PARENT_LAUNCH)throw Error('leaked parent marker'); fs.watch('.').close(); process.stdout.write(fs.readFileSync('item.json','utf8'))",
+      );
+      for (const options of ["{env:process.env,encoding:'utf8'}", "{encoding:'utf8'}"]) {
+        write(
+          'A.test.js',
+          header +
+            "test('sync',()=>expect(execFileSync(process.execPath,['read.cjs']," +
+            options +
+            ")).toBe('7'))",
+        );
+        run(0, {}, '--full');
+        const sel = run(0).selection;
+        assert.deepEqual(sel.observedReads['item.json'], ['read.cjs', 'A.test.js']);
+        assert.equal(sel.reused, 1);
+        write('item.json', '8');
+        const local = run(1);
+        assert.equal(local.selection.reused, 1);
+        compareFailure(local, run(1, {}, '--full'));
+        write('item.json', '7');
+      }
+    }
   // A and B share a module instance in a non-isolated worker. A change
   // in the producer must run the consumer, even without a direct import.
   {

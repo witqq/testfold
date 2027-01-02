@@ -428,7 +428,13 @@ try {
     "const key='TESTFOLD_FIXTURE_SCORE'; export const score=Number(process.env[key] ?? 1)",
   );
   run(0, '--full');
-  assert.match(run(0, '--plan').stderr, /Dynamic environment access.*score.ts/);
+  assert.equal(JSON.parse(run(0, '--plan').stdout).reused, 1);
+  env.TESTFOLD_FIXTURE_SCORE = '2';
+  const computed = run(1).suites[0].selection;
+  assert.equal(computed.reason, 'Observed environment changed');
+  assert.deepEqual(computed.results, run(1, '--full').suites[0].selection.results);
+  delete env.TESTFOLD_FIXTURE_SCORE;
+  assert.equal(run(0).suites[0].selection.executed, 1);
   write(
     'score.ts',
     'const {env}=process; export const score=Number(env.TESTFOLD_FIXTURE_SCORE ?? 1)',

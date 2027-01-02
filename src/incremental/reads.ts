@@ -110,14 +110,22 @@ export function incorporateReads(dir: string, state: Index, checks: Check[]) {
           for (const file of files.length ? files : ['']) owners.add(file);
           launches.set(id, owners);
         }
-      return { events, pid, parent };
+      return { events, pid, parent, launcher: identity?.[3], tag: identity?.[4] };
     });
     // Both ends must agree at every hop. A missing or ambiguous parent
     // leaves the event shared, even if another reader has a known owner.
     const parents = new Map<string, string | undefined>();
-    for (const { pid, parent } of journals) {
-      if (pid)
-        parents.set(pid, parents.has(pid) && parents.get(pid) !== parent ? undefined : parent);
+    for (const { pid, parent, launcher, tag } of journals) {
+      if (!pid) continue;
+      let from = parent;
+      if (tag && launcher) {
+        const link = launches.get(launcher + '/' + tag);
+        if (!link || launches.has(launcher + '/' + pid))
+          throw Error('Ambiguous synchronous launch');
+        launches.set(launcher + '/' + pid, link);
+        from = launcher;
+      }
+      parents.set(pid, parents.has(pid) && parents.get(pid) !== from ? undefined : from);
     }
     function inheritedOwners(pid?: string) {
       const seen = new Set<string>();
@@ -237,7 +245,10 @@ export function incorporateReads(dir: string, state: Index, checks: Check[]) {
             modules.add(key);
           } else if (!callers.length) readers.add('');
           else {
-            if (frames[0]) readers.add(frames[0]);
+            // Virtual frames such as inline scripts are not project files.
+            // The confirmed test caller still owns the actual file read.
+            const source = frames.find((frame) => Object.hasOwn(state.inputs.files, frame));
+            if (source) readers.add(source);
             for (const test of callers) readers.add(test);
           }
           observed.set(key, readers);
