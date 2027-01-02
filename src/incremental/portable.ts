@@ -1,3 +1,5 @@
+import { observationGaps } from '../instrumentation/case-inputs.js';
+import { shapeSchema, traceSchema } from './functions.js';
 import { readFileSync, writeFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
@@ -19,15 +21,32 @@ const path = z
   .refine((p) => !/^([/\\]|[a-z]:)/i.test(p) && !p.includes('\\') && !p.split('/').includes('..'));
 const digest = z.string().regex(/^[0-9a-f]{64}$/);
 const edges = z.record(path, z.array(path));
+const observed = z.object({ keys: z.array(digest), files: z.array(path) });
 const schema = z.object({
+  observationGaps: z.record(path, z.array(z.enum(observationGaps))).optional(),
+  caseReads: z
+    .record(path, z.object({ shared: observed, tests: z.record(digest, observed) }))
+    .optional(),
+  calls: traceSchema.optional(),
   vitest: z
-    .object({ config: z.array(path), setup: z.array(path), globalSetup: z.array(path), edges })
+    .object({
+      isolated: z.boolean().optional(),
+      config: z.array(path),
+      setup: z.array(path),
+      globalSetup: z.array(path),
+      edges,
+    })
     .optional(),
   missingViteGraph: z.boolean().optional(),
   environment: digest,
   configuration: digest,
+  serviceRevision: digest.optional(),
+  serviceSources: z.array(path).optional(),
+  served: z.array(path).optional(),
   variables: z.array(digest).optional(),
+  observedValues: z.record(digest, digest).optional(),
   inputs: z.object({
+    shapes: z.record(path, shapeSchema).optional(),
     files: z.record(path, digest),
     edges,
     unknown: z.array(path),
@@ -46,7 +65,18 @@ const schema = z.object({
     requests: z
       .record(
         path,
-        z.array(z.object({ id: digest, line: z.number().int().positive(), kind: z.string() })),
+        z.array(
+          z.object({
+            id: digest,
+            staticImport: z.boolean().optional(),
+            literal: z
+              .tuple([z.number().int().nonnegative(), z.number().int().positive()])
+              .optional(),
+            line: z.number().int().positive(),
+            kind: z.string(),
+            target: path.optional(),
+          }),
+        ),
       )
       .optional(),
     typeOnly: edges.optional(),
@@ -60,6 +90,7 @@ const schema = z.object({
   jestSetup: z.array(path).optional(),
   unresolvedReads: z.array(path).optional(),
   incompleteJournal: z.boolean().optional(),
+  watches: z.record(path, z.array(path)).optional(),
   children: z.record(path, z.array(z.union([path, z.literal('')]))).optional(),
   pending: z.array(z.string()),
   pendingFiles: z.array(path).optional(),

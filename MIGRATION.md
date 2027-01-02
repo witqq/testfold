@@ -4,6 +4,12 @@ Keep the original test command available until you can account for every check i
 
 This guide and the [configuration reference](README.md) ship together. Use the copy next to the installed package. `npx testfold --help` prints its location. The examples use npm and a POSIX shell.
 
+## Choose a config filename
+
+For new projects, use `testfold.config.ts` if you need a configuration file. If you already have `test-runner.config.ts` and use Node test discovery, **rename** it to `testfold.config.ts` and update explicit paths in scripts and CI. Keep the same extension for JavaScript or other TypeScript module formats.
+
+If both files already exist, compare the settings and keep the intended configuration in the new file before removing the legacy file. Testfold prefers the legacy name during automatic discovery. Even with `-c testfold.config.ts`, Node can still pick up a leftover `test-runner.config.ts` as an empty test. Compare the registered tests and failures after the rename.
+
 ## Record what the project runs today
 
 Follow the current test script through wrappers, workspace scripts, CI jobs and scheduled runs. Include checks that run outside the main framework, such as schema validation or a browser smoke script. For each suite record the following.

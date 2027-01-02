@@ -100,6 +100,20 @@ try {
     assert.equal(!!lastIndex().inputs.sharedChild, point !== 'import', point);
   }
   rmSync(join(cwd, 'test-runner.config.mjs'));
+  // A second hook must not turn the inactive preparation branch into
+  // a shared process. Running the branch must still block automatic reuse.
+  for (const target of ['other', 'jest']) {
+    write(
+      'test-runner.config.mjs',
+      `export default {suites:['jest'],hooks:{
+      beforeSnapshot:async({suites})=>{if(suites.includes('${target}')) (await import('./build.cjs')).default()},
+      afterSuite:async()=>{}
+    }}`,
+    );
+    full();
+    assert.equal(run(0)[0].reused, target === 'other' ? 1 : 0);
+  }
+  rmSync(join(cwd, 'test-runner.config.mjs'));
   rmSync(join(cwd, 'build.cjs'));
   write('other.js', `const name='${variable}';module.exports=process.env[name]`);
   write('unused.js', 'module.exports=process.env.TESTFOLD_UNRELATED');
@@ -174,11 +188,27 @@ try {
   assert.equal(plan().reused, 0);
   rmSync(join(cwd, 'other.js'));
   if (process.platform !== 'win32') {
+    write('dormant.js', "if (global.lazy) require('unseen'); process.env[global.key]");
     symlinkSync('unused.js', join(cwd, 'alias'));
     full();
-    assert.deepEqual(plan().cause, { file: 'alias', setting: 'current snapshot' });
+    const unsupported = plan();
+    assert.deepEqual(unsupported.cause, { file: 'alias', setting: 'current snapshot' });
+    for (const source of ['environment', 'import'])
+      assert(
+        unsupported.causes.some(
+          (c) => c.file === 'dormant.js' && c.source === source && c.potential,
+        ),
+      );
+    rmSync(join(cwd, 'dormant.js'));
     rmSync(join(cwd, 'alias'));
     assert.deepEqual(plan().cause, { file: 'alias', setting: 'previous snapshot' });
+    write(
+      'case.test.js',
+      fixture + "\ntest('link',()=>require('node:fs').symlinkSync('unused.js','late-link'))",
+    );
+    assert.match(full().notCached, /Project input changed during execution: late-link/);
+    rmSync(join(cwd, 'late-link'));
+    write('case.test.js', fixture);
   }
   // Separate file inventories in one CLI invocation must not share the environment scope.
   rmSync(join(cwd, 'jest.config.cjs'));
@@ -267,8 +297,15 @@ try {
   full();
   const [a, b] = run(0);
   assert.equal(a.reused, 1);
-  assert.equal(b.executed, 1);
-  assert.equal(b.reason, 'Dynamic environment access');
+  assert.equal(b.reused, 1);
+  const changedKey = run(1, [], { [variable]: bad })[1];
+  assert.equal(changedKey.executed, 1);
+  assert.equal(changedKey.reason, 'Observed environment changed');
+  write('b.test.js', `import {test} from 'vitest';test('dynamic',()=>Object.keys(process.env))`);
+  full();
+  const opaque = run(0)[1];
+  assert.equal(opaque.executed, 1);
+  assert.equal(opaque.reason, 'Dynamic environment access');
   rejectsLikeFull();
   write(
     'helper.ts',

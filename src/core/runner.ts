@@ -63,6 +63,14 @@ export interface RunOptions {
   file?: string | string[];
 }
 
+// Internal consumers use the normal read-only plan, including configuration,
+// suite selection and environment validation. Never serialize the graph in CLI output.
+export class ObservationPlan {
+  readonly plan = true;
+  readonly suites = new Map<string, ReturnType<Session['observations']>>();
+  constructor(readonly env?: string) {}
+}
+
 export class TestRunner {
   private config: ValidatedConfig;
   private readonly instance = randomUUID();
@@ -103,6 +111,7 @@ export class TestRunner {
     suiteNames?: string[],
     options: RunOptions = {},
   ): Promise<AggregatedResults & RunContext> {
+    if (options instanceof ObservationPlan) options.suites.clear();
     options.signal?.throwIfAborted();
     const cwd = options.cwd ?? this.cwd;
     // Load environment-specific .env file
@@ -124,7 +133,7 @@ export class TestRunner {
           groups: suiteNames?.filter((name) => Object.hasOwn(this.config.groups ?? {}, name)) ?? [],
           env: options.env,
         });
-      await (verifyLoad ? verifyLoad.reads.observeChildren(prepare) : prepare());
+      await (verifyLoad ? verifyLoad.reads.prepare(cwd, prepare) : prepare());
     }
     const session = new Session(
       this.config,
@@ -150,7 +159,10 @@ export class TestRunner {
         verifyLoad?.verify(resolve(cwd, this.config.artifactsDir));
       if (!options.plan && !options.explain)
         for (const s of suitesToRun) warn(s.name, session.notices(s));
-      if (options.plan || options.explain) {
+      if (options instanceof ObservationPlan) {
+        for (const suite of suitesToRun)
+          options.suites.set(suite.name, session.observations(suite));
+      } else if (options.plan || options.explain) {
         for (const s of suitesToRun) {
           const report = session.report(s, true);
           const scope = report.selected
@@ -165,8 +177,25 @@ export class TestRunner {
             report.cause?.setting,
             report.changedEnvironment?.join(', '),
           ].filter(Boolean);
-          console.error([s.name, scope, 'reused ' + report.reused, ...why].join(' · '));
+          const reuse = report.beforeReuse
+            ? `reuse of ${report.reused} pending beforeReuse`
+            : 'reused ' + report.reused;
+          console.error(
+            [
+              s.name,
+              report.beforeReuse && scope === 'cached' ? 'planned' : scope,
+              reuse,
+              ...why,
+            ].join(' · '),
+          );
+          let potential = 0;
+          let imports = 0;
           for (const cause of report.causes ?? []) {
+            if (cause.potential) {
+              if (cause.source === 'import') imports++;
+              else potential++;
+              continue;
+            }
             if (cause.reason === report.reason && !cause.file && !cause.setting) continue;
             const point = cause.file && cause.file + (cause.line ? ':' + cause.line : '');
             const readers = cause.owners?.length ? ' · ' + cause.owners.join(', ') : '';
@@ -182,11 +211,23 @@ export class TestRunner {
                 shared,
             );
           }
+          if (imports)
+            console.error(
+              '  Potential import gaps outside the known graph: ' +
+                imports +
+                ' (see causes in JSON).',
+            );
+          if (potential)
+            console.error(
+              '  Potential environment sites outside the known graph: ' +
+                potential +
+                ' (see causes in JSON). These are not observed reads.',
+            );
           warn(s.name, report.warnings);
           const rows = [
             ...(report.tests ?? []).map((t) => ({ label: 'run', ...t })),
             ...(report.retained ?? []).map((t) => ({
-              label: t.status === 'passed' ? 'reuse' : 'skip',
+              label: t.status !== 'passed' ? 'skip' : report.beforeReuse ? 'pending' : 'reuse',
               ...t,
             })),
           ];

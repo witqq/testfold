@@ -181,7 +181,11 @@ const block = z.object({
   specs: z.array(spec),
   suites: z.array(z.unknown()).default([]),
 });
-function browser(independent: boolean, unselectable: (reason: string) => void): Engine {
+function browser(
+  independent: boolean,
+  unselectable: (reason: string) => void,
+  together: boolean,
+): Engine {
   return {
     discover(file) {
       if (/[\r\n]/.test(file)) return;
@@ -196,7 +200,9 @@ function browser(independent: boolean, unselectable: (reason: string) => void): 
         .object({
           config: z.object({
             rootDir: z.string(),
-            projects: z.array(z.object({ repeatEach: z.number() })).min(1),
+            projects: z
+              .array(z.object({ name: z.string().optional(), repeatEach: z.number() }))
+              .min(1),
           }),
           suites: z.array(z.unknown()),
         })
@@ -240,12 +246,24 @@ function browser(independent: boolean, unselectable: (reason: string) => void): 
           );
           return [...tests, ...collect(b.suites, path, false)];
         });
+      const tests = collect(data.suites, [], true);
+      // The JSON reporter omits project dependencies. Only a complete,
+      // successful joint invocation can be reused as a single unit.
+      const projects = new Set(tests.map((test) => test.project));
+      const complete =
+        together &&
+        projects.size === data.config.projects.length &&
+        data.config.projects.every((p) => p.name && projects.has(p.name)) &&
+        tests.every(
+          (test) =>
+            test.status === 'passed' && test.attempts.length === 1 && test.attempts[0] === 'passed',
+        );
       if (
         data.config.projects.some((p) => p.repeatEach !== 1) ||
-        (data.config.projects.length > 1 && !independent)
+        (data.config.projects.length > 1 && !independent && !complete)
       )
         unselectable('Playwright project inventory requires independent, non-repeated projects');
-      return collect(data.suites, [], true);
+      return tests;
     },
     select(tests, all, dir, write = writeFileSync) {
       const lines = [];
@@ -379,7 +397,11 @@ function commandEngine(vitest: boolean): Engine {
 }
 
 // Reading the report is useful even when the suite cannot reuse results.
-export function reportEngine(s: Suite, unselectable: (reason: string) => void): Engine | undefined {
+export function reportEngine(
+  s: Suite,
+  unselectable: (reason: string) => void,
+  together = false,
+): Engine | undefined {
   const policy = s.incremental || undefined;
   if (policy?.adapter) return policy.adapter;
   if (s.type === 'node' || (s.type === 'custom' && s.incremental === false))
@@ -388,7 +410,7 @@ export function reportEngine(s: Suite, unselectable: (reason: string) => void): 
   const name = framework(s.command);
   if (!name || (name !== s.type && !(s.type === 'jest' && name === 'vitest'))) return;
   return name === 'playwright'
-    ? browser(!!policy?.independentProjects, unselectable)
+    ? browser(!!policy?.independentProjects, unselectable, together)
     : unit(name === 'vitest');
 }
 

@@ -60,7 +60,7 @@ gh run watch "<databaseId>" --exit-status
 npm view testfold dist-tags version --json
 ```
 
-The workflow requires an annotated tag contained in the dispatched revision and exactly one uploaded release asset named `testfold-VERSION.tgz`. It matches GitHub's asset digest to the accepted SHA-256, downloads over verified HTTPS, recomputes SHA-256, verifies package identity, and publishes that local verified tarball with npm OIDC. It performs no source checkout or build. A retry first accepts an existing npm version only when its registry tarball has the same SHA-256; every successful run polls the registry and verifies the final bytes again.
+The workflow requires an annotated tag contained in the dispatched revision and exactly one uploaded release asset named `testfold-VERSION.tgz`. It matches GitHub's asset digest to the accepted SHA-256, downloads over verified HTTPS, recomputes SHA-256, verifies package identity, and publishes that local verified tarball with npm OIDC. It performs no source checkout or build. Publication requires a successful, valid version listing from the registry. A failed lookup stops the job before any upload. A retry accepts an existing npm version only when its registry tarball has the same SHA-256. Every successful run polls the registry and verifies the final bytes again.
 
 The release is complete only when the workflow succeeds, npm reports both `latest` and `version` as the released version, and the registry tarball digest matches the GitHub Release asset. Do not publish locally or add an npm token as a fallback.
 

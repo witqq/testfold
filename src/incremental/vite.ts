@@ -2,10 +2,11 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { isAbsolute, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { Reporter, TestModule } from 'vitest/node';
+import type { Reporter, TestModule, Vitest } from 'vitest/node';
 import type { Index } from './inputs.js';
 
 export interface ViteGraph {
+  isolated?: boolean;
   config: string[];
   setup: string[];
   globalSetup: string[];
@@ -14,7 +15,33 @@ export interface ViteGraph {
 
 // A second reporter observes the Vite instance that actually ran the suite.
 // Loading a config again during --plan could execute setup or generate files.
+const calls = fileURLToPath(new URL('../instrumentation/vitest-calls.js', import.meta.url));
 export default class Dependencies implements Reporter {
+  onInit(ctx: Vitest) {
+    if (!process.env.TESTFOLD_READ_EVENTS || ctx.projects.length !== 1) return;
+    const project = ctx.projects[0]!;
+    if (
+      project.browser ||
+      !project.config.isolate ||
+      project.config.coverage?.enabled ||
+      project.config.sequence.hooks !== 'stack'
+    )
+      return;
+    try {
+      // A standalone reporter may be installed without the worker hooks.
+      // createRequire accepts a base path even when that file is missing.
+      createRequire(import.meta.url).resolve(calls);
+      // A different Vitest instance cannot supply the active hook registry.
+      if (
+        createRequire(calls).resolve('vitest') !==
+        createRequire(resolve(project.config.root, 'package.json')).resolve('vitest')
+      )
+        return;
+      project.config.setupFiles.push(calls);
+    } catch {
+      /* no compatible setup module */
+    }
+  }
   onTestRunEnd(modules: ReadonlyArray<TestModule>) {
     const output = process.env.TESTFOLD_VITE_GRAPH;
     const root = process.env.TESTFOLD_READ_ROOT;
@@ -38,7 +65,8 @@ export default class Dependencies implements Reporter {
       const inputs = new Set(config.configFileDependencies.map(local));
       if (config.configFile) inputs.add(local(config.configFile));
       const globalSetup = [project.config.globalSetup].flat().map(local);
-      const setup = [...project.config.setupFiles.map(local), ...globalSetup];
+      const configured = project.config.setupFiles.filter((f) => f !== calls);
+      const setup = [...configured.map(local), ...globalSetup];
       const files = modules.map((m) => local(m.moduleId));
       const edges: ViteGraph['edges'] = Object.create(null);
       // Restrict traversal to links from the reported tests and shared setup.
@@ -47,7 +75,7 @@ export default class Dependencies implements Reporter {
         const queue = new Set(
           [
             ...modules.map((m) => m.moduleId),
-            ...project.config.setupFiles,
+            ...configured,
             ...[project.config.globalSetup].flat(),
           ].flatMap((id) => {
             const node = environment.moduleGraph.getModuleById(id);
@@ -69,7 +97,14 @@ export default class Dependencies implements Reporter {
       if (![...files, ...setup].every((f) => Object.hasOwn(edges, f))) return;
       writeFileSync(
         output,
-        JSON.stringify({ files, config: [...inputs], setup, globalSetup, edges }),
+        JSON.stringify({
+          isolated: project.config.isolate === true,
+          files,
+          config: [...inputs],
+          setup,
+          globalSetup,
+          edges,
+        }),
         {
           flag: 'wx',
           mode: 0o600,
@@ -113,11 +148,13 @@ export function incorporateGraph(path: string, state: Index, checks: { file: str
     )
       throw Error('Incomplete Vitest inputs');
     const graph = (state.vitest ??= {
+      isolated: true,
       config: [],
       setup: [],
       globalSetup: [],
       edges: Object.create(null),
     });
+    graph.isolated = !!graph.isolated && data.isolated === true;
     graph.config = [...new Set([...graph.config, ...data.config])];
     graph.globalSetup = [...new Set([...graph.globalSetup, ...data.globalSetup])];
     graph.setup = [...new Set([...graph.setup, ...data.setup])];

@@ -20,6 +20,14 @@ Testfold runs Jest, Vitest, Playwright, Node’s built-in test runner and custom
 
 An unknown change can trigger a full suite. Testfold cannot detect every hidden input. If a service, environment variable or external tool can change an outcome, declare the dependency, validate it before reuse or keep the suite on full runs.
 
+### One function changes in a shared module
+
+Run your usual Testfold command. In Jest and Vitest, four tests in one file can call four different functions in a single module. With a verified baseline, editing the body of one independent function can run just its caller and reuse the other three. Look for `Executed changed function in` in `--explain`. If the function also ran during initialization, Testfold keeps the wider selection.
+
+This optimization works automatically for a limited set of direct synchronous `test` or `it` cases with literal names, simple `expect` assertions and named computations. It needs both a stable test inventory and V8 call evidence. Complex expressions, setup hooks, concurrent tests, missing counters, explicit grouping rules and changes to imports can keep selection at file or suite level. Testfold skips call profiling when Vitest loads a project config file or when Jest uses an unrecognized transform. A plugin can rewrite several functions after a single source edit. Existing coverage and debugger sessions take precedence. After a failure, recovery can run the whole affected file.
+
+Use `--full` to compare IDs and outcomes. A smaller selection can still take as long as a full run when most of the time goes into starting the framework. Compare wall time for your normal command, including indexing.
+
 ### Example from the browser and Docker tests
 
 Two Playwright scenarios exercised a Node server and SQLite database in Docker. One local run on macOS with Node 24 measured the time inside `runner.run()`, including setup when needed.
@@ -78,13 +86,17 @@ The reporters you enable determine which files are present. Start with `summary.
 
 ## Setup
 
-To select a framework explicitly, put this in `test-runner.config.ts` at the project root. No reporter setup is needed for the preset.
+To select a framework explicitly, put this in `testfold.config.ts` at the project root. No reporter setup is needed for the preset.
 
 ```ts
 import { defineConfig } from 'testfold';
 
 export default defineConfig({ suites: ['vitest'] });
 ```
+
+An explicit `-c <path>` takes priority. Without it, Testfold looks in the working directory for `test-runner.config.*` first to preserve existing configurations, then `testfold.config.*`, then the test script in `package.json`. Each filename uses the extension order `ts`, `js`, `mjs`, `cjs`, `mts`, `cts`. When both names are present, Testfold reports its choice and loads only that config.
+
+Node can discover `test-runner.config.ts` as an empty test because it matches `test-*`. [Rename the existing file](MIGRATION.md#choose-a-config-filename) when using Node test discovery.
 
 Available presets are `jest`, `vitest`, `playwright` and `node`. Add options only where the project needs them. For example, run two independent Vitest partitions together with `npx testfold fast` or one with `npx testfold pricing`.
 
@@ -118,7 +130,7 @@ Use [MIGRATION.md](MIGRATION.md) for the end-to-end procedure and acceptance che
 - **Jest** uses the `jest` preset or an explicit command such as `jest --json --outputFile "$TESTFOLD_RESULT_FILE"`. Keep test titles unique within each file and include parameters in names.
 - **Node** uses `node --test` with the bundled `testfold/node` reporter. Empty files and missing per-file summaries cannot prove a pass. Node cases have identities for comparison. Reruns cover the command as a unit.
 - **Vitest** uses the `vitest` preset for automatic graph and assertion metadata. To preserve additional framework reporters, use a manual suite such as `{ name: 'components', type: 'vitest', command: 'vitest run', resultFile: 'components.json' }`. In `vitest.config.ts`, import `Attempts` as the default export of `testfold/vitest`. Set `test.reporters` to `[new Attempts(), ['json', { outputFile: process.env.TESTFOLD_RESULT_FILE }]]`. Keep assertion metadata enabled. Testfold uses `testfoldVitest` for lifecycle evidence. On Vitest versions that expose `test.attempts()`, it also uses `testfoldAttempts` to account for native retries. With Vitest 5.0.3 the final outcome is available but Testfold cannot authorize an extra retry or identify a native flake. Removing the reporter or filtering out its evidence can turn a failed assertion or a file-filtered run into exit 2. A CLI reporter override can replace the configured reporters. Use the local binary on the npm script PATH.
-- **Playwright** needs a private output directory per command. Playwright clears this directory. Never point it at a shared artifact root. For dependent projects use `incremental: false` to run with the normal Playwright dependency order. A client selected with `--file` also reports the setup cases Playwright ran. If setup fails, blocked tests keep their skipped status and have no attempts. Testfold can report multiple projects without caching them. Set `incremental: { independentProjects: true }` only when no project depends on another for setup or teardown. Repeated tests and ambiguous identities prevent exact selection. See [Trace browser and server code](#trace-browser-and-server-code) for E2E.
+- **Playwright** needs a private output directory per command. Playwright clears this directory. Never point it at a shared artifact root. Testfold keeps dependent projects together. It can reuse a complete run with a single passing attempt for every case across all named projects. If any project needs to run, Playwright runs the group in dependency order. Use `incremental: false` for a live service whose code cannot be verified. A client selected with `--file` also reports the setup cases Playwright ran. If setup fails, blocked tests keep their skipped status and have no attempts. Set `incremental: { independentProjects: true }` only when no project depends on another for setup or teardown. Repeated tests and ambiguous identities prevent exact selection. See [Trace browser and server code](#trace-browser-and-server-code) for E2E.
 - **Other engines** need a custom parser for outcomes. [Index a whole command](#index-a-whole-command) or supply `incremental.adapter` implementing the exported `Engine` for individual selection. Return stable unique IDs, project-relative files, titles and attempts from `read`. Return exact arguments or `undefined` from `select`. Use the supplied writer for selection files so planning stays read-only. Implement `discover` for inventory changes and certify `singleAttempt` only if you can enforce it. See [Engine adapters](https://github.com/witqq/testfold/blob/master/docs/ARCHITECTURE.md#engine-adapters).
 
 Replace shell pipelines, environment prefixes and script wrappers with direct commands when possible. Use suite `env` for variables. Keep JSON and attachments under the generated paths in [Output](#output). If a wrapper changes the selection, set `TESTFOLD_SELECTION` before invoking Testfold. Commands without an indexing contract and runs with explicit filters bypass reuse. Check wrappers that already consume `--base`. Testfold uses it for a Git revision. Forward engine flags after `--`.
@@ -131,19 +143,47 @@ Start disposable services in `beforeSuite` and drain them in `afterSuite`. An en
 
 Testfold scans working files including uncommitted additions and deletions. Keep disposable outputs under `artifactsDir`. Keep generated inputs that affect future tests in the scanned tree. Put source, lockfiles and build inputs inside the project root. Use rules such as `incremental: { rules: [{ input: 'schema/**', tests: 'tests/api/**' }] }` to add dependencies missing from imports. The scan excludes Git internals, installed package trees except selected install metadata, and artifact directories. Rebuild after local dependency patches. If external services, time, ignored inputs or runtime discovery can change outcomes without a tracked change, use `incremental: false` or run unfiltered with `--full`. Review [Retries and interrupted runs](#retries-and-interrupted-runs) before enabling retries or running external actions.
 
+Node filesystem tracking includes access checks, existence probes and path resolution, including native realpath calls. Testfold also observes files opened by Node through `process.loadEnvFile()`, including the default `.env` path. A permission change can rerun a reader even if the bytes are unchanged. Adding or removing a name can change discovery, so Testfold checks the full inventory. File watchers and filesystem capacity queries cannot be verified from a content snapshot. An isolated test file with a known watcher runs again. When the watcher is shared or its owner is unknown, the suite runs again. Treat inputs such as ACLs, ownership, timestamps and external process state as external dependencies. Use `incremental: false` when they can change a result independently of tracked inputs.
+
 A failed `afterSuite` check is an infrastructure failure (exit 2), even alongside failed assertions. A timeout still takes priority (3). If your guard only mirrors an existing assertion failure, remove that redundant check or return `{ ok: false, confirmsTestFailure: true }` for that case alone to retain exit 1. Never use this flag for cleanup, missing tests or other independent errors.
 
 ### Declare environment inputs
 
-Automatic discovery and presets use `incremental.environment: 'auto'`. The existing JS and TS scan collects names from direct reads such as `process.env.MODE`, `process.env['MODE']`, simple destructuring and `import.meta.env.MODE`. It follows static ES imports from `node:process` and `process`, including default, namespace and named `env` aliases. For example, `import runtime from 'node:process'` followed by `runtime.env.MODE` tracks `MODE`. A local parameter or property named `process` does not by itself read the environment. A TypeScript field declaration such as `interface Job { process: string }` adds no input. Both `(global as any).process.env.MODE` and `(import.meta as any).env.MODE` still track `MODE`. Testfold treats calls that can return `process`, `import.meta` or their environment objects, such as `process.env.valueOf()`, as dynamic access. Reading `import.meta.url` alone does not trigger that fallback. Testfold leaves the process environment intact.
+Automatic discovery and presets use `incremental.environment: 'auto'`. The existing JS and TS scan collects names from direct reads such as `process.env.MODE`, `process.env['MODE']`, simple destructuring and `import.meta.env.MODE`. It follows static ES imports from `node:process` and `process`, including default, namespace and named `env` aliases. For example, `import runtime from 'node:process'` followed by `runtime.env.MODE` tracks `MODE`. A local parameter or property named `process` does not by itself read the environment. A TypeScript field declaration such as `interface Job { process: string }` adds no input. Both `(global as any).process.env.MODE` and `(import.meta as any).env.MODE` still track `MODE`. Testfold treats calls that can return `process`, `import.meta` or their environment objects, such as `process.env.valueOf()`, as dynamic access. Reading `import.meta.url` alone does not trigger that fallback. Testfold inherits the caller’s environment. It adds its own instrumentation variables to indexed commands.
 
 After a full run, supported Jest, Vitest and Node presets use the suite's test inventory, configuration, setup, imports, observed reads and declared inputs to decide which environment reads matter. A change to a variable read only by an unrelated module can leave the suite cached. The scanner still checks the working tree for new files and changed dependencies. On an unchanged tree, an automatic environment change confined to known readers can rediscover only those test files. Shared setup and explicit environment contracts apply to the whole suite. A missing or uncertain dependency graph widens the analysis to the project. Playwright and opaque commands retain project-wide analysis in automatic mode.
 
-Use `--plan` to see why a suite will run. Computed keys, passing the process or its environment to other code, indirect evaluation and global aliases such as `globalThis.global` can require a full suite run.
+For isolated Jest suites, an unresolved preset in an unchanged nested TypeScript or JavaScript configuration can be local to a group of tests. On a file edit Testfold reruns every known consumer if it can establish the entire group. A changed configuration, an uncertain reader or a shared dependency can require the whole suite. Check `selection.causes` for the configuration path and affected files. When a file edit forces a full run, the plan explains that decision even if some tests also depend on the environment.
 
-Testfold also reruns the suite when a loader can hide executable dependencies. Examples include a computed `require(name)`, passing `require` to a callback, importing `node:module` or a child process API, and using `getBuiltinModule` through the process object or a named import. The scanner also checks Jest and Vitest loaders such as `jest.requireActual` and `vi.importActual`. Passing the framework object to a callback can also prevent reuse because the callback can invoke a loader indirectly. A direct `require('./data.json')` keeps its ordinary file dependency. When the dependency graph is incomplete, `cause.dependency` can point to the module that prevented narrowing. Verify a change with `--full` before relying on reuse.
+For isolated Jest tests that use `@swc/jest` to transform TypeScript to ES modules, Testfold can ask Jest where a literal package import such as `import('@example/tools')` would resolve from a loaded module. This lookup does not execute the target or count as an observed load. Testfold checks each consuming test file separately. A lookup can remain valid after edits to existing data files outside the dependency graph. Changes to code, configuration, JSON, tracked inputs or the file inventory require a fresh check. Reuse requires complete observations and a lookup from the module that contains the import. Loading the same target from another module cannot supply that evidence. Testfold reruns consumers with missing records and widens the selection for shared setup or conflicting targets. Custom resolvers remain outside this optimization.
 
-In automatic mode, Testfold also observes calls to the standard Node child process APIs in test workers, configuration and hooks. It records the launch in the caller, even when the child replaces its environment. Command arguments and variable values stay out of the event. A previous run cannot rule out an unexecuted branch, so a potential loader can still require execution.
+When several files need rediscovery, Testfold can pass them to Jest or Vitest together. Every requested file must appear in the report. A literal relative `import()` inside the CLI configuration’s `beforeSnapshot` hook can load a builder for just the selected suites. The CLI observes preparation before taking the snapshot. A preview does not run preparation.
+
+Isolated Jest and Vitest workers can also track the keys actually read by `process.env[name]`. On a warm index a changed key reruns its reading files, including cases that may share a cached value. Importing an unused function need not invalidate the result. A missing variable and an empty value are distinct. A missing worker record, shared setup, enumeration or replacement of the environment can prevent this optimization. Existing explicit environment contracts still apply.
+
+With Vitest setup files, Testfold can associate an asynchronous launch with the test that issued it. Setup dependencies remain shared. Testfold does not use partial setup observations to narrow computed environment keys or function calls.
+
+If a computed key or a potential child launch forces a repeat, check `selection.causes` for `Incomplete test observations`. The file and `setting` identify what prevented attribution, such as enumerating, deleting or replacing environment entries. No values are recorded. These details require a previous observation from a version that records the reason.
+
+Vitest files with `isolate: false` can share module state. When a change or an unfinished test requires execution, Testfold runs the suite together.
+
+Use `--plan` to see why a suite will run. Passing the process or its environment to other code, indirect evaluation and global aliases such as `globalThis.global` can require a full suite run.
+
+Testfold also reruns the suite when a loader can hide executable dependencies. Examples include a computed `require(name)`, passing `require` to a callback, unverified loaders from `node:module`, and using `getBuiltinModule` through the process object or a named import. The scanner also checks Jest and Vitest loaders such as `jest.requireActual` and `vi.importActual`. Passing the framework object to a callback can also prevent reuse because the callback can invoke a loader indirectly. A direct `require('./data.json')` keeps its ordinary file dependency. When the dependency graph is incomplete, `cause.dependency` can point to the module that prevented narrowing. Verify a change with `--full` before relying on reuse.
+
+**Fixed loaders in Jest.** An automatic suite can reuse results on an unchanged snapshot when a local `createRequire` loads an indexed file through an unambiguous literal path. For example, a shared setup can read a fixture like this.
+
+```js
+import { createRequire } from 'node:module';
+const load = createRequire(import.meta.url);
+const score = load('./score.json');
+```
+
+The CommonJS form `const { createRequire } = require('node:module')` with `createRequire(__filename)` also works. Use explicit relative filenames. Testfold checks that Jest resolved the request from this file to the expected target and that the same reader appears in the read journal. A plain Node resolution from another file cannot establish this. Passing the loader around, missing evidence, a changed tree, ambiguous requests or a native addon can still require a run. A dormant branch stays unverified until it runs. Other engines keep their conservative behavior.
+
+In automatic mode, Testfold also observes calls to the standard Node child process APIs in test workers, configuration and hooks. It records the launch in the caller, even when the child replaces its environment. Command arguments and variable values stay out of the event. With complete records from isolated workers, importing a child process API alone need not rerun a file. Files that launched commands still run. Jest and Vitest can rediscover several such files together even when checkpointing is enabled.
+
+On POSIX, a synchronous command that inherits the Node preload can receive a temporary `TESTFOLD_PARENT_LAUNCH` identifier. Shells and native programs can see it. Testfold skips tagging for dynamic options such as getters and proxies. The launch still counts. The Node preload consumes it before application code runs. It links a descendant’s reads to the original launch even when a shell sits between Node processes. A missing link leaves ownership uncertain. A previous run cannot rule out an unexecuted branch, so a potential loader can still require execution.
 
 If `selection.notCached` or the next plan says `Incomplete read journal`, Testfold could not verify all filesystem observations. Check for interrupted workers or cleanup of the run directory while tests are running. The next run repeats the suite. A complete run restores the evidence needed for reuse.
 
@@ -175,7 +215,7 @@ incremental: {
 
 A change to an `inputs` match or a reachable import runs the suite. Use `rules` for dependencies of specific test files. Use `independent` only when you can guarantee that changes to those existing files cannot affect this suite, including its setup and discovery. An incorrect guarantee can hide failures. Check each suite separately. Declaring independence in one direction says nothing about the reverse direction.
 
-Known dependencies, observed reads, configuration, rules and inventory checks take priority. With a complete Vitest graph, changing an unrelated test alongside a local input still selects the local readers. An unclassified change with no known readers triggers a full run. Incomplete coverage forces a run even on an unchanged tree. A virtual source such as `logo.svg?url` can contain generated JavaScript. Stripping the suffix cannot establish a match with the original asset. Keep all build inputs covered when a map omits sources entirely.
+Known dependencies, observed reads, configuration, rules and inventory checks take priority. With a complete Vitest graph, changing an unrelated test alongside a local input still selects the local readers. For isolated Jest and Vitest suites, Testfold can reuse results when an existing data file has no reader in the dependency graph or read journal. A metadata lookup such as `fs.statSync` also counts as a read. The snapshot compares file contents and mode bits. Use a full run for tests that depend on timestamps or ownership. A gap confined to particular test files keeps those files in the run. Shared or unattributed uncertainty widens the selection. New and deleted paths still require discovery. Keep unobserved external actions and native inputs covered by your suite contract. Incomplete coverage forces a run even on an unchanged tree. A virtual source such as `logo.svg?url` can contain generated JavaScript. Stripping the suffix cannot establish a match with the original asset. Keep all build inputs covered when a map omits sources entirely.
 
 ### Index a whole command
 
@@ -223,9 +263,15 @@ Investigate the cause first. Compare with `--full` on the same inputs before nar
 
 **Playwright reruns only in CI?** Check for `Observed child process` in `--plan`. Playwright can run Git to collect commit and diff metadata on CI. Automatic tracking cannot prove what a child process reads. If tests, fixtures and reporters can all work without that metadata, set `captureGitInfo: { commit: false, diff: false }` in the Playwright config. Compare two runs with the same configuration. Keep collection enabled if anything depends on it.
 
+**Why did a file search trigger a rerun?** Testfold cannot always trace Node glob searches. A simple relative `fs.globSync` search with just `{ cwd }` in a private subdirectory of `artifactsDir` can reuse results when the search stays inside generated output. Recursive patterns, parent traversal and symlinks along the search path keep the conservative fallback. Keep real inputs outside the artifact directory.
+
+**Why does an esbuild test run after an unrelated edit?** The Go service can read source files through entry points or imports in stdin. Those reads can be absent from both the Vite graph and the Node read journal. Testfold treats imports of `esbuild` as an incomplete dependency graph. Declaring environment variables cannot prove which files the bundler used.
+
 **Read all causes together.** The original `reason` and `cause` remain available. In `causes[]`, each entry describes its `source`, `reason` and `scope`. A file and line, setting or dependency provide context when available. `files` lists known test files in `owners`, `suite` indicates shared scope and `unknown` indicates missing attribution. Check `sharedBy` for common roots. Owners describe individual inputs. Other causes can still require the entire suite. With an incomplete graph, a dependency shown beside a potential environment read identifies a gap that widened the search. It does not establish a direct import.
 
-`observedReads` maps project-relative paths to readers. An empty string indicates a read without a verified test caller. An absent path says nothing about unexecuted branches. Plans use saved evidence. A completed indexed run can include newly collected reads.
+`observedReads` maps project-relative paths to readers. An empty string indicates a read without a verified test caller. An absent path says nothing about unexecuted branches. A static import alone does not establish execution.
+
+In `causes[]`, `potential: true` marks a project-wide candidate that Testfold could not link to the suite. The CLI groups these entries by count. Redirect `--plan` stdout for the complete list. Diagnose the reported graph gaps first. A single gap can bring hundreds of candidates into scope without establishing any direct edges. An unmarked cause can still come from static analysis. Use `observedReads` to check actual file reads. Plans use saved evidence. A completed indexed run can include newly collected reads.
 
 `indexing.durationMs` measures the planning snapshot, including file hashing and dependency analysis. `indexing.entries` counts indexed paths, including directories. Indexed suites share this cost, so do not add their times together. The measurement excludes CLI startup, config loading, test execution and the final stability check. Explicit filters and unindexed commands can skip the snapshot. The same fields appear in `suite.selection` after execution.
 
@@ -267,7 +313,7 @@ If a local input changes while the CLI loads configuration, rerun on a stable tr
 
 ### Track data read by tests
 
-For indexed Node commands Testfold preloads a reader via `NODE_OPTIONS`. Testfold registers before user `--require` and `--import` modules. Keep this variable and the Testfold environment in child processes. Disabling synchronous ESM loading in a worker leaves observation incomplete, prevents export and forces a full run after input changes. Public `fs` and `fs/promises` operations such as `readdirSync`, `readFile`, open and streams supply project-relative paths. A test that constructs a JSON path can now run alongside a test importing the same file. Reads made by shared helpers can select every importing test file. File selection lets the engine discover new cases generated from data. Adding or deleting files or empty directories can force a full run. Unknown readers of changed data widen selection. For example, a separately launched project script can read the same file as an imported helper. Testfold treats the script's reads as shared. Missing records or mismatched journal checksums prevent export and force a full run after input changes.
+For indexed Node commands Testfold preloads a reader via `NODE_OPTIONS`. Testfold registers before user `--require` and `--import` modules. Keep this variable and the Testfold environment in child processes. Disabling synchronous ESM loading in a worker leaves observation incomplete, prevents export and forces a full run after input changes. Public `fs` and `fs/promises` operations such as `readdirSync`, `readFile`, open and streams supply project-relative paths. A test that constructs a JSON path can now run alongside a test importing the same file. Reads made by shared helpers can select every importing test file. File selection lets the engine discover new cases generated from data. Adding or deleting files or empty directories can force a full run. Unknown readers of changed data widen selection. For example, a separately launched project script can read the same file as an imported helper. If the launch cannot be linked to a test, Testfold treats the script's reads as shared. Missing records or mismatched journal checksums prevent export and force a full run after input changes.
 
 For supported Jest installations Testfold records actual local resolutions, including mapped modules. An asynchronous module read can use the matching importer from the same worker. Opening a test for discovery and listing it in `testMatch` do not make it a shared input. A test reading that same file through `fs` still contributes a dependency. An unobserved alias can remain unresolved even when Node can resolve it, since Jest can choose a different target. Explicit `import type` declarations cannot execute a module. Inline type specifiers may retain a side-effect import under some compiler settings.
 
@@ -314,7 +360,9 @@ See the [workflow](https://github.com/witqq/testfold/blob/master/.github/workflo
 
 ### Trace browser and server code
 
-Use `incremental: { coverage: true }` on the Playwright suite, `NODE_ENV=test`, Chromium and `use: { serviceWorkers: 'block' }`. Mount the suite's `TESTFOLD_COVERAGE_DIR` writable in the isolated Node test container. Use this same private directory for all attempts in the suite. Set the variable to the mounted path inside the container.
+For a private HTTP test service, set `incremental: { coverage: true }` and `NODE_ENV=test` on the Jest or Playwright suite. Jest associates Node HTTP and built-in fetch requests with the running test, even when a client was created in shared setup. No client wrapper is required. Completed requests from Jest `beforeAll` and `afterAll` hooks count as dependencies of every test in that file. Unattributed requests, redirects, unfinished responses and missing observations prevent reuse. Use a fresh service built from current inputs or verify the running build in both `beforeSuite` and `beforeReuse`. See [Jest HTTP coverage](docs/TESTING.md#jest-http-coverage) and [verification for separately built services](docs/TESTING.md#verify-a-separately-built-service) for the server setup and its limits.
+
+For Playwright use Chromium and `use: { serviceWorkers: 'block' }`. Mount the suite's `TESTFOLD_COVERAGE_DIR` writable in the isolated Node test container. Use this same private directory for all attempts in the suite. Set the variable to the mounted path inside the container.
 
 Coverage files are private (mode `0600`). On Linux with a standard Docker daemon, run the test server with `--user "$(id -u):$(id -g)"` so the host runner can read the files. With user namespace mapping, use the container identity that maps to the runner. Check ownership on the mount if collection fails with `EACCES`.
 
@@ -374,6 +422,8 @@ After `--`, a list of positional paths supports unique test filename prefixes. I
 When upgrading from 0.9.0 or earlier, [declare environment inputs](#declare-environment-inputs) and expect one fresh run. Workspace names no longer exclude files from selection.
 
 Use `--plan` to see the decision without running tests and `--explain` to print it before execution. The console and `summary.json` show the selection reason. A change to a declared variable reports `Declared environment changed`. A different suite configuration or Node runtime reports `Configuration or runtime changed`. If inputs changed during a full run, check `suites[].selection.notCached` for the first changed path. Move disposable output into the artifact directory and rerun on stable inputs.
+
+In the JSON from `--plan` and `--explain`, `observationGaps` lists recorded gaps from the previous inventory by project-relative test file. It excludes deleted or rewritten test files. In `summary.json`, `suites[].selection.observationGaps` combines fresh observations with retained records for reused files. Each entry contains gap types only, such as `Environment key written`. An empty object means all test IDs have observations with no recorded gaps. If the field is absent, no verified map is available. A file can appear here even when its results were reused. See `causes` for the reasons behind the selection.
 
 Large local workspaces increase scan time. Git ignore rules do not exclude inputs. Put disposable output in the configured artifact tree or outside the project. Use a private directory per invocation for concurrent writers. Keep inputs stable while tests run. If an input changes during partial execution, repeat the run on a stable tree.
 
@@ -449,7 +499,7 @@ Run with: `testfold -e staging`
 For other test frameworks, supply a custom parser. For exact selection also supply an [engine adapter](https://github.com/witqq/testfold/blob/master/docs/ARCHITECTURE.md#engine-adapters).
 
 ```typescript
-// test-runner.config.ts
+// testfold.config.ts
 import type { Config } from 'testfold';
 
 export default {
@@ -504,6 +554,32 @@ Use via CLI: `testfold -r ./reporters/slack.ts` or in config `reporters: ['conso
 ### Guard Hooks
 
 Use `hooks.beforeReuse` to validate readiness before accepting any previous passes, including partial reuse. It receives the suite before its execution hooks. An entirely cached run does not call `beforeAll`, `beforeSuite`, `afterSuite` or `afterAll`. Keep the guard independent of setup. Return nothing or `{ ok: true }` on success. Throwing or returning `{ ok: false }` fails the suite as infrastructure (exit 2), without claiming cached passes. The next local run must recheck that suite. The read-only plan marks a pending guard with `beforeReuse: true`. Forced full runs and filtered runs bypass reuse.
+
+For a shared service with a read-only health check, return `readiness(command)` from **both** guards. Return the object directly so the runner can recognize it. The following example checks one service for two suites. The unit suite can run on its own.
+
+```ts
+import { defineConfig, readiness, type Suite } from 'testfold';
+
+async function checkService(suite: Suite) {
+  if (suite.name === 'unit') return;
+  return readiness('node scripts/check-service.mjs');
+}
+
+export default defineConfig({
+  suites: [
+    { name: 'unit', type: 'jest', configFile: 'jest.unit.cjs' },
+    { name: 'api', type: 'jest', configFile: 'jest.api.cjs' },
+    { name: 'browser', type: 'playwright' },
+  ],
+  hooks: { beforeSuite: checkService, beforeReuse: checkService },
+});
+```
+
+Testfold runs each identical command once per invocation, including parallel suites and fully cached runs. The shell runs in the runner's working directory with its environment, without suite variables or test filters. Only the exit status determines readiness. A failed check blocks execution and reuse for its callers with exit code 2. With `failFast: false`, independent suites continue. The log is in the run directory. Keep secrets out of the command and its output.
+
+`--plan` shows pending reuse without running the check. `--dry-run` skips it too. Compatible workspace installations share the readiness protocol. If the CLI rejects an unsupported check, use compatible versions in the workspace and the package that loads the config.
+
+Use this check only for availability. Keep service code and data validation in place. [Verify the service revision](docs/TESTING.md#verify-a-separately-built-service) when using coverage with an external build. Commands launched directly inside hooks still count as shared observations.
 
 A changed import can register new cases. Jest and Vitest rediscover tests in affected files. The previous IDs in the plan are provisional for files listed under `rediscover`. Testfold checks whether all partial commands can be built before running hooks. Read `suite.env.TESTFOLD_PLAN` for an indexed command's mode and partial count. In `afterSuite`, check `result.selection?.selected` and the executed inventory instead of requiring every project file. Reused files do not appear in `testFiles`.
 

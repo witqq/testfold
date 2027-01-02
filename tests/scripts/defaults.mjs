@@ -13,6 +13,8 @@ import {
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { defineConfig, parseArgs, selectSuites } from 'testfold';
 
+import { ObservationPlan, TestRunner } from '../../dist/core/runner.js';
+
 const parent = resolve('agent_temp_files_local');
 mkdirSync(parent, { recursive: true });
 const root = mkdtempSync(join(parent, 'defaults-'));
@@ -54,7 +56,27 @@ try {
       }),
     );
   manifest('npm run prepare && jest');
-  assert.match(run(2, '--plan').stderr, /Cannot infer/);
+  assert.match(run(2, '--plan').stderr, /Cannot infer.*testfold\.config\.ts/);
+  assert.match(run(0, '--help').stdout, /testfold\.config\.ts/);
+  const legacy = 'test-runner.config.cts';
+  const current = 'testfold.config.ts';
+  write(legacy, "console.error('loaded legacy'); module.exports={suites:['jest']}");
+  write(current, "console.error('loaded current'); export default {suites:['node']}");
+  const automaticChoice = run(0, '--dry-run');
+  assert.match(automaticChoice.stderr, /Using test-runner\.config\.cts to preserve/);
+  assert.deepEqual(automaticChoice.stderr.match(/loaded (legacy|current)/g), ['loaded legacy']);
+  const explicit = run(0, '-c', current, '--dry-run');
+  assert.match(explicit.stderr, /Using testfold\.config\.ts because -c/);
+  assert.deepEqual(explicit.stderr.match(/loaded (legacy|current)/g), ['loaded current']);
+  rmSync(join(root, legacy));
+  // Node also discovers test-*. No exception for empty files is needed.
+  write('real.test.cjs', "require('node:test').test('real',()=>{})");
+  assert.equal(run(0).suites[0].selection.executed, 1);
+  assert.equal(run(0).suites[0].selection.reused, 1);
+  write('empty.test.cjs', '');
+  assert.match(run(2).stdout, /Empty test file/);
+  for (const file of [current, 'real.test.cjs', 'empty.test.cjs', 'test-results'])
+    rmSync(join(root, file), { recursive: true });
   manifest('jest --runInBand');
   write('rate.js', 'module.exports=1');
   write('tax.js', "module.exports=require('./rate')");
@@ -178,7 +200,7 @@ try {
   rmSync(join(root, 'browser.spec.js'));
   write(
     'playwright.config.mjs',
-    `export default {projects:[
+    `export default {captureGitInfo:{commit:false,diff:false},projects:[
     {name:'setup',testMatch:'**/setup.spec.js'},
     {name:'client',testMatch:'**/client.spec.js',dependencies:['setup'],retries:1}
   ]}`,
@@ -247,6 +269,48 @@ try {
     assert.match(unverified.notCached, /independent/);
     assert.deepEqual(unverified.results, fullProjects.results);
   }
+  // A complete multi-project run can only be reused together. Never
+  // bypass dependency setup or split a failed invocation for a retry.
+  write('client.spec.js', pw + "test('ready',()=>{})");
+  const joint = run(0, '--full').suites[0].selection;
+  assert.equal(joint.executed, 2);
+  const observation = new ObservationPlan();
+  const inspect = async (cwd) => {
+    const runner = await TestRunner.fromConfigFile(join(cwd, 'package.json'), cwd);
+    await runner.run(undefined, observation);
+    return observation.suites.get('playwright');
+  };
+  const recorded = await inspect(root);
+  assert.deepEqual(
+    recorded.tests.map(({ id, project, attempts }) => [id, project, attempts]).sort(),
+    joint.results.map(({ id, project }) => [id, project, ['passed']]).sort(),
+  );
+  // An identical manifest in a different root must not inherit the first inventory.
+  const otherRoot = mkdtempSync(join(parent, 'empty-history-'));
+  try {
+    mkdirSync(join(otherRoot, 'node_modules'));
+    symlinkSync(resolve('node_modules/.bin'), join(otherRoot, 'node_modules/.bin'), 'dir');
+    for (const f of ['package.json', 'playwright.config.mjs', 'client.spec.js', 'setup.spec.js'])
+      copyFileSync(join(root, f), join(otherRoot, f));
+    assert.equal(await inspect(otherRoot), undefined);
+  } finally {
+    rmSync(otherRoot, { recursive: true, force: true });
+  }
+  assert.equal(run(0).suites[0].selection.reused, 2);
+  write('client.spec.js', pw + "test('ready',()=>expect(1).toBe(2))");
+  const failedClient = run(1).suites[0];
+  assert.equal(failedClient.processes.length, 1);
+  assert.equal(failedClient.selection.executed, 2);
+  assert.deepEqual(failedClient.selection.results, run(1, '--full').suites[0].selection.results);
+  write('client.spec.js', pw + "test('ready',()=>{})");
+  assert.equal(run(0).suites[0].selection.executed, 2);
+  write('setup.spec.js', pw + "test('ready',()=>{throw Error('setup failed')})");
+  const stopped = run(1).suites[0].selection;
+  assert.deepEqual(
+    stopped.results.map((t) => t.status),
+    ['failed', 'skipped'],
+  );
+  assert.deepEqual(stopped.results, run(1, '--full').suites[0].selection.results);
   for (const file of ['playwright.config.mjs', 'setup.spec.js', 'client.spec.js'])
     rmSync(join(root, file));
   mkdirSync(join(root, 'tests'));
@@ -408,7 +472,13 @@ try {
     "const key='TESTFOLD_FIXTURE_SCORE'; export const score=Number(process.env[key] ?? 1)",
   );
   run(0, '--full');
-  assert.match(run(0, '--plan').stderr, /Dynamic environment access.*score.ts/);
+  assert.equal(JSON.parse(run(0, '--plan').stdout).reused, 1);
+  env.TESTFOLD_FIXTURE_SCORE = '2';
+  const computed = run(1).suites[0].selection;
+  assert.equal(computed.reason, 'Observed environment changed');
+  assert.deepEqual(computed.results, run(1, '--full').suites[0].selection.results);
+  delete env.TESTFOLD_FIXTURE_SCORE;
+  assert.equal(run(0).suites[0].selection.executed, 1);
   write(
     'score.ts',
     'const {env}=process; export const score=Number(env.TESTFOLD_FIXTURE_SCORE ?? 1)',

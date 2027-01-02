@@ -96,6 +96,9 @@ function readEnvironment(
       for (const part of bindings.elements) {
         if (part.isTypeOnly) continue;
         const key = (part.propertyName ?? part.name).text;
+        // Even signal 0 observes external process state. A named import
+        // has no process receiver at the call site and can escape via aliases.
+        if (key === 'kill') mark(part, 'Process state or signal: kill');
         if (key === 'env') environments.add(part.name.text);
         if (key === 'default') processes.add(part.name.text);
         if (key === moduleLoader) loaders.add(part.name.text);
@@ -141,8 +144,34 @@ function readEnvironment(
       !!call &&
       ts.isCallExpression(call) &&
       call.expression === member &&
-      !ts.isExpressionStatement(call.parent)
+      // A discarded result still lets a listener receive process as this.
+      // loadEnvFile is tracked separately as a filesystem read.
+      (!ts.isExpressionStatement(call.parent) || key !== 'loadEnvFile')
     );
+  }
+  // A replacement method can read this.env even if the original only
+  // returned a measurement. Include writes inside destructuring targets.
+  function assigned(member: Node) {
+    for (let node = member; node.parent; node = node.parent) {
+      const p = node.parent;
+      if (ts.isBinaryExpression(p))
+        return (
+          p.left === node &&
+          p.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+          p.operatorToken.kind <= ts.SyntaxKind.LastAssignment
+        );
+      if (ts.isForOfStatement(p) || ts.isForInStatement(p)) return p.initializer === node;
+      if (
+        !transparent(p) &&
+        !ts.isArrayLiteralExpression(p) &&
+        !ts.isObjectLiteralExpression(p) &&
+        !ts.isPropertyAssignment(p) &&
+        !ts.isSpreadElement(p) &&
+        !ts.isSpreadAssignment(p)
+      )
+        return false;
+    }
+    return false;
   }
   function processObject(node: Node) {
     node = unwrap(node);
@@ -178,6 +207,11 @@ function readEnvironment(
     );
   }
   for (const n of nodes) {
+    // A qualified type name can have several parts, e.g. jest.Mocked<T>.
+    let name = n;
+    while (name.parent && ts.isQualifiedName(name.parent)) name = name.parent;
+    if (name.parent && (ts.isTypeQueryNode(name.parent) || ts.isTypeReferenceNode(name.parent)))
+      continue;
     let target = n;
     while (target.parent && transparent(target.parent) && target.parent.expression === target)
       target = target.parent;
@@ -245,8 +279,27 @@ function readEnvironment(
     const meta = ts.isMetaProperty(n) && importMeta(n);
     if (meta || (reference && processObject(n))) {
       const key = property(parent, target);
-      const scalar = meta ? key === 'resolve' : key === 'cwd' || key === 'uptime';
-      if (!key || key === 'default' || key === moduleLoader || exposesReceiver(parent, key, scalar))
+      if (!meta && key === 'kill') {
+        mark(n, 'Process state or signal: kill');
+        continue;
+      }
+      const scalar = meta
+        ? key === 'resolve'
+        : key === 'cwd' ||
+          key === 'uptime' ||
+          key === 'cpuUsage' ||
+          key === 'memoryUsage' ||
+          key === 'getuid' ||
+          key === 'geteuid' ||
+          key === 'getgid' ||
+          key === 'getegid';
+      if (
+        !key ||
+        key === 'default' ||
+        key === moduleLoader ||
+        (!meta && scalar && assigned(parent)) ||
+        exposesReceiver(parent, key, scalar)
+      )
         mark(n, 'Indirect execution or global access');
     }
     if (
@@ -260,6 +313,15 @@ function readEnvironment(
       if (name !== undefined) {
         if (exposesReceiver(parent, name)) mark(n, 'Computed or escaped environment');
         else names.add(name);
+      } else if (
+        ts.isPropertyAccessExpression(n) &&
+        processObject(n.expression) &&
+        ((ts.isElementAccessExpression(parent) && parent.expression === target) ||
+          (ts.isBinaryExpression(parent) &&
+            parent.operatorToken.kind === ts.SyntaxKind.InKeyword &&
+            parent.right === target))
+      ) {
+        mark(n, 'Computed process environment key');
       } else if (ts.isVariableDeclaration(parent) && ts.isObjectBindingPattern(parent.name)) {
         for (const part of parent.name.elements) {
           const key = part.propertyName ?? part.name;

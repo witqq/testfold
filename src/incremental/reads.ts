@@ -1,10 +1,22 @@
 import { createHash } from 'node:crypto';
 import { mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { keyDigest, observationGaps } from '../instrumentation/case-inputs.js';
+import type { Check } from './engine.js';
 import type { Index } from './inputs.js';
 import type { Suite } from '../config/types.js';
 import { z } from 'zod';
 
+const digest = z.string().regex(/^[a-f0-9]{64}$/);
+const observedInputs = z.object({ keys: z.array(digest), files: z.array(z.string()) });
+const observation = z.object({
+  valid: z.boolean(),
+  gaps: z.array(z.enum(observationGaps)).optional(),
+  separator: z.enum([' ', ' > ']),
+  shared: observedInputs,
+  deferred: z.array(z.tuple([z.string(), digest, z.string()])).optional(),
+  cases: z.array(z.tuple([digest, observedInputs])),
+});
 const records = z.array(
   z
     .tuple([
@@ -14,6 +26,9 @@ const records = z.array(
         'copy',
         'unknown',
         'child',
+        'process',
+        'watch',
+        'inputs',
         'jest-module',
         'resolution',
         'setup',
@@ -45,7 +60,14 @@ export function observeCommand(command: Suite, dir: string, root: string, ignore
   };
 }
 
-export function incorporateReads(dir: string, state: Index, checks: { file: string }[]) {
+export function incorporateReads(dir: string, state: Index, checks: Check[]) {
+  const current: NonNullable<Index['caseReads']> = Object.create(null);
+  const seen = new Set<string>();
+  for (const check of checks)
+    if (check.status !== 'skipped') {
+      delete state.caseReads?.[check.file];
+      delete state.observationGaps?.[check.file];
+    }
   try {
     const tests = new Set(checks.map((t) => t.file));
     const files = readdirSync(dir);
@@ -67,7 +89,10 @@ export function incorporateReads(dir: string, state: Index, checks: { file: stri
     )
       throw Error('Missing filesystem observations');
     const observed = new Map<string, Set<string>>();
-    for (const marker of markers) {
+    // Validate all journals before resolving a child. A worker can finish
+    // before its spawning process records the returned PID.
+    const launches = new Map<string, Set<string>>();
+    const journals = markers.map((marker) => {
       const input = readFileSync(join(dir, marker), 'utf8');
       const lines = input.split('\n');
       const expected = ledger.get(marker.slice(0, -6))!;
@@ -77,9 +102,85 @@ export function incorporateReads(dir: string, state: Index, checks: { file: stri
         lines.some((line, i) => createHash('sha256').update(line).digest('hex') !== expected[i])
       )
         throw Error('Incomplete read journal');
+      const events = records.parse(lines.map((line) => JSON.parse(line)));
+      const identity = events.find((e) => e[0] === 'process');
+      const pid = identity?.[1],
+        parent = identity?.[2];
+      if (pid)
+        for (const [kind, child, ...frames] of events) {
+          if (kind !== 'child' || !child) continue;
+          const id = pid + '/' + child;
+          const owners = launches.get(id) ?? new Set<string>();
+          const files = frames.filter((frame) => tests.has(frame));
+          for (const file of files.length ? files : ['']) owners.add(file);
+          launches.set(id, owners);
+        }
+      return { events, pid, parent, launcher: identity?.[3], tag: identity?.[4] };
+    });
+    // Both ends must agree at every hop. A missing or ambiguous parent
+    // leaves the event shared, even if another reader has a known owner.
+    const parents = new Map<string, string | undefined>();
+    for (const { pid, parent, launcher, tag } of journals) {
+      if (!pid) continue;
+      let from = parent;
+      if (tag && launcher) {
+        const link = launches.get(launcher + '/' + tag);
+        if (!link || launches.has(launcher + '/' + pid))
+          throw Error('Ambiguous synchronous launch');
+        launches.set(launcher + '/' + pid, link);
+        from = launcher;
+      }
+      parents.set(pid, parents.has(pid) && parents.get(pid) !== from ? undefined : from);
+    }
+    function inheritedOwners(pid?: string) {
+      const seen = new Set<string>();
+      while (pid && !seen.has(pid)) {
+        seen.add(pid);
+        const parent = parents.get(pid);
+        if (!parent) break;
+        const links = launches.get(parent + '/' + pid);
+        if (!links) break;
+        if (!links.has('')) return [...links];
+        if (links.size > 1) break;
+        pid = parent;
+      }
+      return [];
+    }
+    for (const { events, pid } of journals) {
+      const inherited = inheritedOwners(pid);
       const importers = new Map<string, Set<string>>();
       const modules = new Set<string>();
-      for (const [kind, file, ...frames] of records.parse(lines.map((line) => JSON.parse(line)))) {
+      for (const [kind, file, ...frames] of events) {
+        if (kind === 'process') continue;
+        if (kind === 'inputs') {
+          const data = observation.parse(JSON.parse(frames[0]!));
+          const group = checks.filter((t) => t.file === file && t.status !== 'skipped');
+          // Names in the runner hook are flattened. Ambiguous or repeated
+          // names cannot be mapped back to a unique report identity.
+          const ids = new Map(group.map((t) => [keyDigest(t.titles.join(data.separator)), t.id]));
+          const tests: Record<string, typeof data.shared> = Object.create(null);
+          if (
+            !seen.has(file) &&
+            data.valid &&
+            group.length &&
+            group.length === ids.size &&
+            data.cases.length === group.length &&
+            group.every((t) => t.attempts.length === 1)
+          ) {
+            for (const [name, reads] of data.cases) {
+              const id = ids.get(name);
+              if (id) tests[id] = reads;
+            }
+            if (Object.keys(tests).length === group.length)
+              current[file] = { tests, shared: data.shared, deferred: data.deferred };
+          } else delete current[file];
+          if (!current[file] && group.length) {
+            const gaps = (state.observationGaps ??= Object.create(null));
+            gaps[file] = data.gaps?.length ? data.gaps : ['Incomplete test inventory'];
+          }
+          seen.add(file);
+          continue;
+        }
         if (kind === 'setup') {
           if (Object.hasOwn(state.inputs.files, file)) {
             const paths = (state.jestSetup ??= []);
@@ -108,9 +209,19 @@ export function incorporateReads(dir: string, state: Index, checks: { file: stri
           importers.set(target, parents);
           continue;
         }
-        if (kind === 'child') {
+        if (kind === 'watch' || kind === 'child') {
           const source = frames.find((f) => Object.hasOwn(state.inputs.files, f)) ?? '*';
-          const owners = frames.filter((f) => tests.has(f));
+          const direct = frames.filter((f) => tests.has(f));
+          const owners = direct.length ? direct : inherited;
+          if (kind === 'watch') {
+            const watches: Record<string, string[]> = (state.watches ??= Object.create(null));
+            const previous = Object.hasOwn(watches, source) ? watches[source] : undefined;
+            watches[source] =
+              !owners.length || owners.includes('') || previous?.length === 0
+                ? []
+                : [...new Set([...(previous ?? []), ...owners])];
+            continue;
+          }
           const children: Record<string, string[]> = (state.children ??= Object.create(null));
           const prior = Object.hasOwn(children, source) ? children[source]! : [];
           children[source] = [...new Set([...prior, ...(owners.length ? owners : [''])])];
@@ -131,7 +242,8 @@ export function incorporateReads(dir: string, state: Index, checks: { file: stri
         const keys = kind === 'directory' ? [file + '/'] : readInputs(file, state.inputs.files);
         // A helper can be imported by one test and invoked by another
         // through a worker. Static importers alone cannot prove attribution.
-        const callers = frames.filter((frame) => tests.has(frame));
+        const direct = frames.filter((frame) => tests.has(frame));
+        const callers = direct.length ? direct : inherited;
         for (const key of keys) {
           // New or removed paths already force a complete inventory scan.
           if (!Object.hasOwn(state.inputs.files, key) && key !== './') continue;
@@ -142,7 +254,10 @@ export function incorporateReads(dir: string, state: Index, checks: { file: stri
             modules.add(key);
           } else if (!callers.length) readers.add('');
           else {
-            readers.add(frames[0]!);
+            // Virtual frames such as inline scripts are not project files.
+            // The confirmed test caller still owns the actual file read.
+            const source = frames.find((frame) => Object.hasOwn(state.inputs.files, frame));
+            if (source) readers.add(source);
             for (const test of callers) readers.add(test);
           }
           observed.set(key, readers);
@@ -156,6 +271,8 @@ export function incorporateReads(dir: string, state: Index, checks: { file: stri
         for (const parent of importers.get(file) ?? ['']) readers.add(parent);
       }
     }
+    if (Object.keys(current).length)
+      state.caseReads = Object.assign(Object.create(null), state.caseReads, current);
     // Store separate edges. Static graph entries may be reused on later scans.
     for (const [file, owners] of observed) {
       const prior = Object.hasOwn(state.reads, file) ? state.reads[file]! : [];

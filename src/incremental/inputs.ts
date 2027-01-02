@@ -1,13 +1,17 @@
-import { nodeTestCommand } from '../config/defaults.js';
+import { shape, type Shape, type Trace } from './functions.js';
+import { isRunnerConfig, nodeTestCommand } from '../config/defaults.js';
+import { fixedLoader, fixedRequire } from './fixed-require.js';
 import { environmentNames, environmentScan } from './environment.js';
 import { execFileSync } from 'node:child_process';
 import { readFileSync, readdirSync, lstatSync, existsSync } from 'node:fs';
 import { relative, resolve, join, sep, matchesGlob } from 'node:path';
-import { isBuiltin, createRequire } from 'node:module';
+import { isBuiltin, createRequire, findPackageJSON } from 'node:module';
+import { pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
 import type { Node } from 'typescript';
 import { framework, type Check, type Policy } from './engine.js';
 import type { Suite, SuiteResult } from '../config/types.js';
+import type { DeferredImport } from '../instrumentation/case-inputs.js';
 import type { ViteGraph } from './vite.js';
 
 const frameworkLoaders = new Set([
@@ -37,7 +41,17 @@ type FrameworkKey = (typeof frameworkKeys)[number];
 const sharedKey = (key: string): key is FrameworkKey =>
   key !== 'invalid JSON' && (frameworkKeys as readonly string[]).includes(key);
 
+interface ModuleRequest {
+  staticImport?: boolean;
+  literal?: [number, number];
+  id: string;
+  line: number;
+  kind: string;
+  target?: string;
+}
+
 export interface Inputs {
+  shapes?: Record<string, Shape>;
   files: Record<string, string>;
   edges: Record<string, string[]>;
   unknown: string[];
@@ -51,7 +65,7 @@ export interface Inputs {
   /** Uncertainty that a transformed ESM graph cannot resolve. */
   opaque?: string[];
   nativeRequests?: string[];
-  requests?: Record<string, { id: string; line: number; kind: string }[]>;
+  requests?: Record<string, ModuleRequest[]>;
   /** Erased TypeScript imports, unless the same pair also has a value edge. */
   typeOnly?: Record<string, string[]>;
   /** Names only. Dynamic sites are tracked separately so a computed key cannot hide literal reads. */
@@ -130,34 +144,63 @@ export const cliLoads = new WeakMap<
   object,
   { verify: ReturnType<typeof watchConfigLoad>; reads: import('./shared.js').SharedReads }
 >();
-export function snapshot(cwd: string, artifacts: string, base?: string, previous?: Inputs): Inputs {
+function fingerprints(cwd: string, artifacts: string) {
   const files: Inputs['files'] = Object.create(null),
-    edges: Inputs['edges'] = Object.create(null),
-    unknown: string[] = [];
-  let unsupported: string | undefined;
-  const unsupportedEntries: string[] = [];
+    unsupportedEntries: string[] = [];
+  const fingerprint = (path: string) =>
+    createHash('sha256').update(String(lstatSync(path).mode) + '\0');
+  files['./'] = fingerprint(cwd).digest('hex');
   walk(
     cwd,
     artifacts,
     (path, file, regular) => {
-      if (regular) files[file] = createHash('sha256').update(readFileSync(path)).digest('hex');
+      if (regular) files[file] = fingerprint(path).update(readFileSync(path)).digest('hex');
       else {
-        unsupported ??= file;
         unsupportedEntries.push(file);
-        unknown.push('*');
       }
     },
     (file) => {
-      files[file + '/'] = createHash('sha256').update('directory').digest('hex');
+      files[file + '/'] = fingerprint(join(cwd, file)).digest('hex');
     },
   );
   for (const name of ['.package-lock.json', '.modules.yaml', '.yarn-state.yml']) {
     const file = 'node_modules/' + name,
       path = resolve(cwd, file);
     if (existsSync(path) && lstatSync(path).isFile())
-      files[file] = createHash('sha256').update(readFileSync(path)).digest('hex');
+      files[file] = fingerprint(path).update(readFileSync(path)).digest('hex');
   }
+  return { files, unsupportedEntries };
+}
+
+// Checkpoints and final validation need the same bytes and modes, never a new graph.
+export function changedInput(cwd: string, artifacts: string, before: Inputs) {
+  const { files, unsupportedEntries } = fingerprints(cwd, artifacts);
+  const prior = before.unsupportedEntries ?? [];
+  return (
+    unsupportedEntries.find((file, i) => file !== prior[i]) ??
+    prior[unsupportedEntries.length] ??
+    Object.keys(before.files).find((f) => before.files[f] !== files[f]) ??
+    Object.keys(files).find((f) => !Object.hasOwn(before.files, f))
+  );
+}
+
+export function snapshot(
+  cwd: string,
+  artifacts: string,
+  base?: string,
+  previous?: Inputs,
+  config?: { file?: string; prepare: boolean },
+  candidates?: Set<string>,
+): Inputs {
+  const preparationConfig = config?.prepare ? config.file : undefined;
+  const { files, unsupportedEntries } = fingerprints(cwd, artifacts);
+  const unsupported = unsupportedEntries[0];
+  const edges: Inputs['edges'] = Object.create(null);
+  const unknown: string[] = unsupported ? ['*'] : [];
   // Check configuration keys, never package names or arbitrary text values.
+  let customCompiler = Object.keys(files).some((f) =>
+    /(^|\/)(babel\.config\.|\.babelrc|\.swcrc)/.test(f),
+  );
   const settings: Record<string, FrameworkKey> = Object.create(null);
   function sharedJson(value: unknown): FrameworkKey | undefined {
     if (!value || typeof value !== 'object') return;
@@ -203,6 +246,7 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
     const content = readFileSync(resolve(cwd, f), 'utf8');
     try {
       const json = compilerJson ?? JSON.parse(content);
+      if (/(^|\/)package\.json$/.test(f) && json?.babel) customCompiler = true;
       const config = /(^|\/)package\.json$/.test(f)
         ? [json.jest, json.vitest, json.playwright]
         : json;
@@ -237,6 +281,8 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
         .split('\0')
         .filter(Boolean)
     : [];
+  const shapes: Record<string, Shape> = Object.create(null);
+  const packages = new Map<string, string | undefined>();
   const opaque = new Set<string>();
   const nativeRequests = new Set<string>();
   const requests: NonNullable<Inputs['requests']> = Object.create(null);
@@ -252,9 +298,12 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
   for (const file of Object.keys(files)) {
     if (!source.test(file)) continue;
     // This classification is invariant across all nodes of a parsed source.
-    const global = globalInput.test(file);
+    const global = protectedInput.test(file);
+    const testSource = !customCompiler && candidates && /\.(?:test|spec)\.[cm]?[jt]sx?$/.test(file);
     if (
       !global &&
+      !testSource &&
+      file !== preparationConfig &&
       stable &&
       previous.opaque &&
       previous.typeOnly &&
@@ -262,6 +311,7 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
       previous.edges[file]
     ) {
       edges[file] = previous.edges[file];
+      if (previous.shapes?.[file]) shapes[file] = previous.shapes[file]!;
       if (Object.hasOwn(previous.envReads!, file)) envReads[file] = previous.envReads![file]!;
       if (previous.dynamicSites?.[file]) dynamicSites[file] = previous.dynamicSites[file]!;
       if (previous.typeOnly[file]) typeOnly[file] = previous.typeOnly[file]!;
@@ -276,6 +326,23 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
     const ts = createRequire(import.meta.url)('typescript') as typeof import('typescript');
     const path = resolve(cwd, file),
       ast = ts.createSourceFile(path, readFileSync(path, 'utf8'), ts.ScriptTarget.Latest);
+    // Only direct, synchronous test registrations can currently be
+    // reconciled with a complete inventory without executing discovery.
+    if (
+      testSource &&
+      ast.statements.some(
+        (s) =>
+          ts.isExpressionStatement(s) &&
+          ts.isCallExpression(s.expression) &&
+          ts.isIdentifier(s.expression.expression) &&
+          ['test', 'it'].includes(s.expression.expression.text) &&
+          s.expression.arguments.length === 2 &&
+          ts.isStringLiteralLike(s.expression.arguments[0]!) &&
+          ts.isArrowFunction(s.expression.arguments[1]!) &&
+          !s.expression.arguments[1].modifiers?.length,
+      )
+    )
+      candidates.add(file);
     const imports = new Set<string>();
     const types = new Set<string>();
     if ((ast as typeof ast & { parseDiagnostics?: unknown[] }).parseDiagnostics?.length) {
@@ -287,7 +354,9 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
       const line = node ? ast.getLineAndCharacterOfPosition(node.getStart(ast)).line + 1 : 0;
       (dynamicSites[file] ??= []).push({ line, kind });
     }
-    function add(n?: Node, native = false, erased = false, esmImport = false) {
+    let factoryCalls: Set<Node> | undefined;
+    let loader: ReturnType<typeof fixedRequire> | undefined;
+    function add(n?: Node, native = false, erased = false, esmImport = false, deferred = false) {
       const targets = erased ? types : imports;
       if (!n || !ts.isStringLiteralLike(n)) {
         unknown.push(file);
@@ -298,10 +367,23 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
         return;
       }
       const spec = n.text;
+      // esbuild resolves entry points and stdin imports in a Go service.
+      // Neither Vite transformations nor Node fs events cover those reads.
+      function externalBuild() {
+        unknown.push(file);
+        opaque.add(file);
+        mark(n, 'External bundler inputs: esbuild');
+      }
+      if (!erased && /^esbuild(?:\/|$)/.test(spec)) return externalBuild();
       function unresolvedImport() {
         unknown.push(file);
         if (native) nativeRequests.add(file);
         (requests[file] ??= []).push({
+          staticImport: esmImport || erased,
+          literal:
+            deferred && file.endsWith('.ts') && /^(?:@[\w.-]+\/)?[\w-]+(?:\/[\w.-]+)*$/.test(spec)
+              ? [n!.getStart(ast) + 1, n!.getEnd() - 1]
+              : undefined,
           id: createHash('sha256').update(spec).digest('hex'),
           line: ast.getLineAndCharacterOfPosition(n!.getStart(ast)).line + 1,
           kind: erased
@@ -310,6 +392,24 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
               ? 'Relative import'
               : 'Bare import',
         });
+      }
+      if (!erased && /^(?:node:)?module$/.test(spec)) {
+        const fixed = (loader ??= fixedRequire(ts, ast, file, files))(n);
+        if (fixed?.native) {
+          opaque.add(file);
+          mark(fixed.native, 'Native addon via createRequire');
+          return;
+        }
+        if (fixed?.requests?.length) {
+          for (const call of fixed.calls) (factoryCalls ??= new Set()).add(call);
+          unknown.push(file);
+          (requests[file] ??= []).push(...fixed.requests);
+          for (const request of fixed.requests) imports.add(request.target);
+          // Keep the file in the automatic scan. The individual requests
+          // supply source locations even when only some of them ran.
+          if (!Object.hasOwn(envReads, file)) envReads[file] = [];
+          return;
+        }
       }
       // A native loader or another process can enter project code outside
       // the static module graph, even without a recorded filesystem read.
@@ -327,6 +427,14 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
           const target = createRequire(path).resolve(spec);
           if (!target.replaceAll('\\', '/').includes('/node_modules/')) {
             unresolvedImport();
+          } else if (!erased) {
+            // npm aliases can install the same package under a different name.
+            const manifest = findPackageJSON(pathToFileURL(target));
+            if (manifest) {
+              if (!packages.has(manifest))
+                packages.set(manifest, JSON.parse(readFileSync(manifest, 'utf8')).name);
+              if (packages.get(manifest) === 'esbuild') externalBuild();
+            }
           }
         } catch {
           unresolvedImport();
@@ -392,15 +500,26 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
     );
     const typeSpecifiers = new Set<Node>();
     const inventoryPatterns = new Set<Node>();
-    function visit(n: Node, parent?: Node) {
+    let factories: Node[] | undefined;
+    function visit(n: Node, parent?: Node, preparing = false) {
+      if (
+        file === preparationConfig &&
+        (ts.isPropertyAssignment(n) || ts.isMethodDeclaration(n)) &&
+        (ts.isIdentifier(n.name) || ts.isStringLiteralLike(n.name)) &&
+        n.name.text === 'beforeSnapshot' &&
+        (ts.isMethodDeclaration(n) ||
+          ts.isArrowFunction(n.initializer) ||
+          ts.isFunctionExpression(n.initializer))
+      )
+        preparing = true;
       if (ts.isImportClause(n)) return;
-      // Literal testMatch entries declare the test inventory. They do not
-      // import a test into setup. Actual imports and reads remain edges.
+      // Jest testMatch and the active Testfold config's files declare
+      // inventory. Actual imports and reads remain edges.
       if (
         global &&
         ts.isPropertyAssignment(n) &&
         (ts.isIdentifier(n.name) || ts.isStringLiteralLike(n.name)) &&
-        n.name.text === 'testMatch' &&
+        (n.name.text === 'testMatch' || (file === config?.file && n.name.text === 'files')) &&
         ts.isArrayLiteralExpression(n.initializer)
       )
         for (const pattern of n.initializer.elements)
@@ -436,13 +555,15 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
         member === 'process'
       )
         environmentNodes.push(n);
-      if ((ts.isCallExpression(n) || ts.isNewExpression(n)) && ts.isIdentifier(n.expression)) {
-        const callee = n.expression.text;
-        if (callee === 'createRequire') opaque.add(file);
-      }
+      if (
+        (ts.isCallExpression(n) || ts.isNewExpression(n)) &&
+        ts.isIdentifier(n.expression) &&
+        n.expression.text === 'createRequire'
+      )
+        (factories ??= []).push(n);
       if (
         global &&
-        !file.startsWith('test-runner.config.') &&
+        !isRunnerConfig(file) &&
         ts.isStringLiteralLike(n) &&
         !typeSpecifiers.has(n) &&
         !inventoryPatterns.has(n)
@@ -459,10 +580,13 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
         ts.isShorthandPropertyAssignment(n) ||
         ts.isMethodDeclaration(n)
           ? n.name.getText(ast).replace(/['"]/g, '')
-          : global && ts.isIdentifier(n)
-            ? n.text
-            : undefined;
-      if (key && sharedKey(key)) {
+          : undefined;
+      const builtInEnvironment =
+        key === 'testEnvironment' &&
+        ts.isPropertyAssignment(n) &&
+        ts.isStringLiteralLike(n.initializer) &&
+        n.initializer.text === 'node';
+      if (key && sharedKey(key) && !builtInEnvironment) {
         settings[file] ??= key;
         unknown.push('settings:' + file);
       }
@@ -492,11 +616,28 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
         (n.expression.kind === ts.SyntaxKind.ImportKeyword ||
           (ts.isIdentifier(n.expression) && n.expression.text === 'require'))
       ) {
-        add(n.arguments[0], n.expression.kind !== ts.SyntaxKind.ImportKeyword);
+        // The CLI observes literal local imports in preparation before it
+        // snapshots. A branch for a different suite need not load at all.
+        const arg = n.arguments[0];
+        if (
+          !preparing ||
+          n.expression.kind !== ts.SyntaxKind.ImportKeyword ||
+          !arg ||
+          !ts.isStringLiteralLike(arg) ||
+          !arg.text.startsWith('.')
+        )
+          add(
+            arg,
+            n.expression.kind !== ts.SyntaxKind.ImportKeyword,
+            false,
+            false,
+            n.expression.kind === ts.SyntaxKind.ImportKeyword && n.arguments.length === 1,
+          );
       }
-      ts.forEachChild(n, (child) => visit(child, n));
+      ts.forEachChild(n, (child) => visit(child, n, preparing));
     }
     visit(ast);
+    if (factories?.some((n) => !factoryCalls?.has(n))) opaque.add(file);
     (scan ??= environmentScan(ts, envReads)).add(
       ast,
       file,
@@ -507,6 +648,10 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
     const erased = [...types].filter((f) => !imports.has(f));
     if (erased.length) typeOnly[file] = erased;
     edges[file] = [...imports, ...erased];
+    if (candidates && !opaque.has(file)) {
+      const parsed = shape(ts, ast, file);
+      if (parsed) shapes[file] = parsed;
+    }
   }
   scan?.flush();
   return {
@@ -514,6 +659,7 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
     edges,
     unknown: [...new Set(unknown)],
     base: baseFiles,
+    shapes,
     settings,
     opaque: [...opaque],
     nativeRequests: [...nativeRequests],
@@ -526,19 +672,34 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
   };
 }
 
+export interface CaseReads {
+  keys: string[];
+  files: string[];
+}
 export interface Index {
+  serviceRevision?: string;
+  serviceSources?: string[];
+  served?: string[];
+  observationGaps?: Record<string, import('../instrumentation/case-inputs.js').ObservationGap[]>;
+  caseReads?: Record<
+    string,
+    { shared: CaseReads; tests: Record<string, CaseReads>; deferred?: DeferredImport[] }
+  >;
+  calls?: Trace;
   vitest?: ViteGraph;
   missingViteGraph?: boolean;
   unresolvedRead?: string;
   unresolvedReads?: string[];
   incompleteJournal?: boolean;
   children?: Record<string, string[]>;
+  watches?: Record<string, string[]>;
   resolutions?: Record<string, Record<string, string[]>>;
   jestSetup?: string[];
   inputs: Inputs;
   environment: string;
   configuration: string;
   variables?: string[];
+  observedValues?: Record<string, string>;
   tests: Check[];
   reads: Record<string, string[]>;
   hits: Record<string, string[]>;
@@ -584,7 +745,7 @@ export function environmentScope(
   for (const file of Object.keys(inputs.files)) {
     if (
       (!explicit && engine === 'jest' && /^jest\.config\./.test(file)) ||
-      (!runnerConfig && file.startsWith('test-runner.config.')) ||
+      (!runnerConfig && isRunnerConfig(file)) ||
       policy.inputs?.some((p) => declaredMatch(file, p)) ||
       policy.rules?.some((rule) => ruleMatches(file, rule.input))
     )
@@ -597,10 +758,13 @@ export function environmentScope(
   }
   const roots = new Set([...tests, ...shared, ...Object.keys(vite?.edges ?? {})]);
   const parents = new Map<string, Set<string>>();
+  const children = new Map<string, Set<string>>();
   function edge(from: string, to: string) {
     roots.add(to);
     const links = parents.get(to) ?? new Set<string>();
     links.add(from);
+    if (!children.has(from)) children.set(from, new Set());
+    children.get(from)!.add(to);
     parents.set(to, links);
   }
   for (const t of state.tests) for (const file of state.hits[t.id] ?? []) edge(t.file, file);
@@ -624,15 +788,71 @@ export function environmentScope(
     ]),
   );
   const gaps = new Set<string>();
+  const deferred = new Map<string, Map<string, Map<string, string>>>();
+  if (engine === 'jest' && !state.incompleteJournal) {
+    for (const [owner, reads] of Object.entries(state.caseReads ?? {})) {
+      for (const [file, id, target] of reads.deferred ?? []) {
+        if (!Object.hasOwn(inputs.files, target)) continue;
+        if (!deferred.has(file)) deferred.set(file, new Map());
+        const requests = deferred.get(file)!;
+        if (!requests.has(id)) requests.set(id, new Map());
+        const targets = requests.get(id)!;
+        targets.set(owner, targets.has(owner) ? '' : target);
+      }
+    }
+  }
+  const candidates = new Set<string>();
+  const verified = new Set<ModuleRequest>();
+  // Fixed loaders require the same tree. For deferred lookups, reconsider
+  // existing data files only after all possible readers are known.
+  function dataEdits(previous: Inputs) {
+    if (inputs.base.length) return false;
+    if (inputs === previous) return [];
+    const before = previous.files;
+    const paths = Object.keys(inputs.files);
+    if (paths.length !== Object.keys(before).length) return false;
+    const edits: string[] = [];
+    for (const path of paths) {
+      if (!Object.hasOwn(before, path)) return false;
+      if (before[path] === inputs.files[path]) continue;
+      if (
+        path.endsWith('/') ||
+        source.test(path) ||
+        globalInput.test(path) ||
+        /\.jsonc?$/i.test(path)
+      )
+        return false;
+      edits.push(path);
+    }
+    return edits;
+  }
+  let edits: string[] | false | undefined;
   for (const file of roots) {
     if (file === './') continue;
     const observed = engine === 'jest' ? state.resolutions?.[file] : undefined;
+    const fixed = inputs.requests?.[file]?.filter((r) => r.kind === fixedLoader);
+    const lazy = engine === 'jest' && inputs.requests?.[file]?.some((r) => r.literal);
+    if (((fixed?.length && observed) || lazy) && !opaque.has(file)) {
+      edits ??= dataEdits(state.inputs);
+      if (edits && !edits.length && fixed && observed) {
+        for (const request of fixed) {
+          const { id, target } = request;
+          const paths = observed[id];
+          if (
+            target &&
+            paths?.length === 1 &&
+            paths[0] === target &&
+            state.reads[target]?.includes(file)
+          )
+            verified.add(request);
+        }
+      }
+    }
     // Keep type dependencies for source edits. An explicit import type
     // cannot execute module code, so it needs no runtime resolution.
     const resolved = graphs.every((graph) => {
       const names = graph.requests?.[file];
       return (
-        graph.files[file] === state.inputs.files[file] &&
         !!names?.length &&
         names.every(({ id, kind }) => kind === 'Type-only import' || observed?.[id]?.length === 1)
       );
@@ -640,11 +860,27 @@ export function environmentScope(
     if (
       !Object.hasOwn(inputs.files, file) ||
       opaque.has(file) ||
+      fixed?.some((request) => !verified.has(request)) ||
       (unresolved.has(file) && !resolved && !(vite && Object.hasOwn(vite.edges, file)))
     )
       gaps.add(file);
     if (observed)
       for (const paths of Object.values(observed)) for (const dep of paths) edge(file, dep);
+    // A lookup is a possible edge, never a witnessed load. Keep the gap
+    // until ownership has been computed over the entire graph.
+    const lookups = deferred.get(file);
+    if (
+      edits &&
+      lazy &&
+      gaps.has(file) &&
+      !opaque.has(file) &&
+      !inputs.nativeRequests?.includes(file) &&
+      inputs.requests?.[file]?.every((r) => r.literal && !observed?.[r.id]?.length)
+    ) {
+      candidates.add(file);
+      for (const targets of lookups?.values() ?? [])
+        for (const target of targets.values()) if (target) edge(file, target);
+    }
     for (const graph of graphs)
       if (Object.hasOwn(graph.edges, file))
         for (const dep of graph.edges[file] ?? [])
@@ -652,9 +888,13 @@ export function environmentScope(
     if (vite && Object.hasOwn(vite.edges, file))
       for (const dep of vite.edges[file] ?? []) edge(file, dep);
   }
+  // A known caller cannot vouch for a second reader with no path to any
+  // suite root. Mark detached readers before traversing their dependencies.
+  const reached = new Set([...tests, ...shared]);
+  for (const parent of reached) for (const child of children.get(parent) ?? []) reached.add(child);
   // Resolve only requested inputs. A shared path takes precedence over a
   // known test reader, even when both routes point at the same dependency.
-  function ownership(file: string) {
+  function ownership(file: string, changed?: Set<string>) {
     const seen = new Set([file]);
     const owners: string[] = [];
     const sharedBy: string[] = [];
@@ -663,13 +903,130 @@ export function environmentScope(
       if (shared.has(f)) sharedBy.push(f);
       for (const parent of parents.get(f) ?? []) seen.add(parent);
     }
-    const scope = sharedBy.length ? 'suite' : !owners.length ? 'unknown' : 'files';
+    const scope = sharedBy.length
+      ? 'suite'
+      : !owners.length || [...seen].some((f) => !reached.has(f) || changed?.has(f))
+        ? 'unknown'
+        : 'files';
     return { scope, owners, sharedBy: sharedBy.length ? sharedBy : undefined } as const;
   }
-  return { roots, uncertain: gaps.values().next().value, gaps, ownership };
+  const isolated = (engine === 'jest' || !!vite?.isolated) && policy.unit !== 'command';
+  const incomplete = new Set(
+    state.tests
+      .filter(
+        (t) =>
+          t.status !== 'passed' ||
+          t.attempts.length !== 1 ||
+          !state.caseReads?.[t.file]?.tests[t.id],
+      )
+      .map((t) => t.file),
+  );
+  const unconfirmed = new Map<string, string[]>();
+  if (
+    isolated &&
+    candidates.size &&
+    edits &&
+    edits.every(
+      (path) =>
+        !roots.has(path) &&
+        !graphs.some((graph) =>
+          Object.values(graph.typeOnly ?? {}).some((deps) => deps.includes(path)),
+        ),
+    )
+  ) {
+    for (const file of candidates) {
+      const { scope, owners } = ownership(file);
+      const lookups = inputs.requests![file]!.map((r) => deferred.get(file)?.get(r.id));
+      // Never borrow a sibling's lookup. Disagreement invalidates the
+      // whole group, while a missing record only invalidates its owner.
+      const missing =
+        scope !== 'files' ||
+        lookups.some((targets) => !targets || new Set(targets.values()).size !== 1)
+          ? owners
+          : owners.filter(
+              (owner) => incomplete.has(owner) || lookups.some((targets) => !targets?.get(owner)),
+            );
+      if (scope !== 'files' || missing.length) unconfirmed.set(file, missing);
+      else gaps.delete(file);
+    }
+  }
+  const gapOwners = new Set<string>();
+  const localGaps =
+    isolated &&
+    [...gaps].every((file) => {
+      const reader = ownership(file);
+      if (reader.scope !== 'files') return false;
+      for (const path of unconfirmed.get(file) ?? reader.owners) gapOwners.add(path);
+      return true;
+    });
+  // Child launches are recorded separately by the preloaded worker.
+  // An import alone is insufficient evidence that a process executed.
+  const untrackedReaders = new Map<string, string[]>();
+  function untracked(file: string, kind?: string) {
+    if (kind === 'Computed process environment key') return untrackedReaders.get(file);
+    if (kind !== 'Execution API: node:child_process' && kind !== 'Execution API: child_process')
+      return;
+    if (!isolated || !localGaps || state?.incompleteJournal) return;
+    const reader = ownership(file);
+    if (reader.scope !== 'files') return;
+    return reader.owners.filter((owner) => incomplete.has(owner));
+  }
+  return {
+    roots,
+    untracked,
+    verified,
+    untrackedReaders,
+    changedReaders: new Set<string>(),
+    compilerOwners: new Map<string, string[]>(),
+    uncertain: gaps.values().next().value,
+    gaps,
+    ownership,
+    isolated,
+    localGaps,
+    gapOwners,
+    unconfirmed,
+  };
 }
 
 export const journalFailure = 'Incomplete read journal';
+
+// Keep every possible reader of an unresolved nested preset in the run.
+// The graph unites previous and current edges. A changed path on the way
+// to a reader cannot establish that the set of consumers stayed the same.
+function compilerConsumers(
+  file: string,
+  scope: NonNullable<ReturnType<typeof environmentScope>>,
+  dirty: Set<string>,
+  before: Inputs,
+  inputs: Inputs,
+) {
+  const directory = file.slice(0, file.lastIndexOf('/') + 1);
+  if (
+    !directory ||
+    !scope.localGaps ||
+    dirty.has(file) ||
+    !before.unknown.includes(file) ||
+    !inputs.unknown.includes(file)
+  )
+    return;
+  // A sibling compiler may inherit the preset outside this directory.
+  if (
+    [before, inputs].some((graph) =>
+      Object.entries(graph.edges).some(
+        ([path, deps]) => compilerConfig.test(path) && deps.includes(file),
+      ),
+    )
+  )
+    return;
+  const owners = new Set<string>();
+  for (const path of scope.roots) {
+    if (path !== file && !(path.startsWith(directory) && source.test(path))) continue;
+    const readers = scope.ownership(path, dirty);
+    if (readers.scope !== 'files') return;
+    for (const owner of readers.owners) owners.add(owner);
+  }
+  return owners.size ? owners : undefined;
+}
 
 export interface Plan {
   reason: string;
@@ -685,6 +1042,23 @@ export const full = (reason: string, cause?: Plan['cause']): Plan => ({
   reused: 0,
   skipped: 0,
 });
+export function handlerImports(state: Index, inputs: Inputs, file: string) {
+  if (!state.serviceRevision || !state.served?.includes(file)) return;
+  const before = state.inputs;
+  const prior = before.requests?.[file];
+  const current = inputs.requests?.[file];
+  if (
+    prior?.length &&
+    current?.length === prior.length &&
+    ![inputs, before].some((g) => g.opaque?.includes(file) || g.nativeRequests?.includes(file)) &&
+    current.every(
+      (req, i) => req.staticImport === prior[i]?.staticImport && req.id === prior[i]?.id,
+    )
+  )
+    return current.every((req) => req.staticImport) ? 'static' : 'pending';
+  return undefined;
+}
+
 export function choose(
   state: Index | undefined,
   inputs: Inputs,
@@ -693,6 +1067,7 @@ export function choose(
   isolatedTests?: string,
   runnerConfig?: string,
   dynamic?: Plan['cause'],
+  scope?: ReturnType<typeof environmentScope>,
 ): Plan {
   for (const graph of [inputs, state?.inputs])
     if (graph?.unknown.includes('*'))
@@ -704,7 +1079,13 @@ export function choose(
   if (state.configuration !== current.configuration)
     return full('Configuration or runtime changed');
   if (state.incompleteJournal) return full(journalFailure);
-  if (dynamic) return full('Dynamic environment access', dynamic);
+  if (dynamic)
+    return full(
+      dynamic.setting === 'Observed child process' ? dynamic.setting : 'Dynamic environment access',
+      dynamic,
+    );
+  if (current !== state && state.watches) return full('Active filesystem watcher');
+  if (current !== state && scope?.changedReaders.size) return full('Observed environment changed');
   if (state.environment !== current.environment) return full('Declared environment changed');
   const missing = state.tests.find((t) => !Object.hasOwn(inputs.files, t.file));
   if (missing) return full('Test file removed', { file: missing.file });
@@ -724,12 +1105,29 @@ export function choose(
     return full('Failed, skipped or unfinished command');
   const vite = state.vitest;
   for (const f of inputs.base) dirty.add(f);
+  // Directory permissions also affect readers of every descendant.
+  const directory = [...dirty].find((f) => f.endsWith('/'));
+  if (directory) return full('Directory changed', { file: directory });
   const rediscover = new Set<string>(state.pendingFiles);
   const chosen = new Set([
     ...state.pending,
     ...state.tests.filter((t) => t.status === 'failed').map((t) => t.id),
   ]);
+  // Files in a shared worker can communicate through cached module state.
+  // A reader of the value need not import the file that initialized it.
+  if (vite && !vite.isolated && (dirty.size || chosen.size || rediscover.size))
+    return full('Vitest files share a worker context');
+  let cause: Plan['cause'];
   const reasons = chosen.size ? ['failed or unfinished'] : [];
+  if (scope?.unconfirmed.size) {
+    if (!scope.localGaps) return full('Incomplete dependency graph');
+    for (const check of state.tests) {
+      if (!scope.gapOwners.has(check.file)) continue;
+      chosen.add(check.id);
+      rediscover.add(check.file);
+    }
+    reasons.push('Incomplete dependency graph');
+  }
   if (state.missingViteGraph) return full('Incomplete Vitest dependency graph');
   if (state.unresolvedRead)
     return full('Unresolved filesystem read', { file: state.unresolvedRead });
@@ -764,8 +1162,22 @@ export function choose(
         if (!graph.unknown.includes('shared-config')) continue;
         // A command opts into declaring all its inputs. Stable resolver
         // settings cannot by themselves invalidate an unrelated edit.
-        if (command && !Object.values(graph.settings ?? {}).includes('invalid JSON')) continue;
-        const file = Object.keys(graph.settings ?? {}).find((f) => /\.jsonc?$/i.test(f));
+        if (
+          (command || scope?.isolated) &&
+          !Object.values(graph.settings ?? {}).includes('invalid JSON') &&
+          !Object.keys(graph.settings ?? {}).some((path) => dirty.has(path))
+        )
+          continue;
+        // Report the owning compiler config when a command inherits a changed preset.
+        if (command && !Object.values(graph.settings ?? {}).includes('invalid JSON')) {
+          for (const [file, presets] of Object.entries(graph.edges)) {
+            if (!compilerConfig.test(file)) continue;
+            const dependency = presets.find((preset) => dirty.has(preset));
+            if (dependency) return full('Compiler configuration changed', { file, dependency });
+          }
+        }
+        const configs = Object.keys(graph.settings ?? {}).filter((f) => /\.jsonc?$/i.test(f));
+        const file = configs.find((f) => dirty.has(f)) ?? configs[0];
         return full(
           'Shared setup or custom resolution',
           file ? { file, setting: graph.settings?.[file] } : undefined,
@@ -775,11 +1187,14 @@ export function choose(
       const reach = new Map<string, Set<string>>();
       function expand(seen: Set<string>) {
         for (const f of seen) {
+          if (scope && state?.resolutions && Object.hasOwn(state.resolutions, f))
+            for (const paths of Object.values(state.resolutions[f]!))
+              for (const dep of paths) seen.add(dep);
           if (vite && Object.hasOwn(vite.edges, f)) for (const dep of vite.edges[f]!) seen.add(dep);
           for (const graph of [before, inputs])
             if (Object.hasOwn(graph.edges, f))
               for (const dep of graph.edges[f] ?? []) {
-                if (vite && graph.typeOnly?.[f]?.includes(dep)) continue;
+                if ((vite || scope?.isolated) && graph.typeOnly?.[f]?.includes(dep)) continue;
                 seen.add(dep);
               }
         }
@@ -807,20 +1222,35 @@ export function choose(
       const tests = new Set(state.tests.map((t) => t.file));
       const roots = state.tests.map((t) => [t.file, ...(state.hits[t.id] ?? [])].map(closure));
       const traversed = new Set<string>();
-      for (const members of reach.values()) for (const file of members) traversed.add(file);
+      if (!vite && !scope?.isolated && !command)
+        for (const members of reach.values()) for (const file of members) traversed.add(file);
       // Compiler presets can have arbitrary names. Their recorded edges
       // outrank independence even when there is no Vite project.
-      if (vite || command || policy.independent?.length) {
+      if (scope?.isolated || vite || command || policy.independent?.length) {
         for (const file of Object.keys(inputs.files).filter((f) => compilerConfig.test(f))) {
           // A sibling application can inherit an unavailable compiler preset.
           // Only ancestor configs of Vite inputs can affect their transforms.
           const directory = file.slice(0, file.lastIndexOf('/') + 1);
           if (
             (inputs.unknown.includes(file) || before.unknown.includes(file)) &&
-            (!vite ||
-              [...Object.keys(vite.edges), ...vite.config].some((f) => f.startsWith(directory)))
-          )
-            return full('Unresolved compiler configuration', { file });
+            (!vite && scope?.isolated
+              ? [...scope.roots].some((f) => source.test(f) && f.startsWith(directory))
+              : !vite ||
+                [...Object.keys(vite.edges), ...vite.config].some((f) => f.startsWith(directory)))
+          ) {
+            const owners =
+              !vite && !command && scope?.isolated
+                ? compilerConsumers(file, scope, dirty, before, inputs)
+                : undefined;
+            if (!owners || !scope) return full('Unresolved compiler configuration', { file });
+            scope.compilerOwners.set(file, [...owners]);
+            for (const test of state.tests) {
+              if (!owners.has(test.file)) continue;
+              chosen.add(test.id);
+              rediscover.add(test.file);
+            }
+            reasons.push('Unresolved compiler configuration: ' + file);
+          }
           const dependency = [...dirty].find((changed) => closure(file).has(changed));
           if (dependency) return full('Compiler configuration changed', { file, dependency });
         }
@@ -842,13 +1272,32 @@ export function choose(
       const globals = Object.keys(inputs.files).filter(
         (f) =>
           (vite
-            ? !runnerConfig && f.startsWith('test-runner.config.')
-            : globalInput.test(f) || (!command && !traversed.has(f))) &&
+            ? !runnerConfig && isRunnerConfig(f)
+            : scope?.isolated
+              ? scope.roots.has(f) && scope.ownership(f).scope === 'suite'
+              : globalInput.test(f) || (!command && !traversed.has(f))) &&
           source.test(f) &&
           !tests.has(f) &&
           !/(test|spec)\.[cm]?[jt]sx?$/.test(f),
       );
       const unresolved = new Set([...before.unknown, ...inputs.unknown]);
+      // A handler that actually ran loaded its static imports in the
+      // verified service image. Only handler edits may use this evidence.
+      // Local edges and shared reads still take precedence.
+      const served = new Set(state.served);
+      const pendingHandlers = new Set<string>();
+      if (policy.coverage && state.serviceRevision && [...dirty].every((f) => served.has(f))) {
+        for (const file of served) {
+          const kind = handlerImports(state, inputs, file);
+          if (kind === 'static') unresolved.delete(file);
+          if (kind === 'pending') pendingHandlers.add(file);
+        }
+      }
+      if (scope?.isolated && !vite) {
+        // The actual Jest resolver already attested these imports, including
+        // mapper order. Never extend that proof to an unobserved request.
+        for (const file of scope.roots) if (!scope.gaps.has(file)) unresolved.delete(file);
+      }
       // Testfold loads its own config outside Vite. A helper can feed a hook
       // and also be imported by a single test. The hook affects the suite.
       if (runnerConfig) {
@@ -889,8 +1338,25 @@ export function choose(
         const dep = [...declared].find((f) => unresolved.has(f));
         if (dep) return full('Unresolved suite input', { file: dep });
       }
-      const setting = [...unresolved].find((x) => x.startsWith('settings:'));
-      if (setting && !command) {
+      const setting = [...unresolved].find((x) => {
+        if (!x.startsWith('settings:')) return false;
+        const path = x.slice('settings:'.length);
+        // Data in tests can have fields such as paths or alias. Only a
+        // configuration or a module it loads can set framework options.
+        return (
+          protectedInput.test(path) ||
+          scope?.ownership(path).scope === 'suite' ||
+          globals.some((root) => protectedInput.test(root) && closure(root).has(path))
+        );
+      });
+      if (
+        setting &&
+        !command &&
+        (!scope?.isolated ||
+          dirty.has(setting.slice('settings:'.length)) ||
+          !scope.localGaps ||
+          [...dirty].some((f) => closure(setting.slice('settings:'.length)).has(f)))
+      ) {
         const file = setting.slice('settings:'.length);
         return full('Shared framework settings', {
           file,
@@ -911,11 +1377,38 @@ export function choose(
         const dependency = [...dirty].find((changed) => closure(file).has(changed));
         if (dependency) return full('Global dependency changed', { file, dependency });
       }
+      if (scope?.localGaps)
+        for (const test of state.tests) {
+          if (scope.gapOwners.has(test.file)) {
+            rediscover.add(test.file);
+            chosen.add(test.id);
+          }
+        }
       for (const [i, groups] of roots.entries()) {
         for (const group of groups) {
-          const dependency = [...unresolved].find((f) => group.has(f));
-          if (dependency)
-            return full('Unresolved dependency', { file: state.tests[i]!.file, dependency });
+          // A deferred import can still depend on the edit. Rerun every
+          // observed caller of that handler, never an unrelated client.
+          if (
+            pendingHandlers.size &&
+            [...pendingHandlers].some(
+              (f) => group.has(f) && state.hits[state.tests[i]!.id]?.includes(f),
+            )
+          )
+            chosen.add(state.tests[i]!.id);
+          const file = state.tests[i]!.file;
+          const dependency = [...unresolved].find(
+            (f) =>
+              group.has(f) &&
+              // A sibling's missing lookup does not invalidate this owner's proof.
+              (!scope?.localGaps || scope.unconfirmed.get(f)?.includes(file) !== false) &&
+              !(pendingHandlers.has(f) && state.hits[state.tests[i]!.id]?.includes(f)),
+          );
+          if (!dependency) continue;
+          if (!scope?.localGaps || scope.ownership(dependency).scope !== 'files')
+            return full('Unresolved dependency', { file, dependency });
+          cause ??= { file, dependency };
+          chosen.add(state.tests[i]!.id);
+          rediscover.add(file);
         }
       }
       for (const file of dirty) {
@@ -930,7 +1423,7 @@ export function choose(
           !Object.hasOwn(before.files, file) ||
           !Object.hasOwn(inputs.files, file) ||
           ((globalInput.test(file) || tests.has(file)) &&
-            !(vite && tests.has(file)) &&
+            !((vite || scope?.isolated) && tests.has(file)) &&
             !independent)
         )
           return full('Inventory or global input: ' + file, { file });
@@ -940,6 +1433,17 @@ export function choose(
           const consumers = roots.flatMap((groups, i) =>
             groups.some((set) => set.has(owner)) ? [i] : [],
           );
+          if (!consumers.length && owner && scope?.isolated) {
+            // A child can load a helper without a static import from a test.
+            // Follow its verified launch and filesystem readers as well.
+            const ancestry = scope.ownership(owner);
+            if (ancestry.scope === 'files') {
+              const files = new Set(ancestry.owners);
+              state.tests.forEach((test, i) => {
+                if (files.has(test.file)) consumers.push(i);
+              });
+            }
+          }
           if (!consumers.length) return full('Shared filesystem read: ' + file, { file });
           for (const i of consumers) runtime.add(i);
         }
@@ -951,6 +1455,29 @@ export function choose(
               (rule) => ruleMatches(file, rule.input) && ruleMatches(t.file, rule.tests),
             ),
         );
+        if (
+          !matched.length &&
+          scope?.isolated &&
+          scope.localGaps &&
+          !scope.roots.has(file) &&
+          (!source.test(file) ||
+            (!vite &&
+              ![before, inputs].some((graph) =>
+                Object.values(graph.typeOnly ?? {}).some((deps) => deps.includes(file)),
+              ))) &&
+          !globalInput.test(file) &&
+          !policy.inputs?.length &&
+          !policy.independent?.length &&
+          // The refinement pass already includes all confirmed child owners.
+          // The primary pass must still treat their hidden inputs as unknown.
+          (!state.children || current === state) &&
+          !inputs.sharedChild &&
+          !before.sharedChild &&
+          !independent
+        ) {
+          reasons.push('No project reader: ' + file);
+          continue;
+        }
         if (!matched.length && independent) {
           reasons.push('Independent input: ' + file);
           continue;
@@ -977,6 +1504,7 @@ export function choose(
   return {
     selected,
     rediscover: [...rediscover],
+    cause,
     reason: reasons.join(', ') || 'Inputs unchanged',
     reused: state.tests.filter((t) => t.status === 'passed' && !selected.includes(t)).length,
     skipped: state.tests.filter((t) => t.status === 'skipped' && !selected.includes(t)).length,
@@ -996,4 +1524,20 @@ export function withGroups(all: Check[], ids: Set<string>, policy: Policy) {
   return all.filter(
     (t) => ids.has(t.id) || (groups.has(t.file) && (t.status !== 'skipped' || t.blocked)),
   );
+}
+
+// Only a certified loader site can be discharged. Keep every other dynamic
+// read in that file, including reads from newly reached code.
+export function dynamicSites(
+  inputs: Inputs,
+  file: string,
+  scope: ReturnType<typeof environmentScope>,
+) {
+  const sites = inputs.dynamicSites?.[file]?.filter(
+    (site) => scope?.untracked(file, site.kind)?.length !== 0,
+  );
+  const pending = inputs.requests?.[file]?.filter(
+    (r) => r.kind === fixedLoader && !scope?.verified.has(r),
+  );
+  return pending?.length ? [...(sites ?? []), ...pending] : sites;
 }

@@ -153,15 +153,30 @@ jobs:
             }
           ' "${manifest}" "${version}" "git+https://github.com/${GITHUB_REPOSITORY}.git"
 
-          if existing_response="$(npm view "testfold@${version}" dist.tarball --json 2>/dev/null)"; then
+          # Only a successful registry query can authorize a new publication.
+          versions="$(npm view testfold versions --json --prefer-online)"
+          # shellcheck disable=SC2016
+          existing="$(node -e '
+            const versions = JSON.parse(process.argv[1]);
+            if (!Array.isArray(versions) || !versions.length ||
+                !versions.every(v => typeof v === "string" && /^\d+\.\d+\.\d+([+-].+)?$/.test(v))) {
+              throw new Error("registry version list is invalid");
+            }
+            process.stdout.write(versions.includes(process.argv[2]) ? "yes" : "no");
+          ' "${versions}" "${version}")"
+          if [[ "${existing}" = yes ]]; then
+            existing_response="$(npm view "testfold@${version}" dist.tarball --json --prefer-online)"
             registry_url="$(parse_registry_url "${existing_response}")"
             registry_tarball="${RUNNER_TEMP}/registry-preflight.tgz"
             curl --fail --location --proto '=https' --tlsv1.2 --output "${registry_tarball}" "${registry_url}"
             registry_sha256="$(shasum -a 256 "${registry_tarball}" | cut -d ' ' -f 1)"
             test "${registry_sha256}" = "${expected_sha256}"
             echo "testfold@${version} already contains the accepted bytes; skipping"
-          else
+          elif [[ "${existing}" = no ]]; then
             npm publish --access public "${tarball}"
+          else
+            echo "registry version check was inconclusive" >&2
+            exit 1
           fi
 
           registry_response=""

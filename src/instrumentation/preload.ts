@@ -1,3 +1,4 @@
+import { inputsKey, workerInputs } from './case-inputs.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { appendFileSync, writeFileSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
@@ -7,6 +8,8 @@ import { observeJest } from './jest.js';
 import { watchReads } from './reads.js';
 
 const directory = process.env.TESTFOLD_READ_EVENTS;
+const tag = /^testfold-v1:(\d+):([0-9a-f-]{36})$/.exec(process.env.TESTFOLD_PARENT_LAUNCH ?? '');
+if (tag) delete process.env.TESTFOLD_PARENT_LAUNCH;
 const root = process.env.TESTFOLD_READ_ROOT;
 const ignored = process.env.TESTFOLD_READ_IGNORE;
 const here = fileURLToPath(new URL('.', import.meta.url));
@@ -34,6 +37,7 @@ function caller(cwd: string, event: { kind: string }) {
     )
   )
     return undefined;
+  let resolvingSource = false;
   for (const frame of stack) {
     const match = frame.match(
       /(?:\(|at (?:async )?)((?:file:\/\/|[A-Za-z]:[\\/]|\/).+?):\d+:\d+\)?$/,
@@ -64,18 +68,36 @@ function caller(cwd: string, event: { kind: string }) {
       !frames.size &&
       event.kind === 'file' &&
       ((normalized.includes('/node_modules/jest-runner/') && frame.includes('runTestInternal ')) ||
+        (resolvingSource &&
+          normalized.includes('/node_modules/@jest/transform/') &&
+          frame.includes('ScriptTransformer.transformSource ')) ||
         (normalized.includes('/node_modules/jest-runtime/') &&
           frame.includes('FileCache.readFile')))
     ) {
       event.kind = 'jest-module';
     }
+    // Jest canonicalizes the source before transforming it. Associate that
+    // probe with its module importer, just like the subsequent source read.
+    resolvingSource =
+      normalized.includes('/node_modules/jest-util/') && frame.includes('tryRealpath ');
     if (
       event.kind !== 'child' &&
       (normalized.includes('/node_modules/jest-haste-map/') ||
         (normalized.includes('/node_modules/vitest/dist/') &&
           (frame.includes('ModuleTransformService.readFileConcurrently ') ||
             frame.includes('getSpecificationsOptions ') ||
-            frame.includes('getSpecificationDocblock '))) ||
+            frame.includes('TestRun.getExternalSourceMap ') ||
+            // Older Vitest versions inline the same diagnostic in error parsing.
+            (frame.includes('Object.getSourceMap ') &&
+              stack.some(
+                (line) =>
+                  line.includes('parseErrorStacktrace ') &&
+                  line.replaceAll('\\', '/').includes('/node_modules/vitest/dist/'),
+              )) ||
+            frame.includes('getSpecificationDocblock ') ||
+            frame.includes('getFileSizes ') ||
+            frame.includes('FilesStatsCache.updateStats ') ||
+            frame.includes('readFileStats '))) ||
         (normalized.includes('/node_modules/vite/dist/') && frame.includes('loadAndTransform ')) ||
         /\/node_modules\/testfold\/(dist|src)\/instrumentation\/playwright\.[jt]s$/.test(
           normalized,
@@ -117,10 +139,19 @@ if (directory && root && ignored) {
         }
       }
     };
+    append(['process', String(process.pid), String(process.ppid), ...(tag ? tag.slice(1) : [])]);
+    const inputs = workerInputs(root, append);
+    Object.defineProperty(process, inputsKey, { value: inputs, configurable: true });
     const record = (kind: string, file: string) => {
       const event = { kind };
       const owner = caller(root, event);
-      if (owner) append([event.kind, file, ...owner]);
+      if (owner) {
+        if (owner.length && (kind === 'file' || kind === 'directory'))
+          inputs.read(kind === 'directory' ? file + '/' : file);
+        const test = inputs.testFile();
+        if (test && !owner.includes(test)) owner.push(test);
+        append([event.kind, file, ...owner]);
+      }
     };
     observeJest(
       root,
@@ -128,7 +159,7 @@ if (directory && root && ignored) {
       (file) => append(['setup', file]),
     );
     watchReads(resolve(root), record, ignored);
-    observeWorkerChildren(() => record('child', ''));
+    observeWorkerChildren((pid) => record('child', pid ? String(pid) : ''));
   } catch {
     try {
       writeFileSync(failed, '');

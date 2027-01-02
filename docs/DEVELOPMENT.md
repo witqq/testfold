@@ -116,7 +116,7 @@ npm install --save-dev testfold
 
 ### Configure suite output
 
-Create `test-runner.config.ts` in the project root. Keep the suites you use. These commands assume a POSIX shell.
+Create `testfold.config.ts` in the project root. Keep the suites you use. These commands assume a POSIX shell.
 
 ```typescript
 import type { Config } from 'testfold';

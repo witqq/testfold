@@ -171,7 +171,7 @@ try {
             if (fault === 'mount') rmSync(mount, { recursive: true });
             if (fault === 'hit') {
               const event = readdirSync(mount).find((f) =>
-                JSON.parse(readFileSync(join(mount, f))).files.includes('shared.ts'),
+                JSON.parse(readFileSync(join(mount, f))).files?.includes('shared.ts'),
               );
               assert(event);
               rmSync(join(mount, event));

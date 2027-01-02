@@ -1,8 +1,35 @@
 import type { SelectionCause, SelectionWarning } from '../config/types.js';
 import type { Policy } from './engine.js';
-import { type environmentScope, withGroups, type Index, type Inputs, type Plan } from './inputs.js';
+import {
+  choose,
+  handlerImports,
+  dynamicSites,
+  type environmentScope,
+  withGroups,
+  type Index,
+  type Inputs,
+  type Plan,
+} from './inputs.js';
 
 type Scope = ReturnType<typeof environmentScope>;
+// Plans describe the previous inventory. Do not carry an observation over
+// to a removed or rewritten test file, or present missing evidence as {}.
+export function reportedGaps(state?: Index, inputs = state?.inputs) {
+  if (!state?.tests.length || !inputs || state.incompleteJournal) return;
+  const gaps: NonNullable<Index['observationGaps']> = Object.create(null);
+  let complete = true;
+  for (const { file, id } of state.tests) {
+    if (!Object.hasOwn(inputs.files, file) || inputs.files[file] !== state.inputs.files[file]) {
+      complete = false;
+      continue;
+    }
+    const reasons = state.observationGaps?.[file];
+    if (reasons?.length && !gaps[file]) gaps[file] = [...new Set(reasons)];
+    if (!state.caseReads?.[file]?.tests[id]) complete = false;
+  }
+  return complete || Object.keys(gaps).length ? gaps : undefined;
+}
+
 type Evidence = {
   scope: Scope;
   state?: Index;
@@ -20,26 +47,72 @@ export function refineSelection(plan: Plan, evidence: Evidence) {
   const { scope, state, inputs, changed, required, automatic, policy, runnerConfig } = evidence;
   const causes: SelectionCause[] = [];
   const seen = new Set<string>();
-  const files = new Set<string>();
+  const files = new Set<string>(scope?.localGaps ? scope.gapOwners : []);
   let local =
     automatic &&
-    !!scope &&
-    !scope.uncertain &&
+    !!scope?.isolated &&
+    (!scope.uncertain || scope.localGaps) &&
     policy.unit !== 'command' &&
     !policy.external &&
     !state?.incomplete &&
     !state?.missingViteGraph;
   const ownership = new Map<string, ReturnType<NonNullable<Scope>['ownership']>>();
+  const coverageOwners = new Map<string, Set<string>>();
+  if (!scope && policy.coverage && state && !state.incomplete) {
+    for (const test of state.tests)
+      for (const file of state.hits[test.id] ?? []) {
+        if (!coverageOwners.has(file)) coverageOwners.set(file, new Set());
+        coverageOwners.get(file)!.add(test.file);
+      }
+  }
   function owners(file: string) {
-    if (!scope) return { scope: 'unknown' as const, owners: [] };
+    if (!scope) {
+      const files = coverageOwners.get(file);
+      if (files)
+        return {
+          scope:
+            inputs.shared?.includes(file) ||
+            state?.inputs.shared?.includes(file) ||
+            state?.reads[file]?.includes('')
+              ? ('suite' as const)
+              : ('files' as const),
+          owners: [...files],
+        };
+      return { scope: 'unknown' as const, owners: [] };
+    }
     if (!ownership.has(file)) ownership.set(file, scope.ownership(file));
     return ownership.get(file)!;
   }
+  // If the graph itself is unavailable, keep the inventory and read
+  // journal visible. Other project-wide candidates are not observed edges.
+  const known =
+    !scope && state
+      ? new Set([
+          ...state.tests.map((t) => t.file),
+          ...Object.keys(state.reads),
+          ...(state.jestSetup ?? []),
+          ...(state.vitest?.setup ?? []),
+          ...(state.vitest?.config ?? []),
+          ...(inputs.shared ?? []),
+          runnerConfig,
+        ])
+      : undefined;
   function add(c: SelectionCause, affectsEnvironment = false) {
-    if (affectsEnvironment) {
+    if (
+      affectsEnvironment &&
+      !(scope?.localGaps && c.file && !scope.roots.has(c.file) && c.source === 'environment')
+    ) {
       if (c.scope !== 'files' || !c.owners?.length) local = false;
       else for (const file of c.owners) files.add(file);
     }
+    if (
+      c.file &&
+      (c.source === 'environment' || c.source === 'import') &&
+      (scope
+        ? !scope.roots.has(c.file) && c.scope === 'unknown'
+        : known && !known.has(c.file) && c.scope === 'unknown')
+    )
+      c.potential = true;
     const key = JSON.stringify(c);
     if (!seen.has(key)) {
       seen.add(key);
@@ -80,7 +153,11 @@ export function refineSelection(plan: Plan, evidence: Evidence) {
       });
     if (dirty.size && graph && !state?.vitest && policy.unit !== 'command') {
       for (const [file, key] of Object.entries(graph.settings ?? {}))
-        if (graph.unknown.includes('settings:' + file) || graph.unknown.includes('shared-config'))
+        if (
+          plan.cause?.file === file &&
+          (plan.reason === 'Shared framework settings' ||
+            plan.reason === 'Shared setup or custom resolution')
+        )
           add({
             file,
             setting: key,
@@ -112,10 +189,18 @@ export function refineSelection(plan: Plan, evidence: Evidence) {
     add({ source: 'read', scope: 'unknown', reason: 'Incomplete Testfold reads' });
   for (const file of scope?.gaps ?? []) {
     const missing = inputs.requests?.[file]?.filter(
-      ({ id, kind }) =>
-        kind !== 'Type-only import' && state?.resolutions?.[file]?.[id]?.length !== 1,
+      (request) =>
+        request.kind !== 'Type-only import' &&
+        (request.target
+          ? !scope?.verified.has(request)
+          : state?.resolutions?.[file]?.[request.id]?.length !== 1),
     );
-    for (const site of missing?.length ? missing : [undefined])
+    const native =
+      inputs.dynamicSites?.[file]?.filter(
+        (site) => site.kind === 'Native addon via createRequire',
+      ) ?? [];
+    const pending = [...(missing ?? []), ...native];
+    for (const site of pending.length ? pending : [undefined])
       add({
         file,
         source: 'import',
@@ -123,12 +208,27 @@ export function refineSelection(plan: Plan, evidence: Evidence) {
         line: site?.line,
         setting: site?.kind,
         ...owners(file),
+        ...(scope?.unconfirmed.has(file) ? { owners: scope.unconfirmed.get(file) } : {}),
       });
   }
   if (state && !scope && (dirty.size || automatic))
     for (const file of new Set([...inputs.unknown, ...state.inputs.unknown]))
-      if (Object.hasOwn(inputs.files, file) || Object.hasOwn(state.inputs.files, file))
-        add({ file, source: 'import', scope: 'unknown', reason: 'Incomplete dependency graph' });
+      if (Object.hasOwn(inputs.files, file) || Object.hasOwn(state.inputs.files, file)) {
+        const service = policy.coverage && handlerImports(state, inputs, file);
+        if (service === 'static' && [...dirty].every((f) => state.served?.includes(f))) continue;
+        const sites =
+          service === 'pending'
+            ? inputs.requests?.[file]?.filter((r) => !r.staticImport)
+            : undefined;
+        for (const site of sites?.length ? sites : [undefined])
+          add({
+            file,
+            source: 'import',
+            reason: 'Incomplete dependency graph',
+            ...owners(file),
+            ...(site ? { line: site.line, setting: site.kind, potential: true } : {}),
+          });
+      }
   if (inputs.sharedChild || state?.inputs.sharedChild)
     add(
       { file: runnerConfig, source: 'process', reason: 'Observed child process', scope: 'suite' },
@@ -147,15 +247,51 @@ export function refineSelection(plan: Plan, evidence: Evidence) {
       automatic,
     );
   }
+  for (const file of scope?.changedReaders ?? [])
+    add(
+      {
+        file,
+        reason: 'Observed environment changed',
+        source: 'environment',
+        scope: 'files',
+        owners: [file],
+      },
+      true,
+    );
+  for (const [file, owners] of Object.entries(state?.watches ?? {})) {
+    add(
+      {
+        source: 'read',
+        file,
+        owners,
+        scope: owners.length && scope ? 'files' : 'unknown',
+        reason: 'Active filesystem watcher',
+      },
+      true,
+    );
+  }
   const matched = new Set<string>();
   const keys = new Set(changed);
   if (automatic && state)
     for (const [file, reads] of Object.entries(inputs.envReads ?? {})) {
       const outside = scope && !scope.roots.has(file);
       if (outside && !scope.uncertain) continue;
-      if (reads === null || inputs.dynamicSites?.[file]?.length) {
-        const sites = inputs.dynamicSites?.[file];
-        for (const site of sites?.length ? sites : [undefined])
+      const sites = dynamicSites(inputs, file, scope);
+      if (sites?.length ?? reads === null) {
+        for (const site of sites?.length ? sites : [undefined]) {
+          const pending = scope?.untracked(file, site?.kind);
+          // A framework setup can rule out narrowing entirely. Explain the
+          // worker records even when no subset of readers was certified.
+          for (const owner of pending ?? owners(file).owners ?? [])
+            for (const setting of state.observationGaps?.[owner] ?? [])
+              add({
+                file: owner,
+                owners: [owner],
+                source: 'history',
+                scope: 'files',
+                reason: 'Incomplete test observations',
+                setting,
+              });
           add(
             {
               file,
@@ -163,11 +299,12 @@ export function refineSelection(plan: Plan, evidence: Evidence) {
               source: 'environment',
               setting: site?.kind,
               line: site?.line || undefined,
-              dependency: outside ? scope.uncertain : undefined,
               ...owners(file),
+              ...(pending ? { owners: pending } : {}),
             },
             true,
           );
+        }
       }
       for (const key of reads ?? [])
         if (keys.has(key)) {
@@ -218,15 +355,29 @@ export function refineSelection(plan: Plan, evidence: Evidence) {
     add({ source: 'selection', reason: plan.reason, scope: 'suite' });
 
   // A local key change must rediscover the whole file: the key can alter
-  // the test inventory. On simultaneous edits keep the wider plan.
+  // the test inventory. File edits must independently pass all planner
+  // guards before we can union their owners with environment readers.
   if (
     state &&
     local &&
-    !dirty.size &&
     files.size &&
-    (plan.reason === 'Dynamic environment access' || plan.reason === 'Declared environment changed')
+    (plan.reason === 'Dynamic environment access' ||
+      plan.reason === 'Observed child process' ||
+      plan.reason === 'Active filesystem watcher' ||
+      plan.reason === 'Observed environment changed' ||
+      plan.reason === 'Declared environment changed')
   ) {
-    const ids = new Set(state.pending);
+    const edits = dirty.size
+      ? choose(state, inputs, state, policy, undefined, runnerConfig, undefined, scope)
+      : undefined;
+    if (edits && !edits.selected) {
+      // The edit blocked narrowing. Keep the environment evidence, but
+      // explain the decision that actually requires the entire suite.
+      add({ ...edits.cause, source: 'selection', scope: 'suite', reason: edits.reason });
+      return { plan: edits, causes, changes: dirty.size + changed.length };
+    }
+    for (const f of edits?.rediscover ?? []) files.add(f);
+    const ids = new Set([...state.pending, ...(edits?.selected ?? []).map((t) => t.id)]);
     for (const f of state.pendingFiles ?? []) files.add(f);
     for (const t of state.tests) if (t.status === 'failed' || files.has(t.file)) ids.add(t.id);
     const selected = withGroups(state.tests, ids, policy);
@@ -245,6 +396,15 @@ export function refineSelection(plan: Plan, evidence: Evidence) {
       };
     }
   }
+  for (const [file, owners] of scope?.compilerOwners ?? []) {
+    add({
+      file,
+      owners,
+      source: 'selection',
+      scope: 'files',
+      reason: 'Unresolved compiler configuration',
+    });
+  }
   return { plan, causes, changes: dirty.size + changed.length };
 }
 
@@ -260,17 +420,18 @@ export function warnings(
   const gap =
     causes.find(
       (c) =>
+        !c.potential &&
         c.scope === 'unknown' &&
         (c.source === 'history' ||
           c.source === 'import' ||
           c.source === 'read' ||
           c.reason === 'Unsupported filesystem entry'),
     ) ??
-    causes.find((c) => /^(Unknown impact|Unresolved|Incomplete)/.test(c.reason)) ??
+    causes.find((c) => !c.potential && /^(Unknown impact|Unresolved|Incomplete)/.test(c.reason)) ??
     causes.find((c) => c.reason === 'Dynamic environment access' && c.scope === 'suite') ??
     causes.find(
       (c) =>
-        c.reason === 'Dynamic environment access' ||
+        (c.reason === 'Dynamic environment access' && !c.potential) ||
         (c.reason === 'Observed child process' && !plan.selected),
     );
   const forced = ['Forced full run', 'Cold index', 'Configuration or runtime changed'].includes(

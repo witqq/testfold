@@ -56,6 +56,10 @@ export interface Suite {
 
 /** Guard result returned by hooks to influence suite success */
 export interface GuardResult {
+  /** Verified build identity of a private coverage service, supplied by both guards. */
+  serviceRevision?: string;
+  /** Build manifest of individually instrumented handlers, as project paths and SHA-256 digests. */
+  serviceSources?: readonly (readonly [string, string])[];
   /** afterSuite only. The guard repeats an existing assertion failure and reports no independent fault. */
   confirmsTestFailure?: boolean;
   ok: boolean;
@@ -135,6 +139,8 @@ interface Observation {
 }
 
 export interface SelectionCause {
+  /** Project-wide candidate without evidence linking it to this suite. */
+  potential?: boolean;
   reason: string;
   source: 'environment' | 'import' | 'read' | 'process' | 'input' | 'history' | 'selection';
   scope: 'suite' | 'files' | 'unknown';
@@ -165,6 +171,8 @@ export interface SuiteResult {
     warnings?: SelectionWarning[];
     /** Filesystem observations from the last verified inventory. Empty owners mean shared reads. */
     observedReads?: Record<string, string[]>;
+    /** Recorded gaps by project-relative test file, independent of selection reasons. */
+    observationGaps?: Record<string, string[]>;
     /** Planning snapshot shared by indexed suites in this invocation. */
     indexing?: { durationMs: number; entries: number };
     executed: number;

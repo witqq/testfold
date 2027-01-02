@@ -13,8 +13,9 @@ export function emit(
   files: string[] = [],
   requests: string[] = [],
   manifest: string[] = [],
+  source?: string,
 ) {
-  const content = JSON.stringify({ kind, id, files, requests, manifest });
+  const content = JSON.stringify({ kind, id, files, requests, manifest, source });
   writeFileSync(join(dir, randomUUID() + '.json'), content, { flag: 'wx', mode: 0o600 });
   return digest(content);
 }

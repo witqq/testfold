@@ -318,6 +318,33 @@ Use exact owned HTTP(S) origins with no trailing slash. Requests receive a rando
 
 Generate external v3 source maps with embedded `sourcesContent` in the same test build as the adjacent JavaScript. Map each URL pathname to its local `.js.map`. Use filesystem paths relative to the map for original sources inside the project. The fixture compares script and source contents and includes every source of an executed chunk. Bundle splitting improves selectivity. Keep the build and maps private. Coverage events contain relative file paths and opaque IDs. Raw test reports and logs can contain sensitive data.
 
+### Readiness checks
+
+Run `node tests/scripts/readiness.mjs` after building. It loads a separate package copy through a TypeScript workspace config and counts checks across parallel suites, previews and reuse. Compare the result for an unavailable service with `--full` and verify the independent suite still runs. Keep a control in which a hook passes command output to a different suite.
+
+### Jest HTTP coverage
+
+Run `npm run test:docker` to exercise [two Jest clients](../tests/scripts/http-coverage.mjs) and a [private server](../tests/fixtures/http-server.mjs) before the browser tests. The clients use built-in fetch and a reusable Node HTTP client. The test edits each handler separately, breaks shared startup, checks the results against full runs and rejects a stale build.
+
+Use a Jest suite with `incremental: { coverage: true }` and `NODE_ENV=test`. Send test-specific requests inside the test body and await response consumption. The worker observes Node HTTP and Undici at dispatch. A test server returns a random request ID in the response if the request has no browser correlation header. The worker never adds an outbound header. A match requires corresponding private server events and a completed response. Request URLs, credentials and response bodies are excluded from coverage events.
+
+Concurrent or repeated attempts, redirects, unclosed streams and unsupported transports can leave gaps. Use `incremental: false` if traffic can bypass observation. Jest associates completed `beforeAll` and `afterAll` requests with the whole test file. For an event stream, check every request, including a resume with `Last-Event-ID`. Requests dispatched in a test must finish within that test. An in-flight request from a shared hook can finish until Jest ends the file. A callback that initiates another request after its hook ends cannot claim that scope. Cancellation without confirmed completion prevents reuse. A transport that keeps an open connection across tests needs a separate way to prove which test caused each server operation.
+
+When Jest reports incomplete HTTP coverage, inspect the warning and the history cause in `selection.causes`. Compare the number of completed requests with the counts missing a client or an instrumented handler. These counts can overlap. An incomplete event can also indicate a cancelled or unattributed request. Check the service and its initialization paths before relying on cached results.
+
+### Verify a separately built service
+
+For a coverage suite that starts its own test containers, use the existing build digest. Include the image, common configuration and shared runtime inputs. Keep individually instrumented handlers separate only if your build verifies that each deployed handler corresponds to its current source. If the image is indivisible, use its full digest and expect an image change to run the suite.
+
+- Have each test server call `serverCoverage({ serviceRevision })` with its actual build identity before loading the application.
+- In `beforeReuse`, verify the intended deployment against the build and its inputs, even when the container has yet to start. Return `{ ok: true, serviceRevision }`.
+- In `beforeSuite`, start the service, check readiness, verify the running image and mounted files and return the same shape using the observed revision. Return `{ ok: false, error }` for a failed check.
+- Close and drain every server in `afterSuite`. Keep the event mount private until the suite completes.
+
+If the compiler already generates a manifest of separately instrumented handlers, pass its `serviceSources` alongside `serviceRevision` from both guards. Use pairs of project-relative paths and SHA-256 hex digests of the exact UTF-8 inputs to `instrument`. Testfold verifies the source bytes separately from application reads. Keep actual reads in the guards when those files also influence shared setup. Only independently deployed handlers belong in this manifest. Include shared data, libraries, top-level effects and other runtime inputs in the verified common build. Missing local resolution of an unchanged static import can be satisfied by the verified service build for an executed handler. Dynamic loaders still require tracking.
+
+A missing or changed revision at reuse or startup expands selection. A readiness failure or a mismatch between the verified revision and the server report fails the run. Validated coverage lets these lifecycle hooks manage processes without making them test dependencies. Commands launched by tests or global configuration keep their usual tracking. The revision supplements the request journal and never certifies missing events. Ordinary local suites need no service revision.
+
 ### Node setup
 
 In the suite preparation hook give a **separate test build process** `NODE_ENV=test` and the suite's `TESTFOLD_COVERAGE_DIR`. Transform each application module with `instrument(code, projectRelativePath)` from `testfold/server` and write the returned ESM into that build. Keep generated code, maps, the event directory and instrumentation imports out of production. Mount the build read-only and mount that same event directory writable at the server's `TESTFOLD_COVERAGE_DIR`. Restrict the test server to the isolated test network.
@@ -327,12 +354,17 @@ import { serverCoverage } from 'testfold/server';
 import { createServer } from 'node:http';
 
 const coverage = serverCoverage();
+const { handle } = await import('./private-build/app.mjs');
 const server = createServer((req, res) => {
   coverage.request(req, res, () => handle(req, res));
 });
 ```
 
-Wrap all application requests before dispatch. The transform records entries into functions with the current request context. AsyncLocalStorage carries the ID. It cannot partition global V8 counters. Cover module initialization, shared values, indirect reads and uninstrumented code with broad explicit rules. Call `coverage.incomplete()` for any lost work or incomplete instrumentation. Disable reuse if the integration cannot guarantee these boundaries.
+If the application must exercise its `NODE_ENV=production` branches, keep the compiler and test client in test mode. Start the isolated server with the application's environment, the current suite's `TESTFOLD_RUN_ID` and its private writable `TESTFOLD_COVERAGE_DIR` including the run marker. Call `serverCoverage()` before importing the instrumented application in **each** server process. Use a fresh directory for each invocation. Never deploy the test build or expose this directory to other processes.
+
+The collector checks the source hash of each recorded function against the working tree. A mismatch fails the run. A warm reuse can skip server startup entirely, so a persistent endpoint must also verify the build and its inputs in `beforeReuse` and `beforeSuite`. Return `{ ok: false, error: 'Stale build' }` when that check fails. If there is no reliable way to check the endpoint, disable reuse.
+
+Instrumented initialization and readiness requests during `beforeSuite` are shared by all observed tests. Finish readiness checks before returning from the hook. Once tests start, an extra request without a matching client or a late callback without a request context invalidates coverage. Wrap all application requests before dispatch. The transform records entries into functions with the current request context. AsyncLocalStorage carries the ID. It cannot partition global V8 counters. Cover top-level statements outside instrumented functions, shared values, indirect reads and uninstrumented code with broad explicit rules. Call `coverage.incomplete()` for any lost work or incomplete instrumentation. Disable reuse if the integration cannot guarantee these boundaries.
 
 In `afterSuite`, stop accepting requests, await server shutdown, then `await coverage.close(drainJobs)` in the server process. The drain callback must wait for all registered work. Wait for every process to exit before returning from the hook. See [the server example](../tests/fixtures/browser/server.mjs). Incomplete attempts, missing request pairs, missing hits, a missing close manifest or background hits after response completion force broad selection on changes. A failed hook remains an infrastructure failure.
 
@@ -346,11 +378,15 @@ After building, run `npm run test:environment`. The CLI fixture checks parameter
 
 Run a child through a computed module name, `createRequire`, a callback that receives the loader, Jest `requireActual` and Vitest `importActual`. Compare each failure with `--full` while a separate suite reading a fixed JSON path remains reusable.
 
+Run `node tests/scripts/ownership.mjs` after building. Check an existing environment key assignment against the worker’s native behavior. Separate a dormant import from an actual child launch. Verify that synchronous shell wrappers preserve the caller of a nested file read, a watcher and a controlled failure. Count framework invocations separately from retry attempts.
+
 Compare importing a build helper with invoking it from configuration and hooks. Include a child with an empty environment. Check the same Jest test file during discovery and when the test explicitly reads its own source. Only the latter should contribute a filesystem dependency on itself.
 
 Check a TypeScript type member and a cast of the global object alongside a real environment read. Simulate an event without a matching checksum while an unrelated file uses a dynamic key. Expect `Incomplete read journal` in the result and the next plan, then verify recovery after a complete run.
 
 Run `npm run test:ownership` after building. Check two files in a single suite, then read the same key in setup. Inspect `causes`, `owners`, `sharedBy` and `warnings` in the JSON plan and verify the ordinary stderr warning before execution. Cover Jest CommonJS and ESM resolution, a literal test inventory, a never-loaded import, an explicit type import and a newly reachable reader. After a partial run of A, transfer the history to another checkout, change B and compare its failure and attempts with `--full`. Keep warning text out of the JSON stream.
+
+For `createRequire`, exercise a shared Jest setup with an explicit local JSON path in CommonJS and ESM. Check the recorded reader, repeat on the same tree, then change the target and redirect the request in Jest. Compare the first execution of a dormant branch with `--full` by ID, outcome and attempts. Check that another caller or a duplicate literal cannot supply missing evidence. Keep native addons and escaped loaders conservative. Verify that potential sites remain in JSON without a fabricated edge to the first graph gap.
 
 Check parentheses and TypeScript casts around `import.meta` with a real Vitest failure. Separately, change a passing file to skipped in Jest and Vitest. Verify that the next plan retains the skipped ID and the independent passing ID separately. Run both file orders with a passing or failing sibling. A wholly skipped suite, missing report or empty filter must still return 2.
 
