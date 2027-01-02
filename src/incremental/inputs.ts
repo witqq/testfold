@@ -834,7 +834,7 @@ export function environmentScope(
   for (const parent of reached) for (const child of children.get(parent) ?? []) reached.add(child);
   // Resolve only requested inputs. A shared path takes precedence over a
   // known test reader, even when both routes point at the same dependency.
-  function ownership(file: string) {
+  function ownership(file: string, changed?: Set<string>) {
     const seen = new Set([file]);
     const owners: string[] = [];
     const sharedBy: string[] = [];
@@ -845,7 +845,7 @@ export function environmentScope(
     }
     const scope = sharedBy.length
       ? 'suite'
-      : !owners.length || [...seen].some((f) => !reached.has(f))
+      : !owners.length || [...seen].some((f) => !reached.has(f) || changed?.has(f))
         ? 'unknown'
         : 'files';
     return { scope, owners, sharedBy: sharedBy.length ? sharedBy : undefined } as const;
@@ -888,6 +888,7 @@ export function environmentScope(
     verified,
     untrackedReaders,
     changedReaders: new Set<string>(),
+    compilerOwners: new Map<string, string[]>(),
     uncertain: gaps.values().next().value,
     gaps,
     ownership,
@@ -898,6 +899,44 @@ export function environmentScope(
 }
 
 export const journalFailure = 'Incomplete read journal';
+
+// Keep every possible reader of an unresolved nested preset in the run.
+// The graph unites previous and current edges. A changed path on the way
+// to a reader cannot establish that the set of consumers stayed the same.
+function compilerConsumers(
+  file: string,
+  scope: NonNullable<ReturnType<typeof environmentScope>>,
+  dirty: Set<string>,
+  before: Inputs,
+  inputs: Inputs,
+) {
+  const directory = file.slice(0, file.lastIndexOf('/') + 1);
+  if (
+    !directory ||
+    !scope.localGaps ||
+    dirty.has(file) ||
+    !before.unknown.includes(file) ||
+    !inputs.unknown.includes(file)
+  )
+    return;
+  // A sibling compiler may inherit the preset outside this directory.
+  if (
+    [before, inputs].some((graph) =>
+      Object.entries(graph.edges).some(
+        ([path, deps]) => compilerConfig.test(path) && deps.includes(file),
+      ),
+    )
+  )
+    return;
+  const owners = new Set<string>();
+  for (const path of scope.roots) {
+    if (path !== file && !(path.startsWith(directory) && source.test(path))) continue;
+    const readers = scope.ownership(path, dirty);
+    if (readers.scope !== 'files') return;
+    for (const owner of readers.owners) owners.add(owner);
+  }
+  return owners.size ? owners : undefined;
+}
 
 export interface Plan {
   reason: string;
@@ -1038,7 +1077,8 @@ export function choose(
             if (dependency) return full('Compiler configuration changed', { file, dependency });
           }
         }
-        const file = Object.keys(graph.settings ?? {}).find((f) => /\.jsonc?$/i.test(f));
+        const configs = Object.keys(graph.settings ?? {}).filter((f) => /\.jsonc?$/i.test(f));
+        const file = configs.find((f) => dirty.has(f)) ?? configs[0];
         return full(
           'Shared setup or custom resolution',
           file ? { file, setting: graph.settings?.[file] } : undefined,
@@ -1098,8 +1138,20 @@ export function choose(
               ? [...scope.roots].some((f) => source.test(f) && f.startsWith(directory))
               : !vite ||
                 [...Object.keys(vite.edges), ...vite.config].some((f) => f.startsWith(directory)))
-          )
-            return full('Unresolved compiler configuration', { file });
+          ) {
+            const owners =
+              !vite && !command && scope?.isolated
+                ? compilerConsumers(file, scope, dirty, before, inputs)
+                : undefined;
+            if (!owners || !scope) return full('Unresolved compiler configuration', { file });
+            scope.compilerOwners.set(file, [...owners]);
+            for (const test of state.tests) {
+              if (!owners.has(test.file)) continue;
+              chosen.add(test.id);
+              rediscover.add(test.file);
+            }
+            reasons.push('Unresolved compiler configuration: ' + file);
+          }
           const dependency = [...dirty].find((changed) => closure(file).has(changed));
           if (dependency) return full('Compiler configuration changed', { file, dependency });
         }

@@ -317,6 +317,7 @@ export function narrow(
   if (
     !state?.calls ||
     !scope?.isolated ||
+    scope.compilerOwners.size ||
     scope.uncertain ||
     changes !== 1 ||
     !plan.selected?.length ||

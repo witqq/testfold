@@ -92,6 +92,59 @@ function compareFailure(actual, reference, count = 1) {
   assert.deepEqual(failed(actual), failed(reference));
 }
 try {
+  {
+    const { dir, write, run } = project('jest');
+    mkdirSync(join(dir, 'nested'));
+    const config = 'nested/tsconfig.json';
+    const preset = { extends: 'absent-preset/base', compilerOptions: { baseUrl: '.' } };
+    const reader = "require('fs').readFileSync('nested/example.ts','utf8')";
+    write(config, JSON.stringify(preset));
+    write('nested/example.ts', "import {build} from 'esbuild'; throw Error('text only')");
+    write('reader.test.js', `test('text',()=>expect(${reader}).toContain('text only'))`);
+    write('extra.md', 'before');
+    write('jest.config.cjs', "module.exports={setupFiles:['<rootDir>/setup.js']}");
+    write('setup.js', 'global.ready=true');
+    run(0, {}, '--full');
+    write('extra.md', 'after');
+    const plan = () => run(0, {}, '--plan').selection;
+    const foreign = plan();
+    assert.equal(foreign.reused, 2);
+    assert.deepEqual(foreign.causes.find((c) => c.file === config)?.owners, ['reader.test.js']);
+    assert.equal(run(0).selection.reused, 2);
+    write('A.js', 'module.exports=true');
+    const local = run(1);
+    assert.equal(local.selection.reused, 1);
+    compareFailure(local, run(1, {}, '--full'));
+    write('A.js', 'module.exports=false');
+    run(0, {}, '--full');
+    write(config, JSON.stringify({ ...preset, strict: true }));
+    const changed = plan();
+    assert.equal(changed.reused, 0);
+    assert.equal(changed.cause.file, config);
+    assert.equal(changed.reason, 'Shared setup or custom resolution');
+    write(config, JSON.stringify(preset));
+    write('second.test.js', `test('new',()=>expect(${reader}).toContain('missing'))`);
+    assert.equal(plan().reused, 0);
+    compareFailure(run(1), run(1, {}, '--full'));
+    write('second.test.js', `test('new',()=>expect(${reader}).toContain('text only'))`);
+    run(0, {}, '--full');
+    write('nested/example.ts', "import {build} from 'esbuild'");
+    const changedSource = plan();
+    assert.equal(changedSource.reused, 0);
+    assert.equal(changedSource.reason, 'Unresolved compiler configuration');
+    assert.equal(changedSource.cause.file, config);
+    write('nested/example.ts', "import {build} from 'esbuild'; throw Error('text only')");
+    write('setup.js', `if (!${reader}.includes('text only')) throw Error('setup')`);
+    assert.equal(plan().reused, 0);
+    run(0, {}, '--full');
+    write('extra.md', 'again');
+    const shared = plan();
+    assert.equal(shared.reused, 0);
+    assert(shared.causes.some((c) => c.file === 'nested/example.ts' && c.scope === 'suite'));
+    write('nested/example.ts', "import {build} from 'esbuild'");
+    assert.equal(run(2).selection.reused, 0);
+    run(2, {}, '--full');
+  }
   if (process.platform !== 'win32') {
     for (const engine of ['jest', 'vitest']) {
       const { write, run } = project(engine);

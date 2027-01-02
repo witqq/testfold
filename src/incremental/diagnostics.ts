@@ -351,7 +351,12 @@ export function refineSelection(plan: Plan, evidence: Evidence) {
     const edits = dirty.size
       ? choose(state, inputs, state, policy, undefined, runnerConfig, undefined, scope)
       : undefined;
-    if (edits && !edits.selected) return { plan, causes, changes: dirty.size + changed.length };
+    if (edits && !edits.selected) {
+      // The edit blocked narrowing. Keep the environment evidence, but
+      // explain the decision that actually requires the entire suite.
+      add({ ...edits.cause, source: 'selection', scope: 'suite', reason: edits.reason });
+      return { plan: edits, causes, changes: dirty.size + changed.length };
+    }
     for (const f of edits?.rediscover ?? []) files.add(f);
     const ids = new Set([...state.pending, ...(edits?.selected ?? []).map((t) => t.id)]);
     for (const f of state.pendingFiles ?? []) files.add(f);
@@ -371,6 +376,15 @@ export function refineSelection(plan: Plan, evidence: Evidence) {
         skipped: state.tests.filter((t) => !picked.has(t.id) && t.status === 'skipped').length,
       };
     }
+  }
+  for (const [file, owners] of scope?.compilerOwners ?? []) {
+    add({
+      file,
+      owners,
+      source: 'selection',
+      scope: 'files',
+      reason: 'Unresolved compiler configuration',
+    });
   }
   return { plan, causes, changes: dirty.size + changed.length };
 }
