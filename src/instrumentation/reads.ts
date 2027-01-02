@@ -10,6 +10,7 @@ const installed = Symbol.for('testfold.fs.observers');
 type Operation = ReadKind | 'glob';
 type Listeners = Set<(kind: Operation, input: unknown, globOptions?: unknown) => void>;
 const runtime = globalThis as typeof globalThis & { [installed]?: Listeners };
+const physical = fs.realpathSync.native;
 
 function patch() {
   const listeners: Listeners = new Set();
@@ -20,6 +21,14 @@ function patch() {
   ] as const) {
     const target = api as unknown as Record<string, unknown>;
     for (const [operation, kind] of Object.entries({
+      // Permission and presence probes are dependencies even if no bytes
+      // are read or the operation eventually reports an error.
+      access: 'file',
+      exists: 'file',
+      realpath: 'file',
+      statfs: 'unknown',
+      watch: 'unknown',
+      watchFile: 'unknown',
       stat: 'file',
       lstat: 'file',
       readFile: 'file',
@@ -37,7 +46,7 @@ function patch() {
         const key = operation + suffix;
         const original = target[key];
         if (typeof original !== 'function') continue;
-        target[key] = new Proxy(original, {
+        const handler: ProxyHandler<typeof original> = {
           apply(fn, self, args) {
             if (!notifying) {
               notifying = true;
@@ -51,7 +60,14 @@ function patch() {
             }
             return Reflect.apply(fn, self, args);
           },
-        });
+        };
+        if (
+          operation === 'realpath' &&
+          'native' in original &&
+          typeof original.native === 'function'
+        )
+          original.native = new Proxy(original.native, handler);
+        target[key] = new Proxy(original, handler);
       }
     }
   }
@@ -73,7 +89,7 @@ function privateGlob(pattern: unknown, options: unknown, ignore: string) {
     return false;
   const cwd = Object.getOwnPropertyDescriptor(options, 'cwd')?.value;
   if (typeof cwd !== 'string') return false;
-  const base = fs.realpathSync.native(cwd);
+  const base = physical(cwd);
   if (!base.startsWith(ignore + sep)) return false;
   const patterns = Array.isArray(pattern) ? pattern : [pattern];
   let depth = 0;
@@ -102,8 +118,8 @@ export function watchReads(
   ignore?: string,
   options?: { inventory?: boolean },
 ) {
-  const physicalRoot = fs.realpathSync.native(root);
-  const physicalIgnore = ignore && fs.realpathSync.native(ignore);
+  const physicalRoot = physical(root);
+  const physicalIgnore = ignore && physical(ignore);
   const listeners = (runtime[installed] ??= patch());
   const notify = (kind: Operation, input: unknown, globOptions?: unknown) => {
     try {
@@ -128,7 +144,7 @@ export function watchReads(
       // root can be reached through a different spelling or a symlink.
       let path;
       try {
-        path = fs.realpathSync.native(name);
+        path = physical(name);
       } catch (error) {
         // Probes for absent names are covered by inventory changes.
         if (['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) return;

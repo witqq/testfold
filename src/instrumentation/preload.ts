@@ -34,6 +34,7 @@ function caller(cwd: string, event: { kind: string }) {
     )
   )
     return undefined;
+  let resolvingSource = false;
   for (const frame of stack) {
     const match = frame.match(
       /(?:\(|at (?:async )?)((?:file:\/\/|[A-Za-z]:[\\/]|\/).+?):\d+:\d+\)?$/,
@@ -64,11 +65,18 @@ function caller(cwd: string, event: { kind: string }) {
       !frames.size &&
       event.kind === 'file' &&
       ((normalized.includes('/node_modules/jest-runner/') && frame.includes('runTestInternal ')) ||
+        (resolvingSource &&
+          normalized.includes('/node_modules/@jest/transform/') &&
+          frame.includes('ScriptTransformer.transformSource ')) ||
         (normalized.includes('/node_modules/jest-runtime/') &&
           frame.includes('FileCache.readFile')))
     ) {
       event.kind = 'jest-module';
     }
+    // Jest canonicalizes the source before transforming it. Associate that
+    // probe with its module importer, just like the subsequent source read.
+    resolvingSource =
+      normalized.includes('/node_modules/jest-util/') && frame.includes('tryRealpath ');
     if (
       event.kind !== 'child' &&
       (normalized.includes('/node_modules/jest-haste-map/') ||

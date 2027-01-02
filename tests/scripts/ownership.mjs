@@ -127,6 +127,51 @@ try {
     const both = run(0);
     assert.equal(both.selection.executed, 2);
     assert.equal(both.summary.suites[0].processes.length, 1);
+    if (process.platform === 'win32') continue;
+    // A successful access probe reads no bytes. The reader still owns
+    // a later mode change, including a denial raised before returning data.
+    write('tool.sh', '#!/bin/sh\nexit 0\n');
+    chmodSync(join(dir, 'tool.sh'), 0o755);
+    for (const [name, body] of Object.entries({
+      sync: "fs.accessSync('tool.sh',fs.constants.X_OK)",
+      promise: "fs.promises.access('tool.sh',fs.constants.X_OK)",
+      callback: "new Promise((ok,fail)=>fs.access('tool.sh',fs.constants.X_OK,e=>e?fail(e):ok()))",
+    }))
+      write(name + '.test.js', api + `test('${name}',async()=>${body})`);
+    write(
+      'probe.test.js',
+      api +
+        `test('paths',async()=>{
+      expect(fs.existsSync('present')).toBe(true);
+      expect(fs.existsSync('missing')).toBe(false);
+      fs.realpathSync.native('native');
+      await fs.promises.realpath('promise-path');
+      await new Promise((ok,fail)=>fs.realpath.native('callback-path',e=>e?fail(e):ok()));
+    })`,
+    );
+    for (const file of ['present', 'native', 'promise-path', 'callback-path']) write(file, 'ok');
+    const ready = run(0, {}, '--full').selection;
+    for (const file of ['present', 'native', 'promise-path', 'callback-path'])
+      assert(ready.observedReads[file]?.includes('probe.test.js'), file);
+    assert.equal(run(0).selection.reused, 6);
+    chmodSync(join(dir, 'tool.sh'), 0o644);
+    const denied = run(1).selection;
+    const failed = (s) =>
+      s.results
+        .filter((t) => t.status === 'failed')
+        .map((t) => t.id)
+        .sort();
+    assert.equal(denied.reused, 3);
+    assert.equal(failed(denied).length, 3);
+    assert.deepEqual(failed(denied), failed(run(1, {}, '--full').selection));
+    chmodSync(join(dir, 'tool.sh'), 0o755);
+    run(0);
+    write('missing', 'new');
+    compareFailure(run(1), run(1, {}, '--full'));
+    rmSync(join(dir, 'missing'));
+    run(0);
+    rmSync(join(dir, 'present'));
+    compareFailure(run(1), run(1, {}, '--full'));
   }
   for (const engine of ['jest', 'vitest']) {
     const { write, run } = project(engine);
