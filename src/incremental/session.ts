@@ -17,6 +17,7 @@ import {
 import { graphOptions, incorporateGraph, transformOptions } from './vite.js';
 import {
   choose,
+  dynamicSites,
   environmentScope,
   journalFailure,
   snapshot,
@@ -230,7 +231,7 @@ export class Session {
         policy.adapter ||
         Object.values(s.environments ?? {}).some((env) => env.urlExtractor);
       const configuration = hash([
-        'config-v35-scoped-environment',
+        'config-v36-fixed-loaders',
         callbacks && !portable ? this.instance : undefined,
         extra,
         s,
@@ -339,7 +340,7 @@ export class Session {
         for (const [file, reads] of entries) {
           const outside = scope && !scope.roots.has(file);
           if (outside && !scope.uncertain) continue;
-          if (reads === null || inputs.dynamicSites?.[file]?.length) {
+          if (dynamicSites(inputs, file, scope)?.length ?? reads === null) {
             if (!dynamic || (!outside && dynamic.dependency)) {
               dynamic = outside
                 ? { file, dependency: scope.uncertain, setting: 'incomplete dependency graph' }

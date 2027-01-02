@@ -363,6 +363,84 @@ try {
     mkdirSync(join(to.dir, 'test-results'), { recursive: true });
     copyFileSync(join(from.runDir, 'portable.json'), join(to.dir, 'test-results/baseline.json'));
   }
+  // Jest supplies its own createRequire. A Node resolution from this process
+  // or a read from another issuer cannot establish what Jest actually loaded.
+  const fixed = project('jest');
+  const factory =
+    "const {createRequire}=require('node:module');const load=createRequire(__filename);";
+  const normalSetup = factory + "global.score=load('./score.json')";
+  function setupProject(f) {
+    f.write('jest.config.cjs', "module.exports={setupFiles:['<rootDir>/setup.js']}");
+    f.write('setup.js', normalSetup);
+    f.write('score.json', '1');
+    f.write('unrelated.js', 'process.env[global.name]');
+    f.write('A.test.js', "test('score',()=>expect(global.score).toBe(1))");
+  }
+  setupProject(fixed);
+  fixed.run(0, {}, '--full');
+  const repeat = fixed.run(0);
+  assert.equal(repeat.selection.reused, 2, JSON.stringify(repeat.selection.causes));
+  assert(repeat.selection.observedReads['score.json'].includes('setup.js'));
+  fixed.write('score.json', '2');
+  compareFailure(fixed.run(1), fixed.run(1, {}, '--full'));
+  fixed.write('score.json', '1');
+  fixed.write('alternate.json', '2');
+  fixed.run(0, {}, '--full');
+  fixed.write(
+    'jest.config.cjs',
+    "module.exports={setupFiles:['<rootDir>/setup.js'],moduleNameMapper:{'^./score[.]json$':'<rootDir>/alternate.json'}}",
+  );
+  compareFailure(fixed.run(1), fixed.run(1, {}, '--full'));
+  assert.equal(fixed.run(0, {}, '--plan').selection.reused, 0);
+  setupProject(fixed);
+  fixed.write('setup.js', factory + "global.score=process.env.TF_A?load('./alternate.json'):1");
+  fixed.run(0, {}, '--full');
+  const dormant = fixed.run(0, {}, '--plan');
+  assert.equal(dormant.selection.reused, 0);
+  assert(!dormant.selection.observedReads['alternate.json']);
+  const possible = dormant.selection.causes.find((c) => c.file === 'unrelated.js');
+  assert.equal(possible.potential, true);
+  assert(!possible.dependency);
+  assert.match(dormant.stderr, /Potential environment sites/);
+  assert(!dormant.stderr.includes('unrelated.js'));
+  const active = { TF_A: '1' };
+  const firstLoad = fixed.run(1, active, '--explain');
+  assert(firstLoad.selection.observedReads['alternate.json'].includes('setup.js'));
+  compareFailure(firstLoad, fixed.run(1, active, '--full'));
+  fixed.run(0);
+  for (const body of [
+    "global.score=require('./score.json');if(global.on)load('./score.json')",
+    "global.score=load('./score.json');global.load=load",
+    "global.score=load('./score.json');void process.env[global.key]",
+    "global.score=1;if(global.on)load(load.resolve('example/addon.node'))",
+  ]) {
+    fixed.write('setup.js', factory + body);
+    fixed.run(0, {}, '--full');
+    const plan = fixed.run(0, {}, '--plan').selection;
+    assert.equal(plan.reused, 0, body);
+    if (body.includes('addon.node'))
+      assert(
+        plan.causes.some(
+          (c) =>
+            c.source === 'import' && c.line === 1 && c.setting === 'Native addon via createRequire',
+        ),
+      );
+  }
+  fixed.write('setup.js', normalSetup);
+  const duplicateProject = project('jest');
+  setupProject(duplicateProject);
+  duplicateProject.write('alternate.json', '2');
+  transfer(fixed.run(0, ci, '--full'), duplicateProject);
+  assert.equal(duplicateProject.run(0, ci, '--plan').selection.reused, 2);
+  fixed.write('jest.config.cjs', "module.exports={setupFiles:['<rootDir>/setup.mjs']}");
+  fixed.write(
+    'setup.mjs',
+    "import {createRequire as make} from 'node:module';const load=make(import.meta.url);global.score=load('./score.json')",
+  );
+  fixed.run(0, esm, '--full');
+  const esPlan = fixed.run(0, esm, '--plan').selection;
+  assert.equal(esPlan.reused, 2, JSON.stringify(esPlan.causes));
+  console.log('Fixed loaders, dormant requests, resolution changes and portable evidence passed');
   transfer(base, second);
   const partial = second.run(0, { ...ci, TF_A: '' });
   assert.equal(partial.selection.reused, 1);

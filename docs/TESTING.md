@@ -352,6 +352,8 @@ Check a TypeScript type member and a cast of the global object alongside a real 
 
 Run `npm run test:ownership` after building. Check two files in a single suite, then read the same key in setup. Inspect `causes`, `owners`, `sharedBy` and `warnings` in the JSON plan and verify the ordinary stderr warning before execution. Cover Jest CommonJS and ESM resolution, a literal test inventory, a never-loaded import, an explicit type import and a newly reachable reader. After a partial run of A, transfer the history to another checkout, change B and compare its failure and attempts with `--full`. Keep warning text out of the JSON stream.
 
+For `createRequire`, exercise a shared Jest setup with an explicit local JSON path in CommonJS and ESM. Check the recorded reader, repeat on the same tree, then change the target and redirect the request in Jest. Compare the first execution of a dormant branch with `--full` by ID, outcome and attempts. Check that another caller or a duplicate literal cannot supply missing evidence. Keep native addons and escaped loaders conservative. Verify that potential sites remain in JSON without a fabricated edge to the first graph gap.
+
 Check parentheses and TypeScript casts around `import.meta` with a real Vitest failure. Separately, change a passing file to skipped in Jest and Vitest. Verify that the next plan retains the skipped ID and the independent passing ID separately. Run both file orders with a passing or failing sibling. A wholly skipped suite, missing report or empty filter must still return 2.
 
 ## Vitest selection

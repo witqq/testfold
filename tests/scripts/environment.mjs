@@ -174,9 +174,18 @@ try {
   assert.equal(plan().reused, 0);
   rmSync(join(cwd, 'other.js'));
   if (process.platform !== 'win32') {
+    write('dormant.js', "if (global.lazy) require('unseen'); process.env[global.key]");
     symlinkSync('unused.js', join(cwd, 'alias'));
     full();
-    assert.deepEqual(plan().cause, { file: 'alias', setting: 'current snapshot' });
+    const unsupported = plan();
+    assert.deepEqual(unsupported.cause, { file: 'alias', setting: 'current snapshot' });
+    for (const source of ['environment', 'import'])
+      assert(
+        unsupported.causes.some(
+          (c) => c.file === 'dormant.js' && c.source === source && c.potential,
+        ),
+      );
+    rmSync(join(cwd, 'dormant.js'));
     rmSync(join(cwd, 'alias'));
     assert.deepEqual(plan().cause, { file: 'alias', setting: 'previous snapshot' });
   }

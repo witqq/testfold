@@ -1,4 +1,5 @@
 import { nodeTestCommand } from '../config/defaults.js';
+import { fixedLoader, fixedRequire } from './fixed-require.js';
 import { environmentNames, environmentScan } from './environment.js';
 import { execFileSync } from 'node:child_process';
 import { readFileSync, readdirSync, lstatSync, existsSync } from 'node:fs';
@@ -51,7 +52,7 @@ export interface Inputs {
   /** Uncertainty that a transformed ESM graph cannot resolve. */
   opaque?: string[];
   nativeRequests?: string[];
-  requests?: Record<string, { id: string; line: number; kind: string }[]>;
+  requests?: Record<string, { id: string; line: number; kind: string; target?: string }[]>;
   /** Erased TypeScript imports, unless the same pair also has a value edge. */
   typeOnly?: Record<string, string[]>;
   /** Names only. Dynamic sites are tracked separately so a computed key cannot hide literal reads. */
@@ -287,6 +288,8 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
       const line = node ? ast.getLineAndCharacterOfPosition(node.getStart(ast)).line + 1 : 0;
       (dynamicSites[file] ??= []).push({ line, kind });
     }
+    let factoryCalls: Set<Node> | undefined;
+    let loader: ReturnType<typeof fixedRequire> | undefined;
     function add(n?: Node, native = false, erased = false, esmImport = false) {
       const targets = erased ? types : imports;
       if (!n || !ts.isStringLiteralLike(n)) {
@@ -310,6 +313,22 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
               ? 'Relative import'
               : 'Bare import',
         });
+      }
+      if (!erased && /^(?:node:)?module$/.test(spec)) {
+        const fixed = (loader ??= fixedRequire(ts, ast, file, files))(n);
+        if (fixed?.native) {
+          opaque.add(file);
+          mark(fixed.native, 'Native addon via createRequire');
+          return;
+        }
+        if (fixed?.requests?.length) {
+          for (const call of fixed.calls) (factoryCalls ??= new Set()).add(call);
+          unknown.push(file);
+          (requests[file] ??= []).push(...fixed.requests);
+          for (const request of fixed.requests) imports.add(request.target);
+          mark(n, fixedLoader);
+          return;
+        }
       }
       // A native loader or another process can enter project code outside
       // the static module graph, even without a recorded filesystem read.
@@ -392,6 +411,7 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
     );
     const typeSpecifiers = new Set<Node>();
     const inventoryPatterns = new Set<Node>();
+    let factories: Node[] | undefined;
     function visit(n: Node, parent?: Node) {
       if (ts.isImportClause(n)) return;
       // Literal testMatch entries declare the test inventory. They do not
@@ -436,10 +456,12 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
         member === 'process'
       )
         environmentNodes.push(n);
-      if ((ts.isCallExpression(n) || ts.isNewExpression(n)) && ts.isIdentifier(n.expression)) {
-        const callee = n.expression.text;
-        if (callee === 'createRequire') opaque.add(file);
-      }
+      if (
+        (ts.isCallExpression(n) || ts.isNewExpression(n)) &&
+        ts.isIdentifier(n.expression) &&
+        n.expression.text === 'createRequire'
+      )
+        (factories ??= []).push(n);
       if (
         global &&
         !file.startsWith('test-runner.config.') &&
@@ -497,6 +519,7 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
       ts.forEachChild(n, (child) => visit(child, n));
     }
     visit(ast);
+    if (factories?.some((n) => !factoryCalls?.has(n))) opaque.add(file);
     (scan ??= environmentScan(ts, envReads)).add(
       ast,
       file,
@@ -624,9 +647,34 @@ export function environmentScope(
     ]),
   );
   const gaps = new Set<string>();
+  const verified = new Set<string>();
+  // A request witnessed before a resolver, file or inventory change cannot
+  // certify the new graph. Require a new full observation in that case.
+  let sameTree: boolean | undefined;
   for (const file of roots) {
     if (file === './') continue;
     const observed = engine === 'jest' ? state.resolutions?.[file] : undefined;
+    const fixed = inputs.requests?.[file]?.filter((r) => r.kind === fixedLoader);
+    if (fixed?.length && observed && !opaque.has(file)) {
+      sameTree ??=
+        !inputs.base.length &&
+        (inputs === state.inputs ||
+          (Object.keys(inputs.files).length === Object.keys(state.inputs.files).length &&
+            Object.keys(inputs.files).every(
+              (path) => inputs.files[path] === state.inputs.files[path],
+            )));
+      if (
+        sameTree &&
+        fixed.every(
+          ({ id, target }) =>
+            target &&
+            observed[id]?.length === 1 &&
+            observed[id]![0] === target &&
+            state.reads[target]?.includes(file),
+        )
+      )
+        verified.add(file);
+    }
     // Keep type dependencies for source edits. An explicit import type
     // cannot execute module code, so it needs no runtime resolution.
     const resolved = graphs.every((graph) => {
@@ -640,6 +688,7 @@ export function environmentScope(
     if (
       !Object.hasOwn(inputs.files, file) ||
       opaque.has(file) ||
+      (fixed?.length && !verified.has(file)) ||
       (unresolved.has(file) && !resolved && !(vite && Object.hasOwn(vite.edges, file)))
     )
       gaps.add(file);
@@ -666,7 +715,7 @@ export function environmentScope(
     const scope = sharedBy.length ? 'suite' : !owners.length ? 'unknown' : 'files';
     return { scope, owners, sharedBy: sharedBy.length ? sharedBy : undefined } as const;
   }
-  return { roots, uncertain: gaps.values().next().value, gaps, ownership };
+  return { roots, verified, uncertain: gaps.values().next().value, gaps, ownership };
 }
 
 export const journalFailure = 'Incomplete read journal';
@@ -996,4 +1045,15 @@ export function withGroups(all: Check[], ids: Set<string>, policy: Policy) {
   return all.filter(
     (t) => ids.has(t.id) || (groups.has(t.file) && (t.status !== 'skipped' || t.blocked)),
   );
+}
+
+// Only a certified loader site can be discharged. Keep every other dynamic
+// read in that file, including reads from newly reached code.
+export function dynamicSites(
+  inputs: Inputs,
+  file: string,
+  scope: ReturnType<typeof environmentScope>,
+) {
+  const sites = inputs.dynamicSites?.[file];
+  return scope?.verified.has(file) ? sites?.filter((site) => site.kind !== fixedLoader) : sites;
 }

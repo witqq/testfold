@@ -166,7 +166,14 @@ export class TestRunner {
             report.changedEnvironment?.join(', '),
           ].filter(Boolean);
           console.error([s.name, scope, 'reused ' + report.reused, ...why].join(' · '));
+          let potential = 0;
+          let imports = 0;
           for (const cause of report.causes ?? []) {
+            if (cause.potential) {
+              if (cause.source === 'import') imports++;
+              else potential++;
+              continue;
+            }
             if (cause.reason === report.reason && !cause.file && !cause.setting) continue;
             const point = cause.file && cause.file + (cause.line ? ':' + cause.line : '');
             const readers = cause.owners?.length ? ' · ' + cause.owners.join(', ') : '';
@@ -182,6 +189,18 @@ export class TestRunner {
                 shared,
             );
           }
+          if (imports)
+            console.error(
+              '  Potential import gaps outside the known graph: ' +
+                imports +
+                ' (see causes in JSON).',
+            );
+          if (potential)
+            console.error(
+              '  Potential environment sites outside the known graph: ' +
+                potential +
+                ' (see causes in JSON). These are not observed reads.',
+            );
           warn(s.name, report.warnings);
           const rows = [
             ...(report.tests ?? []).map((t) => ({ label: 'run', ...t })),

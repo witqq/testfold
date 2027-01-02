@@ -1,6 +1,13 @@
 import type { SelectionCause, SelectionWarning } from '../config/types.js';
 import type { Policy } from './engine.js';
-import { type environmentScope, withGroups, type Index, type Inputs, type Plan } from './inputs.js';
+import {
+  dynamicSites,
+  type environmentScope,
+  withGroups,
+  type Index,
+  type Inputs,
+  type Plan,
+} from './inputs.js';
 
 type Scope = ReturnType<typeof environmentScope>;
 type Evidence = {
@@ -35,11 +42,33 @@ export function refineSelection(plan: Plan, evidence: Evidence) {
     if (!ownership.has(file)) ownership.set(file, scope.ownership(file));
     return ownership.get(file)!;
   }
+  // If the graph itself is unavailable, keep the inventory and read
+  // journal visible. Other project-wide candidates are not observed edges.
+  const known =
+    !scope && state
+      ? new Set([
+          ...state.tests.map((t) => t.file),
+          ...Object.keys(state.reads),
+          ...(state.jestSetup ?? []),
+          ...(state.vitest?.setup ?? []),
+          ...(state.vitest?.config ?? []),
+          ...(inputs.shared ?? []),
+          runnerConfig,
+        ])
+      : undefined;
   function add(c: SelectionCause, affectsEnvironment = false) {
     if (affectsEnvironment) {
       if (c.scope !== 'files' || !c.owners?.length) local = false;
       else for (const file of c.owners) files.add(file);
     }
+    if (
+      c.file &&
+      (c.source === 'environment' || c.source === 'import') &&
+      (scope
+        ? !scope.roots.has(c.file) && c.scope === 'unknown'
+        : known && !known.has(c.file) && c.scope === 'unknown')
+    )
+      c.potential = true;
     const key = JSON.stringify(c);
     if (!seen.has(key)) {
       seen.add(key);
@@ -112,10 +141,16 @@ export function refineSelection(plan: Plan, evidence: Evidence) {
     add({ source: 'read', scope: 'unknown', reason: 'Incomplete Testfold reads' });
   for (const file of scope?.gaps ?? []) {
     const missing = inputs.requests?.[file]?.filter(
-      ({ id, kind }) =>
-        kind !== 'Type-only import' && state?.resolutions?.[file]?.[id]?.length !== 1,
+      ({ id, kind, target }) =>
+        kind !== 'Type-only import' &&
+        (target ? !scope?.verified.has(file) : state?.resolutions?.[file]?.[id]?.length !== 1),
     );
-    for (const site of missing?.length ? missing : [undefined])
+    const native =
+      inputs.dynamicSites?.[file]?.filter(
+        (site) => site.kind === 'Native addon via createRequire',
+      ) ?? [];
+    const pending = [...(missing ?? []), ...native];
+    for (const site of pending.length ? pending : [undefined])
       add({
         file,
         source: 'import',
@@ -153,8 +188,8 @@ export function refineSelection(plan: Plan, evidence: Evidence) {
     for (const [file, reads] of Object.entries(inputs.envReads ?? {})) {
       const outside = scope && !scope.roots.has(file);
       if (outside && !scope.uncertain) continue;
-      if (reads === null || inputs.dynamicSites?.[file]?.length) {
-        const sites = inputs.dynamicSites?.[file];
+      const sites = dynamicSites(inputs, file, scope);
+      if (sites?.length ?? reads === null) {
         for (const site of sites?.length ? sites : [undefined])
           add(
             {
@@ -163,7 +198,6 @@ export function refineSelection(plan: Plan, evidence: Evidence) {
               source: 'environment',
               setting: site?.kind,
               line: site?.line || undefined,
-              dependency: outside ? scope.uncertain : undefined,
               ...owners(file),
             },
             true,
@@ -260,17 +294,18 @@ export function warnings(
   const gap =
     causes.find(
       (c) =>
+        !c.potential &&
         c.scope === 'unknown' &&
         (c.source === 'history' ||
           c.source === 'import' ||
           c.source === 'read' ||
           c.reason === 'Unsupported filesystem entry'),
     ) ??
-    causes.find((c) => /^(Unknown impact|Unresolved|Incomplete)/.test(c.reason)) ??
+    causes.find((c) => !c.potential && /^(Unknown impact|Unresolved|Incomplete)/.test(c.reason)) ??
     causes.find((c) => c.reason === 'Dynamic environment access' && c.scope === 'suite') ??
     causes.find(
       (c) =>
-        c.reason === 'Dynamic environment access' ||
+        (c.reason === 'Dynamic environment access' && !c.potential) ||
         (c.reason === 'Observed child process' && !plan.selected),
     );
   const forced = ['Forced full run', 'Cold index', 'Configuration or runtime changed'].includes(

@@ -135,6 +135,8 @@ interface Observation {
 }
 
 export interface SelectionCause {
+  /** Project-wide candidate without evidence linking it to this suite. */
+  potential?: boolean;
   reason: string;
   source: 'environment' | 'import' | 'read' | 'process' | 'input' | 'history' | 'selection';
   scope: 'suite' | 'files' | 'unknown';

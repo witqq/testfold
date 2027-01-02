@@ -141,7 +141,17 @@ After a full run, supported Jest, Vitest and Node presets use the suite's test i
 
 Use `--plan` to see why a suite will run. Computed keys, passing the process or its environment to other code, indirect evaluation and global aliases such as `globalThis.global` can require a full suite run.
 
-Testfold also reruns the suite when a loader can hide executable dependencies. Examples include a computed `require(name)`, passing `require` to a callback, importing `node:module` or a child process API, and using `getBuiltinModule` through the process object or a named import. The scanner also checks Jest and Vitest loaders such as `jest.requireActual` and `vi.importActual`. Passing the framework object to a callback can also prevent reuse because the callback can invoke a loader indirectly. A direct `require('./data.json')` keeps its ordinary file dependency. When the dependency graph is incomplete, `cause.dependency` can point to the module that prevented narrowing. Verify a change with `--full` before relying on reuse.
+Testfold also reruns the suite when a loader can hide executable dependencies. Examples include a computed `require(name)`, passing `require` to a callback, unverified loaders from `node:module`, importing a child process API, and using `getBuiltinModule` through the process object or a named import. The scanner also checks Jest and Vitest loaders such as `jest.requireActual` and `vi.importActual`. Passing the framework object to a callback can also prevent reuse because the callback can invoke a loader indirectly. A direct `require('./data.json')` keeps its ordinary file dependency. When the dependency graph is incomplete, `cause.dependency` can point to the module that prevented narrowing. Verify a change with `--full` before relying on reuse.
+
+**Fixed loaders in Jest.** An automatic suite can reuse results on an unchanged snapshot when a local `createRequire` loads an indexed file through an unambiguous literal path. For example, a shared setup can read a fixture like this.
+
+```js
+import { createRequire } from 'node:module';
+const load = createRequire(import.meta.url);
+const score = load('./score.json');
+```
+
+The CommonJS form `const { createRequire } = require('node:module')` with `createRequire(__filename)` also works. Use explicit relative filenames. Testfold checks that Jest resolved the request from this file to the expected target and that the same reader appears in the read journal. A plain Node resolution from another file cannot establish this. Passing the loader around, missing evidence, a changed tree, ambiguous requests or a native addon can still require a run. A dormant branch stays unverified until it runs. Other engines keep their conservative behavior.
 
 In automatic mode, Testfold also observes calls to the standard Node child process APIs in test workers, configuration and hooks. It records the launch in the caller, even when the child replaces its environment. Command arguments and variable values stay out of the event. A previous run cannot rule out an unexecuted branch, so a potential loader can still require execution.
 
@@ -225,7 +235,9 @@ Investigate the cause first. Compare with `--full` on the same inputs before nar
 
 **Read all causes together.** The original `reason` and `cause` remain available. In `causes[]`, each entry describes its `source`, `reason` and `scope`. A file and line, setting or dependency provide context when available. `files` lists known test files in `owners`, `suite` indicates shared scope and `unknown` indicates missing attribution. Check `sharedBy` for common roots. Owners describe individual inputs. Other causes can still require the entire suite. With an incomplete graph, a dependency shown beside a potential environment read identifies a gap that widened the search. It does not establish a direct import.
 
-`observedReads` maps project-relative paths to readers. An empty string indicates a read without a verified test caller. An absent path says nothing about unexecuted branches. Plans use saved evidence. A completed indexed run can include newly collected reads.
+`observedReads` maps project-relative paths to readers. An empty string indicates a read without a verified test caller. An absent path says nothing about unexecuted branches. A static import alone does not establish execution.
+
+In `causes[]`, `potential: true` marks a project-wide candidate that Testfold could not link to the suite. The CLI groups these entries by count. Redirect `--plan` stdout for the complete list. Diagnose the reported graph gaps first. A single gap can bring hundreds of candidates into scope without establishing any direct edges. An unmarked cause can still come from static analysis. Use `observedReads` to check actual file reads. Plans use saved evidence. A completed indexed run can include newly collected reads.
 
 `indexing.durationMs` measures the planning snapshot, including file hashing and dependency analysis. `indexing.entries` counts indexed paths, including directories. Indexed suites share this cost, so do not add their times together. The measurement excludes CLI startup, config loading, test execution and the final stability check. Explicit filters and unindexed commands can skip the snapshot. The same fields appear in `suite.selection` after execution.
 

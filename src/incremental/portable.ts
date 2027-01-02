@@ -46,7 +46,14 @@ const schema = z.object({
     requests: z
       .record(
         path,
-        z.array(z.object({ id: digest, line: z.number().int().positive(), kind: z.string() })),
+        z.array(
+          z.object({
+            id: digest,
+            line: z.number().int().positive(),
+            kind: z.string(),
+            target: path.optional(),
+          }),
+        ),
       )
       .optional(),
     typeOnly: edges.optional(),
