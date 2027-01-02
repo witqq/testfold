@@ -5,6 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync, readdirSync, lstatSync, existsSync } from 'node:fs';
 import { relative, resolve, join, sep, matchesGlob } from 'node:path';
 import { isBuiltin, createRequire, findPackageJSON } from 'node:module';
+import { pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
 import type { Node } from 'typescript';
 import { framework, type Check, type Policy } from './engine.js';
@@ -366,7 +367,7 @@ export function snapshot(cwd: string, artifacts: string, base?: string, previous
             unresolvedImport();
           } else if (!erased) {
             // npm aliases can install the same package under a different name.
-            const manifest = findPackageJSON(target);
+            const manifest = findPackageJSON(pathToFileURL(target));
             if (manifest) {
               if (!packages.has(manifest))
                 packages.set(manifest, JSON.parse(readFileSync(manifest, 'utf8')).name);

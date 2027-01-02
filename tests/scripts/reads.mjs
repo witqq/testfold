@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import {
   existsSync,
+  symlinkSync,
   mkdirSync,
   writeFileSync,
   readFileSync,
@@ -435,18 +436,20 @@ for (const [mode, op] of Object.entries(scenarios)) {
   };
   assert.deepEqual(await failures(false), await failures(true));
   // A passing direct consumer used to turn a missed stdin failure into success.
-  write(
-    'build.ts',
-    readFileSync(join(cwd, 'build.ts'), 'utf8').replace("'esbuild'", "'esbuild/lib/main.js'"),
-  );
+  const originalBuild = readFileSync(join(cwd, 'build.ts'), 'utf8');
+  mkdirSync(join(cwd, 'node_modules'), { recursive: true });
+  symlinkSync(resolve('node_modules/esbuild'), join(cwd, 'node_modules/builder'), 'dir');
   write(
     'direct.test.ts',
     imports + "import {score} from './score';test('direct',()=>expect(score).toBeGreaterThan(0))",
   );
   rmSync(join(cwd, 'entry.test.ts'));
-  write('score.ts', 'export const score=7');
-  assert.equal((await runner.run()).exitCode, 0);
-  write('score.ts', 'export const score=8');
-  assert.deepEqual(await failures(false, 1), await failures(true, 1));
+  for (const request of ['esbuild/lib/main.js', 'builder']) {
+    write('build.ts', originalBuild.replace("'esbuild'", "'" + request + "'"));
+    write('score.ts', 'export const score=7');
+    assert.equal((await runner.run()).exitCode, 0);
+    write('score.ts', 'export const score=8');
+    assert.deepEqual(await failures(false, 1), await failures(true, 1));
+  }
   rmSync(cwd, { recursive: true });
 }
