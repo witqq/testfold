@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import {
+  chmodSync,
   copyFileSync,
   mkdirSync,
   mkdtempSync,
@@ -88,7 +89,7 @@ function compareFailure(actual, reference) {
 }
 try {
   for (const engine of ['jest', 'vitest']) {
-    const { write, run } = project(engine);
+    const { dir, write, run } = project(engine);
     const api =
       engine === 'vitest'
         ? "import {test,expect} from 'vitest';import fs from 'node:fs';"
@@ -96,14 +97,22 @@ try {
     if (engine === 'jest')
       write('jest.config.cjs', "module.exports={testEnvironment:'node',transform:{}}");
     write('guide.md', 'small');
+    chmodSync(join(dir, 'guide.md'), 0o755);
     write('notes.md', 'small');
     write(
       'A.test.js',
-      api + "const row={paths:[]};test('size',()=>expect(fs.statSync('guide.md').size).toBe(5))",
+      api +
+        "const row={paths:[]};test('size',()=>{expect(fs.statSync('guide.md').size).toBe(5);if(process.platform!=='win32')expect(fs.statSync('guide.md').mode & 64).toBe(64)})",
     );
     run(0);
     write('notes.md', 'longer');
     assert.equal(run(0).selection.reused, 2);
+    if (process.platform !== 'win32') {
+      chmodSync(join(dir, 'guide.md'), 0o644);
+      compareFailure(run(1), run(1, {}, '--full'));
+      chmodSync(join(dir, 'guide.md'), 0o755);
+      run(0);
+    }
     write('guide.md', 'longer');
     const changed = run(1);
     assert.equal(changed.selection.reused, 1, JSON.stringify(changed.selection.causes));

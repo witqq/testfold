@@ -155,7 +155,11 @@ export function snapshot(
     cwd,
     artifacts,
     (path, file, regular) => {
-      if (regular) files[file] = createHash('sha256').update(readFileSync(path)).digest('hex');
+      if (regular)
+        files[file] = createHash('sha256')
+          .update(String(lstatSync(path).mode) + '\0')
+          .update(readFileSync(path))
+          .digest('hex');
       else {
         unsupported ??= file;
         unsupportedEntries.push(file);
@@ -1005,19 +1009,9 @@ export function choose(
         // The actual Jest resolver already attested these imports, including
         // mapper order. Never extend that proof to an unobserved request.
         for (const file of scope.roots) if (!scope.gaps.has(file)) unresolved.delete(file);
-        // A type-only chain remains available for edits to its source, but
-        // an erased request cannot load code at runtime.
-        for (const file of traversed) {
-          if (
-            [before, inputs].every(
-              (g) =>
-                g.requests?.[file]?.length &&
-                !g.opaque?.includes(file) &&
-                g.requests[file]!.every((r) => r.kind === 'Type-only import'),
-            )
-          )
-            unresolved.delete(file);
-        }
+        // Traversal for source edits also includes erased type edges.
+        // Only modules in the runtime graph can introduce loader gaps.
+        for (const file of traversed) if (!scope.roots.has(file)) unresolved.delete(file);
       }
       // Testfold loads its own config outside Vite. A helper can feed a hook
       // and also be imported by a single test. The hook affects the suite.
