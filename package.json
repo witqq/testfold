@@ -90,7 +90,7 @@
   "dependencies": {
     "dotenv": "^17.4.2",
     "minimist": "^1.2.8",
-    "tsx": "^4.23.13",
+    "tsx": "^4.23.18",
     "typescript": "^6.0.3",
     "zod": "^4.5.4"
   },
