@@ -949,6 +949,14 @@ export function choose(
           !Object.keys(graph.settings ?? {}).some((path) => dirty.has(path))
         )
           continue;
+        // Report the owning compiler config when a command inherits a changed preset.
+        if (command && !Object.values(graph.settings ?? {}).includes('invalid JSON')) {
+          for (const [file, presets] of Object.entries(graph.edges)) {
+            if (!compilerConfig.test(file)) continue;
+            const dependency = presets.find((preset) => dirty.has(preset));
+            if (dependency) return full('Compiler configuration changed', { file, dependency });
+          }
+        }
         const file = Object.keys(graph.settings ?? {}).find((f) => /\.jsonc?$/i.test(f));
         return full(
           'Shared setup or custom resolution',
