@@ -341,7 +341,7 @@ export class Session {
         policy.adapter ||
         Object.values(s.environments ?? {}).some((env) => env.urlExtractor);
       const configuration = hash([
-        s.incremental && s.incremental.coverage ? 'config-v48-service' : 'config-v46-watch-owners',
+        'config-v49-process-methods',
         callbacks && !portable ? this.instance : undefined,
         extra,
         s,

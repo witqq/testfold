@@ -144,6 +144,30 @@ function readEnvironment(
       !ts.isExpressionStatement(call.parent)
     );
   }
+  // A replacement method can read this.env even if the original only
+  // returned a measurement. Include writes inside destructuring targets.
+  function assigned(member: Node) {
+    for (let node = member; node.parent; node = node.parent) {
+      const p = node.parent;
+      if (ts.isBinaryExpression(p))
+        return (
+          p.left === node &&
+          p.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+          p.operatorToken.kind <= ts.SyntaxKind.LastAssignment
+        );
+      if (ts.isForOfStatement(p) || ts.isForInStatement(p)) return p.initializer === node;
+      if (
+        !transparent(p) &&
+        !ts.isArrayLiteralExpression(p) &&
+        !ts.isObjectLiteralExpression(p) &&
+        !ts.isPropertyAssignment(p) &&
+        !ts.isSpreadElement(p) &&
+        !ts.isSpreadAssignment(p)
+      )
+        return false;
+    }
+    return false;
+  }
   function processObject(node: Node) {
     node = unwrap(node);
     if (ts.isIdentifier(node)) return processes.has(node.text) && !localBinding(node);
@@ -260,7 +284,13 @@ function readEnvironment(
           key === 'geteuid' ||
           key === 'getgid' ||
           key === 'getegid';
-      if (!key || key === 'default' || key === moduleLoader || exposesReceiver(parent, key, scalar))
+      if (
+        !key ||
+        key === 'default' ||
+        key === moduleLoader ||
+        (!meta && scalar && assigned(parent)) ||
+        exposesReceiver(parent, key, scalar)
+      )
         mark(n, 'Indirect execution or global access');
     }
     if (

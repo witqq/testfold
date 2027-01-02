@@ -351,6 +351,22 @@ printf '%s' "$value"`,
     const failure = run(1, { TF_A: 'bad' });
     assert.equal(failure.selection.reused, 1);
     compareFailure(failure, run(1, { TF_A: 'bad' }, '--full'));
+    const replace =
+      engine === 'vitest' ? 'process.cpuUsage = read' : '({read: process["cpuUsage"]} = {read})';
+    write(
+      'A.test.js',
+      api +
+        `test('replacement',()=>{
+        const original=process.cpuUsage;
+        function read(){return {user:Number(this.env.TF_A||0),system:0}}
+        try { ${replace}; expect(process.cpuUsage().user).toBe(0) }
+        finally {process.cpuUsage=original}
+      })`,
+    );
+    run(0, {}, '--full');
+    const replaced = run(1, { TF_A: '1' });
+    assert.equal(replaced.selection.reused, 1);
+    compareFailure(replaced, run(1, { TF_A: '1' }, '--full'));
   }
   {
     const { write, run } = project('vitest');
