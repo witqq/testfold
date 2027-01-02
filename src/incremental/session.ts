@@ -341,7 +341,7 @@ export class Session {
         policy.adapter ||
         Object.values(s.environments ?? {}).some((env) => env.urlExtractor);
       const configuration = hash([
-        'config-v52-process-method-references',
+        'config-v53-jest-deferred-imports',
         callbacks && !portable ? this.instance : undefined,
         extra,
         s,
@@ -853,8 +853,14 @@ export class Session {
       const retry = !!tests && !prepared;
       const observed = observeCommand(command, dir, this.cwd, this.root);
       const engine = framework(command.command);
+      const deferred =
+        engine === 'jest'
+          ? Object.entries(state.inputs.requests ?? {}).flatMap(([file, requests]) =>
+              requests.flatMap(({ id, literal }) => (literal ? [[file, id, ...literal]] : [])),
+            )
+          : [];
       if (
-        this.callFiles.size &&
+        (this.callFiles.size || deferred.length) &&
         !j.policy.adapter &&
         !j.policy.unit &&
         (engine === 'vitest' || engine === 'jest') &&
@@ -862,10 +868,14 @@ export class Session {
       ) {
         const output = join(dir, 'calls');
         mkdirSync(output, { mode: 0o700 });
-        writeFileSync(join(output, 'files'), JSON.stringify([...this.callFiles]), {
-          mode: 0o600,
-          flag: 'wx',
-        });
+        writeFileSync(
+          join(output, 'files'),
+          JSON.stringify({ files: [...this.callFiles], deferred }),
+          {
+            mode: 0o600,
+            flag: 'wx',
+          },
+        );
         Object.assign(observed.env, { TESTFOLD_CALL_EVENTS: output });
       }
       // A CLI reporter overrides configured reporters. Without an explicit

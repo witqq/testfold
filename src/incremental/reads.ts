@@ -14,6 +14,7 @@ const observation = z.object({
   gaps: z.array(z.enum(observationGaps)).optional(),
   separator: z.enum([' ', ' > ']),
   shared: observedInputs,
+  deferred: z.array(z.tuple([z.string(), digest, z.string()])).optional(),
   cases: z.array(z.tuple([digest, observedInputs])),
 });
 const records = z.array(
@@ -171,7 +172,7 @@ export function incorporateReads(dir: string, state: Index, checks: Check[]) {
               if (id) tests[id] = reads;
             }
             if (Object.keys(tests).length === group.length)
-              current[file] = { tests, shared: data.shared };
+              current[file] = { tests, shared: data.shared, deferred: data.deferred };
           } else delete current[file];
           if (!current[file] && group.length) {
             const gaps = (state.observationGaps ??= Object.create(null));

@@ -93,6 +93,62 @@ function compareFailure(actual, reference, count = 1) {
 }
 try {
   {
+    const { write, run } = project('jest');
+    const esm = { NODE_OPTIONS: '--experimental-vm-modules' };
+    write('testfold.config.mjs', "export default {suites:[{name:'unit',type:'jest',workers:2}]}");
+    const config = (target) =>
+      write(
+        'jest.config.cjs',
+        `module.exports={
+      extensionsToTreatAsEsm:['.ts'], setupFilesAfterEnv:['<rootDir>/setup.ts'],
+      moduleNameMapper:{'^@sample/tools$':'<rootDir>/${target}.ts'},
+      transform:{'^.+[.]ts$':['@swc/jest',{jsc:{parser:{syntax:'typescript'},target:'es2022'},module:{type:'es6'}}]}}`,
+      );
+    config('first');
+    write('setup.ts', 'globalThis.ready=true');
+    write(
+      'loader.ts',
+      `export async function read(value?:number) {
+      return value ?? (await import('@sample/tools')).value;
+    }`,
+    );
+    write('first.ts', 'export const value=8');
+    write('second.ts', 'export const value=9');
+    write(
+      'A.test.js',
+      "test('enumerate',()=>expect(Object.keys(process.env).length).toBeGreaterThan(0))",
+    );
+    const reader = `import {read} from './loader.ts';
+      test('value',async()=>expect(await read(process.env.TF_A?undefined:7)).toBe(7))`;
+    write('left.test.ts', reader);
+    write('right.test.ts', reader);
+    const base = run(0, esm, '--full').selection;
+    assert(!base.observedReads['first.ts']);
+    for (let i = 0; i < 2; i++) {
+      const warm = run(0, esm).selection;
+      assert.deepEqual(
+        warm.results.map((t) => t.file),
+        ['A.test.js'],
+      );
+      assert.equal(warm.reused, 3);
+    }
+    const active = { ...esm, TF_A: '1' };
+    const first = run(1, active);
+    assert.equal(first.selection.reused, 1);
+    compareFailure(first, run(1, active, '--full'), 2);
+    write('first.ts', 'export const value=7');
+    run(0, active, '--full');
+    config('second');
+    const switched = run(1, active);
+    assert.equal(switched.selection.reused, 0);
+    compareFailure(switched, run(1, active, '--full'), 2);
+    // One reader's incomplete observations cannot be repaired by its sibling.
+    write('right.test.ts', 'Object.keys(process.env);' + reader);
+    run(0, esm, '--full');
+    assert.equal(run(0, esm).selection.reused, 1);
+    compareFailure(run(1, active), run(1, active, '--full'), 2);
+  }
+  {
     const { dir, write, run } = project('jest');
     mkdirSync(join(dir, 'nested'));
     const config = 'nested/tsconfig.json';

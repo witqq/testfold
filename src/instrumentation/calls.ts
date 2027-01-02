@@ -18,7 +18,7 @@ export function observeCalls(root: string, output: string, path?: string) {
   if (!path) return;
   const file = relative(root, path).replaceAll('\\', '/');
   try {
-    if (!JSON.parse(readFileSync(join(output, 'files'), 'utf8')).includes(file)) return;
+    if (!JSON.parse(readFileSync(join(output, 'files'), 'utf8')).files.includes(file)) return;
   } catch {
     return;
   }

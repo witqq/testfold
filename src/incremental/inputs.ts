@@ -11,6 +11,7 @@ import { createHash } from 'node:crypto';
 import type { Node } from 'typescript';
 import { framework, type Check, type Policy } from './engine.js';
 import type { Suite, SuiteResult } from '../config/types.js';
+import type { DeferredImport } from '../instrumentation/case-inputs.js';
 import type { ViteGraph } from './vite.js';
 
 const frameworkLoaders = new Set([
@@ -42,6 +43,7 @@ const sharedKey = (key: string): key is FrameworkKey =>
 
 interface ModuleRequest {
   staticImport?: boolean;
+  literal?: [number, number];
   id: string;
   line: number;
   kind: string;
@@ -354,7 +356,7 @@ export function snapshot(
     }
     let factoryCalls: Set<Node> | undefined;
     let loader: ReturnType<typeof fixedRequire> | undefined;
-    function add(n?: Node, native = false, erased = false, esmImport = false) {
+    function add(n?: Node, native = false, erased = false, esmImport = false, deferred = false) {
       const targets = erased ? types : imports;
       if (!n || !ts.isStringLiteralLike(n)) {
         unknown.push(file);
@@ -378,6 +380,10 @@ export function snapshot(
         if (native) nativeRequests.add(file);
         (requests[file] ??= []).push({
           staticImport: esmImport || erased,
+          literal:
+            deferred && file.endsWith('.ts') && /^(?:@[\w.-]+\/)?[\w-]+(?:\/[\w.-]+)*$/.test(spec)
+              ? [n!.getStart(ast) + 1, n!.getEnd() - 1]
+              : undefined,
           id: createHash('sha256').update(spec).digest('hex'),
           line: ast.getLineAndCharacterOfPosition(n!.getStart(ast)).line + 1,
           kind: erased
@@ -620,7 +626,13 @@ export function snapshot(
           !ts.isStringLiteralLike(arg) ||
           !arg.text.startsWith('.')
         )
-          add(arg, n.expression.kind !== ts.SyntaxKind.ImportKeyword);
+          add(
+            arg,
+            n.expression.kind !== ts.SyntaxKind.ImportKeyword,
+            false,
+            false,
+            n.expression.kind === ts.SyntaxKind.ImportKeyword && n.arguments.length === 1,
+          );
       }
       ts.forEachChild(n, (child) => visit(child, n, preparing));
     }
@@ -669,7 +681,10 @@ export interface Index {
   serviceSources?: string[];
   served?: string[];
   observationGaps?: Record<string, import('../instrumentation/case-inputs.js').ObservationGap[]>;
-  caseReads?: Record<string, { shared: CaseReads; tests: Record<string, CaseReads> }>;
+  caseReads?: Record<
+    string,
+    { shared: CaseReads; tests: Record<string, CaseReads>; deferred?: DeferredImport[] }
+  >;
   calls?: Trace;
   vitest?: ViteGraph;
   missingViteGraph?: boolean;
@@ -773,6 +788,20 @@ export function environmentScope(
     ]),
   );
   const gaps = new Set<string>();
+  const deferred = new Map<string, Map<string, Map<string, string>>>();
+  if (engine === 'jest' && !state.incompleteJournal) {
+    for (const [owner, reads] of Object.entries(state.caseReads ?? {})) {
+      for (const [file, id, target] of reads.deferred ?? []) {
+        if (!Object.hasOwn(inputs.files, target)) continue;
+        if (!deferred.has(file)) deferred.set(file, new Map());
+        const requests = deferred.get(file)!;
+        if (!requests.has(id)) requests.set(id, new Map());
+        const targets = requests.get(id)!;
+        targets.set(owner, targets.has(owner) ? '' : target);
+      }
+    }
+  }
+  const candidates = new Set<string>();
   const verified = new Set<ModuleRequest>();
   // A request witnessed before a resolver, file or inventory change cannot
   // certify the new graph. Require a new full observation in that case.
@@ -781,7 +810,7 @@ export function environmentScope(
     if (file === './') continue;
     const observed = engine === 'jest' ? state.resolutions?.[file] : undefined;
     const fixed = inputs.requests?.[file]?.filter((r) => r.kind === fixedLoader);
-    if (fixed?.length && observed && !opaque.has(file)) {
+    if (((fixed?.length && observed) || deferred.has(file)) && !opaque.has(file)) {
       sameTree ??=
         !inputs.base.length &&
         (inputs === state.inputs ||
@@ -789,7 +818,7 @@ export function environmentScope(
             Object.keys(inputs.files).every(
               (path) => inputs.files[path] === state.inputs.files[path],
             )));
-      if (sameTree) {
+      if (sameTree && fixed && observed) {
         for (const request of fixed) {
           const { id, target } = request;
           const paths = observed[id];
@@ -821,6 +850,23 @@ export function environmentScope(
       gaps.add(file);
     if (observed)
       for (const paths of Object.values(observed)) for (const dep of paths) edge(file, dep);
+    // A lookup is a possible edge, never a witnessed load. Keep the gap
+    // until ownership has been computed over the entire graph.
+    const lookups = deferred.get(file);
+    if (
+      sameTree &&
+      lookups &&
+      gaps.has(file) &&
+      !opaque.has(file) &&
+      !inputs.nativeRequests?.includes(file) &&
+      inputs.requests?.[file]?.every(
+        (r) => r.literal && !observed?.[r.id]?.length && lookups.has(r.id),
+      )
+    ) {
+      candidates.add(file);
+      for (const targets of lookups.values())
+        for (const target of targets.values()) if (target) edge(file, target);
+    }
     for (const graph of graphs)
       if (Object.hasOwn(graph.edges, file))
         for (const dep of graph.edges[file] ?? [])
@@ -851,6 +897,29 @@ export function environmentScope(
     return { scope, owners, sharedBy: sharedBy.length ? sharedBy : undefined } as const;
   }
   const isolated = (engine === 'jest' || !!vite?.isolated) && policy.unit !== 'command';
+  const incomplete = new Set(
+    state.tests
+      .filter(
+        (t) =>
+          t.status !== 'passed' ||
+          t.attempts.length !== 1 ||
+          !state.caseReads?.[t.file]?.tests[t.id],
+      )
+      .map((t) => t.file),
+  );
+  if (isolated) {
+    for (const file of candidates) {
+      const { scope, owners } = ownership(file);
+      if (scope !== 'files' || owners.some((owner) => incomplete.has(owner))) continue;
+      if (
+        [...deferred.get(file)!.values()].every(
+          (targets) =>
+            new Set(targets.values()).size === 1 && owners.every((owner) => targets.get(owner)),
+        )
+      )
+        gaps.delete(file);
+    }
+  }
   const gapOwners = new Set<string>();
   const localGaps =
     isolated &&
@@ -862,16 +931,6 @@ export function environmentScope(
     });
   // Child launches are recorded separately by the preloaded worker.
   // An import alone is insufficient evidence that a process executed.
-  const incomplete = new Set(
-    state.tests
-      .filter(
-        (t) =>
-          t.status !== 'passed' ||
-          t.attempts.length !== 1 ||
-          !state.caseReads?.[t.file]?.tests[t.id],
-      )
-      .map((t) => t.file),
-  );
   const untrackedReaders = new Map<string, string[]>();
   function untracked(file: string, kind?: string) {
     if (kind === 'Computed process environment key') return untrackedReaders.get(file);

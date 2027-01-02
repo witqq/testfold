@@ -21,6 +21,8 @@ export const inputsKey = Symbol.for('testfold.case-inputs');
 export const observedEnvironments = new WeakSet<object>();
 export type InputObserver = ReturnType<typeof workerInputs>;
 export type InputProcess = NodeJS.Process & { [inputsKey]?: InputObserver };
+// A potential local target, separate from module loads and actual reads.
+export type DeferredImport = [source: string, request: string, target: string];
 
 export function keyDigest(key: string) {
   return createHash('sha256').update(key).digest('hex');
@@ -65,6 +67,7 @@ export function workerInputs(root: string, append: (event: string[]) => void) {
         return;
       }
       const shared = reads();
+      const deferred: DeferredImport[] = [];
       const tests = new Map<string, ReturnType<typeof reads>>();
       const env = target.env;
       const gaps = new Set<ObservationGap>();
@@ -124,6 +127,7 @@ export function workerInputs(root: string, append: (event: string[]) => void) {
       source = file;
       common = shared;
       return {
+        deferred,
         run<T>(name: string | undefined, invoke: () => T): T {
           if (!name || active || tests.has(name)) {
             lost('Ambiguous test lifecycle');
@@ -157,6 +161,7 @@ export function workerInputs(root: string, append: (event: string[]) => void) {
               gaps: gaps.size ? [...gaps] : undefined,
               separator,
               shared: digest(shared),
+              deferred: deferred.length ? deferred : undefined,
               cases: [...tests].map(([name, entry]) => [keyDigest(name), digest(entry)]),
             }),
           ]);

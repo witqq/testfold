@@ -69,6 +69,9 @@ const schema = z.object({
           z.object({
             id: digest,
             staticImport: z.boolean().optional(),
+            literal: z
+              .tuple([z.number().int().nonnegative(), z.number().int().positive()])
+              .optional(),
             line: z.number().int().positive(),
             kind: z.string(),
             target: path.optional(),
