@@ -1,5 +1,5 @@
 import { watchReads } from './reads.js';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve, posix } from 'node:path';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
@@ -22,7 +22,11 @@ function testOnly(runtime = false) {
 }
 const key = Symbol.for('testfold.hit');
 type Runtime = typeof globalThis & { [key]?: (file: string, source?: string) => void };
-export function serverCoverage(data?: { root: string; prefix: string }) {
+export function serverCoverage(
+  data?: { serviceRevision?: string } & (
+    { root: string; prefix: string } | { root?: never; prefix?: never }
+  ),
+) {
   const dir = testOnly(true);
   const runtime = globalThis as Runtime;
   if (runtime[key]) throw Error('Coverage already active');
@@ -41,7 +45,15 @@ export function serverCoverage(data?: { root: string; prefix: string }) {
     }
   }
   const incomplete = () => record('incomplete');
-  emit(dir, 'open', instance);
+  emit(
+    dir,
+    'open',
+    instance,
+    [],
+    [],
+    [],
+    data?.serviceRevision ? digest(data.serviceRevision) : undefined,
+  );
   // Before dispatch, all clients depend on setup. Later unbound callbacks
   // may be lost request work and must invalidate the trace.
   const startup = new Set<string>();
@@ -61,7 +73,7 @@ export function serverCoverage(data?: { root: string; prefix: string }) {
     }
   };
   const stop =
-    data &&
+    data?.root !== undefined &&
     watchReads(
       resolve(data.root),
       (kind, file) => {
@@ -74,6 +86,16 @@ export function serverCoverage(data?: { root: string; prefix: string }) {
     );
   return {
     request<T>(req: IncomingMessage, res: ServerResponse, handle: () => T) {
+      // Setup requests are common inputs. Never classify readiness by URL.
+      if (!started && !closed && existsSync(join(dir, '.preparing'))) {
+        active++;
+        const done = () => {
+          active--;
+          if (!res.writableFinished || started) incomplete();
+        };
+        res.once('close', done);
+        return handle();
+      }
       started = true;
       const supplied = req.headers['x-testfold-id'];
       const id = supplied ?? randomUUID();
@@ -100,7 +122,7 @@ export function serverCoverage(data?: { root: string; prefix: string }) {
       await drain();
       if (active || closed) incomplete();
       closed = true;
-      stop?.();
+      if (stop) stop();
       if (lost) return;
       emit(dir, 'close', instance, [], [], manifest);
     },

@@ -37,7 +37,7 @@ export class SharedReads {
       hooks.deregister();
     }
   }
-  async during<T>(cwd: string, call: () => T): Promise<Awaited<T>> {
+  async during<T>(cwd: string, call: () => T, onChild?: () => void): Promise<Awaited<T>> {
     const stop = watchReads(
       cwd,
       (kind, path) => {
@@ -48,7 +48,7 @@ export class SharedReads {
       { inventory: true },
     );
     try {
-      return await this.observeChildren(call);
+      return await (onChild ? duringChildObservation(onChild, call) : this.observeChildren(call));
     } finally {
       stop();
     }

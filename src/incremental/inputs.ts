@@ -41,6 +41,7 @@ const sharedKey = (key: string): key is FrameworkKey =>
   key !== 'invalid JSON' && (frameworkKeys as readonly string[]).includes(key);
 
 interface ModuleRequest {
+  staticImport?: boolean;
   id: string;
   line: number;
   kind: string;
@@ -375,6 +376,7 @@ export function snapshot(
         unknown.push(file);
         if (native) nativeRequests.add(file);
         (requests[file] ??= []).push({
+          staticImport: esmImport || erased,
           id: createHash('sha256').update(spec).digest('hex'),
           line: ast.getLineAndCharacterOfPosition(n!.getStart(ast)).line + 1,
           kind: erased
@@ -662,6 +664,9 @@ export interface CaseReads {
   files: string[];
 }
 export interface Index {
+  serviceRevision?: string;
+  serviceSources?: string[];
+  served?: string[];
   caseReads?: Record<string, { shared: CaseReads; tests: Record<string, CaseReads> }>;
   calls?: Trace;
   vitest?: ViteGraph;
@@ -1079,6 +1084,27 @@ export function choose(
           !/(test|spec)\.[cm]?[jt]sx?$/.test(f),
       );
       const unresolved = new Set([...before.unknown, ...inputs.unknown]);
+      // A handler that actually ran loaded its static imports in the
+      // verified service image. Only handler edits may use this evidence.
+      // Local edges and shared reads still take precedence.
+      const served = new Set(state.served);
+      if (policy.coverage && state.serviceRevision && [...dirty].every((f) => served.has(f))) {
+        for (const file of served) {
+          const prior = before.requests?.[file];
+          const current = inputs.requests?.[file];
+          if (
+            prior?.length &&
+            current?.length === prior.length &&
+            ![inputs, before].some(
+              (g) => g.opaque?.includes(file) || g.nativeRequests?.includes(file),
+            ) &&
+            current.every(
+              (req, i) => req.staticImport && prior[i]?.staticImport && req.id === prior[i]?.id,
+            )
+          )
+            unresolved.delete(file);
+        }
+      }
       if (scope?.isolated && !vite) {
         // The actual Jest resolver already attested these imports, including
         // mapper order. Never extend that proof to an unobserved request.

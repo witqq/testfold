@@ -326,6 +326,19 @@ Use a Jest suite with `incremental: { coverage: true }` and `NODE_ENV=test`. Kee
 
 Requests in global hooks, concurrent or repeated attempts, redirects, unclosed streams and unsupported transports can leave gaps. Use `incremental: false` if traffic can bypass observation. Creating a client in `beforeAll` is fine when it sends requests only during tests. A transport that keeps an open connection across tests needs a separate way to prove which test caused each server operation.
 
+### Verify a separately built service
+
+For a coverage suite that starts its own test containers, use the existing build digest. Include the image, common configuration and shared runtime inputs. Keep individually instrumented handlers separate only if your build verifies that each deployed handler corresponds to its current source. If the image is indivisible, use its full digest and expect an image change to run the suite.
+
+- Have each test server call `serverCoverage({ serviceRevision })` with its actual build identity before loading the application.
+- In `beforeReuse`, verify the intended deployment against the build and its inputs, even when the container has yet to start. Return `{ ok: true, serviceRevision }`.
+- In `beforeSuite`, start the service, check readiness, verify the running image and mounted files and return the same shape using the observed revision. Return `{ ok: false, error }` for a failed check.
+- Close and drain every server in `afterSuite`. Keep the event mount private until the suite completes.
+
+If the compiler already generates a manifest of separately instrumented handlers, pass its `serviceSources` alongside `serviceRevision` from both guards. Use pairs of project-relative paths and SHA-256 hex digests of the exact UTF-8 inputs to `instrument`. Testfold verifies the source bytes separately from application reads. Keep actual reads in the guards when those files also influence shared setup. Only independently deployed handlers belong in this manifest. Include shared data, libraries, top-level effects and other runtime inputs in the verified common build. Missing local resolution of an unchanged static import can be satisfied by the verified service build for an executed handler. Dynamic loaders still require tracking.
+
+A missing or changed revision at reuse or startup expands selection. A readiness failure or a mismatch between the verified revision and the server report fails the run. Validated coverage lets these lifecycle hooks manage processes without making them test dependencies. Commands launched by tests or global configuration keep their usual tracking. The revision supplements the request journal and never certifies missing events. Ordinary local suites need no service revision.
+
 ### Node setup
 
 In the suite preparation hook give a **separate test build process** `NODE_ENV=test` and the suite's `TESTFOLD_COVERAGE_DIR`. Transform each application module with `instrument(code, projectRelativePath)` from `testfold/server` and write the returned ESM into that build. Keep generated code, maps, the event directory and instrumentation imports out of production. Mount the build read-only and mount that same event directory writable at the server's `TESTFOLD_COVERAGE_DIR`. Restrict the test server to the isolated test network.
@@ -345,7 +358,7 @@ If the application must exercise its `NODE_ENV=production` branches, keep the co
 
 The collector checks the source hash of each recorded function against the working tree. A mismatch fails the run. A warm reuse can skip server startup entirely, so a persistent endpoint must also verify the build and its inputs in `beforeReuse` and `beforeSuite`. Return `{ ok: false, error: 'Stale build' }` when that check fails. If there is no reliable way to check the endpoint, disable reuse.
 
-Instrumented calls before the first request are shared by all observed tests. Later calls without an active request invalidate coverage. Wrap all application requests before dispatch. The transform records entries into functions with the current request context. AsyncLocalStorage carries the ID. It cannot partition global V8 counters. Cover top-level statements outside instrumented functions, shared values, indirect reads and uninstrumented code with broad explicit rules. Call `coverage.incomplete()` for any lost work or incomplete instrumentation. Disable reuse if the integration cannot guarantee these boundaries.
+Instrumented initialization and readiness requests during `beforeSuite` are shared by all observed tests. Finish readiness checks before returning from the hook. Once tests start, an extra request without a matching client or a late callback without a request context invalidates coverage. Wrap all application requests before dispatch. The transform records entries into functions with the current request context. AsyncLocalStorage carries the ID. It cannot partition global V8 counters. Cover top-level statements outside instrumented functions, shared values, indirect reads and uninstrumented code with broad explicit rules. Call `coverage.incomplete()` for any lost work or incomplete instrumentation. Disable reuse if the integration cannot guarantee these boundaries.
 
 In `afterSuite`, stop accepting requests, await server shutdown, then `await coverage.close(drainJobs)` in the server process. The drain callback must wait for all registered work. Wait for every process to exit before returning from the hook. See [the server example](../tests/fixtures/browser/server.mjs). Incomplete attempts, missing request pairs, missing hits, a missing close manifest or background hits after response completion force broad selection on changes. A failed hook remains an infrastructure failure.
 

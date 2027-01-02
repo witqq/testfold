@@ -245,7 +245,9 @@ function readEnvironment(
     const meta = ts.isMetaProperty(n) && importMeta(n);
     if (meta || (reference && processObject(n))) {
       const key = property(parent, target);
-      const scalar = meta ? key === 'resolve' : key === 'cwd' || key === 'uptime';
+      const scalar = meta
+        ? key === 'resolve'
+        : key === 'cwd' || key === 'uptime' || key === 'memoryUsage';
       if (!key || key === 'default' || key === moduleLoader || exposesReceiver(parent, key, scalar))
         mark(n, 'Indirect execution or global access');
     }

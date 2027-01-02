@@ -36,7 +36,8 @@ import { Effects } from './effects.js';
 import { SharedReads } from './shared.js';
 import { History } from './history.js';
 import { refineSelection, warnings } from './diagnostics.js';
-import { collect } from '../instrumentation/collect.js';
+import { digest } from '../instrumentation/events.js';
+import { collect, confirmsService, verifySources } from '../instrumentation/collect.js';
 
 type Invoke = (suite: Suite, args: string[], rediscover?: boolean) => Promise<SuiteResult>;
 type Prepared = { tests: Check[]; args: string[]; list?: string; discover: boolean };
@@ -67,6 +68,10 @@ type Job = {
   checks?: Check[];
   jestCoverage?: boolean;
   marker?: string;
+  serviceRevision?: string;
+  serviceSources?: readonly (readonly [string, string])[];
+
+  serviceChild?: boolean;
 };
 const selected = (o: RunOptions) =>
   !!(
@@ -225,13 +230,66 @@ export class Session {
   ) {
     this.root = resolve(cwd, config.artifactsDir);
   }
-  async observe<T>(call: () => T) {
-    return this.inputs ? this.shared.during(this.cwd, call) : call();
+  async observe<T>(call: () => T, suite?: Suite) {
+    const j = suite && this.jobs.get(suite.name);
+    const lifecycle =
+      j?.policy.coverage && this.config.hooks?.beforeReuse && this.config.hooks.beforeSuite
+        ? () => {
+            j.serviceChild = true;
+          }
+        : undefined;
+    return this.inputs ? this.shared.during(this.cwd, call, lifecycle) : call();
+  }
+  private mount(s: Suite, j: Job) {
+    if (!j.policy.coverage || j.marker) return;
+    const dir = join(s.env!.TESTFOLD_ARTIFACTS_DIR!, 'coverage');
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const marker = join(dir, '.active.json');
+    writeFileSync(marker, JSON.stringify({ run: s.env!.TESTFOLD_RUN_ID }), {
+      flag: 'wx',
+      mode: 0o600,
+    });
+    j.marker = marker;
+    j.dir = dir;
+    writeFileSync(join(dir, '.preparing'), '', { flag: 'wx', mode: 0o600 });
+    s.env!.TESTFOLD_COVERAGE_DIR = dir;
+  }
+  verifyService(
+    s: Suite,
+    phase: 'reuse' | 'start',
+    guard?: import('../config/types.js').GuardResult | void,
+  ) {
+    const j = this.jobs.get(s.name)!;
+    if (!j.policy.coverage) return;
+    const revision = guard?.serviceRevision;
+    const sources = guard?.serviceSources;
+    const files = sources ? verifySources(this.cwd, sources) : [];
+    if (phase === 'start') j.serviceSources = sources;
+    const current = typeof revision === 'string' && revision.trim() ? digest(revision) : undefined;
+    if (phase === 'start') j.serviceRevision = current;
+    if (!j.plan.reused) return;
+    if (
+      current === j.previous?.serviceRevision &&
+      hash(files) === hash(j.previous?.serviceSources ?? []) &&
+      (current ? phase === 'reuse' || confirmsService(j.dir!, current) : !j.serviceChild)
+    )
+      return;
+    // The guard can expand a proposed reuse before any test command runs.
+    j.plan = full('Service revision changed or unconfirmed');
+    j.causes = [{ source: 'selection', reason: j.plan.reason, scope: 'suite' }];
+    j.commands = undefined;
+    j.next = undefined;
+    this.mount(s, j);
+    s.env!.TESTFOLD_PLAN = JSON.stringify({ mode: 'full' });
   }
   close() {
     this.effects?.close();
     this.history?.close();
-    for (const job of this.jobs.values()) if (job.marker) rmSync(job.marker, { force: true });
+    for (const job of this.jobs.values())
+      if (job.marker) {
+        rmSync(job.marker, { force: true });
+        rmSync(join(job.dir!, '.preparing'), { force: true });
+      }
   }
   async plan(suites: Suite[]) {
     const o = this.options;
@@ -269,7 +327,7 @@ export class Session {
         policy.adapter ||
         Object.values(s.environments ?? {}).some((env) => env.urlExtractor);
       const configuration = hash([
-        s.incremental && s.incremental.coverage ? 'config-v47-http' : 'config-v46-watch-owners',
+        s.incremental && s.incremental.coverage ? 'config-v48-service' : 'config-v46-watch-owners',
         callbacks && !portable ? this.instance : undefined,
         extra,
         s,
@@ -661,14 +719,7 @@ export class Session {
         }
         continue;
       }
-      j.dir = join(s.env!.TESTFOLD_ARTIFACTS_DIR!, 'coverage');
-      if (j.policy.coverage) {
-        mkdirSync(j.dir, { recursive: true, mode: 0o700 });
-        const marker = join(j.dir, '.active.json');
-        writeFileSync(marker, JSON.stringify({ run }), { flag: 'wx', mode: 0o600 });
-        j.marker = marker;
-        s.env!.TESTFOLD_COVERAGE_DIR = j.dir;
-      }
+      this.mount(s, j);
       if (!j.adapter) continue;
       if (selected(this.options)) {
         this.history ??= new History(this.root, false);
@@ -684,6 +735,7 @@ export class Session {
   }
   async run(s: Suite, runCommand: Invoke): Promise<SuiteResult> {
     const j = this.jobs.get(s.name)!;
+    if (j.marker) rmSync(join(j.dir!, '.preparing'));
     const safeArgs = j.policy.external || j.policy.retries !== undefined ? j.single! : [];
     const ambiguous: Ambiguities = [];
     const adapter = j.reader;
@@ -1096,13 +1148,40 @@ export class Session {
       if (!j.seq) continue;
       const state = stable && results.exitCode <= 1 && j.next;
       if (state && state.inputs.sharedUnknown) state.incomplete = true;
-      if (state && j.policy.coverage && j.checks) {
-        const hits = collect(j.dir!, this.cwd, j.checks!, j.jestCoverage);
-        if (!hits) state.incomplete = true;
-        else
-          for (const [id, files] of Object.entries(hits)) {
-            state.hits[id] = [...new Set(files.flatMap((f) => readInputs(f, state.inputs.files)))];
-          }
+      // Check the actual server sources even on a filtered invocation,
+      // which deliberately has no reusable index.
+      if (j.policy.coverage && j.marker) {
+        const report = collect(j.dir!, this.cwd, j.checks ?? [], j.jestCoverage, j.serviceRevision);
+        const files = j.serviceSources ? verifySources(this.cwd, j.serviceSources) : [];
+        if (state && j.checks) {
+          state.serviceSources = files;
+          if (
+            files.some((f) => !Object.hasOwn(state.inputs.files, f)) ||
+            (files.length && !j.serviceRevision)
+          )
+            state.incomplete = true;
+          state.served = files.filter(
+            (file) =>
+              report?.verified.has(file) ||
+              (j.plan.selected &&
+                j.previous?.served?.includes(file) &&
+                j.previous.inputs.files[file] === state.inputs.files[file]),
+          );
+
+          state.serviceRevision = j.serviceRevision;
+          if (
+            (j.serviceChild && !j.serviceRevision) ||
+            (j.serviceRevision && !this.config.hooks?.beforeReuse)
+          )
+            state.incomplete = true;
+          if (!report) state.incomplete = true;
+          else
+            for (const [id, files] of Object.entries(report.hits)) {
+              state.hits[id] = [
+                ...new Set(files.flatMap((f) => readInputs(f, state.inputs.files))),
+              ];
+            }
+        }
       }
       if (state) j.bindEnvironment?.(state);
       if (result.selection && !selected(this.options)) {

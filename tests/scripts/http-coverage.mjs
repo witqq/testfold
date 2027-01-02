@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { Worker } from 'node:worker_threads';
 import { once } from 'node:events';
 import { readFileSync, mkdtempSync, writeFileSync, rmSync, mkdirSync } from 'node:fs';
@@ -24,6 +25,14 @@ let build = 0;
 let server;
 let stale = false;
 let requests;
+const sources = new Map();
+let revision = 'image-a';
+let installed;
+let reportBuild = true;
+let omit = false;
+let readiness = true;
+let guardCalls = 0;
+
 let mount;
 
 const handlers = new Map();
@@ -43,10 +52,28 @@ const runner = new TestRunner(
       },
     ],
     hooks: {
+      async beforeReuse() {
+        guardCalls++;
+        if (!readiness) return { ok: false, error: 'Service unavailable' };
+        return {
+          ok: true,
+          serviceSources: [...sources],
+          serviceRevision: omit ? undefined : revision,
+        };
+      },
       async beforeSuite(suite) {
+        if (installed) revision = installed;
+        // A process launched by the service manager must not be mistaken
+        // for a child launched from the test body.
+        assert.equal(spawnSync(process.execPath, ['-v']).status, 0);
         mount = suite.env.TESTFOLD_COVERAGE_DIR;
         server = new Worker(new URL('../fixtures/http-server.mjs', import.meta.url), {
-          workerData: { handlers, port: Number(new URL(origin).port) },
+          workerData: {
+            handlers,
+            revision: reportBuild ? revision : undefined,
+            broken: revision === 'image-b',
+            port: Number(new URL(origin).port),
+          },
           env: {
             ...process.env,
             NODE_ENV: 'production',
@@ -55,6 +82,8 @@ const runner = new TestRunner(
           },
         });
         await once(server, 'message');
+        assert.equal(await (await globalThis.fetch(origin + '/health')).text(), 'ready');
+        return { ok: true, serviceSources: [...sources], serviceRevision: revision };
       },
       async afterSuite() {
         const stopped = once(server, 'exit');
@@ -67,16 +96,18 @@ const runner = new TestRunner(
   },
   cwd,
 );
-async function run(code, full = false) {
+async function run(code, full = false, file) {
   requests = [];
   if (!stale)
     for (const name of ['startup', 'one', 'two']) {
       const file = name + '.ts';
       const output = join(artifactsDir, ++build + '.mjs');
-      writeFileSync(output, instrument(readFileSync(join(cwd, file), 'utf8'), file));
+      const code = readFileSync(join(cwd, file), 'utf8');
+      sources.set(file, createHash('sha256').update(code).digest('hex'));
+      writeFileSync(output, instrument(code, file));
       handlers.set('/' + name, pathToFileURL(output).href);
     }
-  const result = await runner.run(undefined, { full });
+  const result = await runner.run(undefined, { full, file });
   const suite = result.suites[0];
   assert.equal(result.exitCode, code, JSON.stringify(suite.failures));
   console.log(suite.selection.reason, requests, suite.selection.notCached);
@@ -88,7 +119,10 @@ try {
   const init =
     'class Settings {constructor(){globalThis.mode=process.env.NODE_ENV}} new Settings()';
   write('startup.ts', init);
-  const good = "export function answer(){return globalThis.mode==='production'?'ok':'wrong mode'}";
+  // A static dependency supplied only by the service image.
+  writeFileSync(join(artifactsDir, 'runtime.mjs'), "export const mode='production';");
+  const good =
+    "import {mode} from './runtime.mjs';export function stats(){return {memory:process.memoryUsage()}}export function answer(){return globalThis.mode===mode?'ok':'wrong mode'}";
   for (const name of ['one', 'two']) write(name + '.ts', good);
   const cases = `const http=require('node:http');
  let client;
@@ -113,9 +147,9 @@ try {
   assert.equal(repeat.reused, 2);
   assert.deepEqual(requests, []);
   for (const name of ['one', 'two']) {
-    write(name + '.ts', "export function answer(){return 'wrong'}");
+    write(name + '.ts', good.replace("'ok'", "'wrong'"));
     const actual = await run(1);
-    assert.deepEqual(requests, ['/' + name]);
+    assert.deepEqual(requests, ['/health', '/' + name]);
     const ref = await run(1, true);
     assert.equal(actual.reused, 1);
     assert.equal(actual.executed, 1);
@@ -131,13 +165,65 @@ try {
   assert.deepEqual(shared.results, (await run(1, true)).results);
   write('startup.ts', init);
   await run(0, true);
+  // Removing the import also changes the resolution evidence.
+  write('one.ts', "export function answer(){return 'wrong'}");
+  const graphChange = await run(1);
+  assert.equal(graphChange.executed, 2);
+  assert.deepEqual(graphChange.results, (await run(1, true)).results);
+  write('one.ts', good);
+  await run(0, true);
+  // A new common build must invalidate both an unchanged run and a
+  // partial selection planned against the old build.
+  revision = 'image-b';
+  const changed = await run(1);
+  assert.equal(changed.executed, 2);
+  assert.deepEqual(changed.results, (await run(1, true)).results);
+  revision = 'image-a';
+  await run(0, true);
+  reportBuild = false;
+  write('one.ts', good + ' // local');
+  const unverified = await run(0);
+  assert.equal(unverified.executed, 2);
+  assert.equal(unverified.notCached, 'Incomplete coverage');
+  reportBuild = true;
+  write('one.ts', good);
+  await run(0, true);
+  installed = 'image-b';
+  write('one.ts', good + ' // local');
+  const swapped = await run(1);
+  assert.equal(swapped.executed, 2);
+  assert.deepEqual(swapped.results, (await run(1, true)).results);
+  installed = undefined;
+  revision = 'image-a';
+  write('one.ts', good);
+  await run(0, true);
+  omit = true;
+  assert.equal((await run(0)).executed, 2);
+  omit = false;
+  readiness = false;
+  assert.equal((await runner.run()).exitCode, 2);
+  assert.ok(guardCalls > 0);
+  readiness = true;
   write('api.test.cjs', cases.replace('/one', '/redirect'));
   assert.equal((await run(0, true)).notCached, 'Incomplete coverage');
   write('api.test.cjs', cases + '\nbeforeAll(async()=>{await client()});');
   assert.equal((await run(0, true)).notCached, 'Incomplete coverage');
   write('api.test.cjs', cases);
+  write(
+    'api.test.cjs',
+    cases +
+      `\ntest('both',async()=>{await (await fetch(process.env.ORIGIN+'/one')).text();await (await fetch(process.env.ORIGIN+'/health')).text()})`,
+  );
+  assert.equal((await run(0, true)).notCached, 'Incomplete coverage');
+  write('api.test.cjs', cases);
+  // Also check stale handler bytes independently of the build manifest.
+  sources.clear();
   stale = true;
   write('one.ts', good + ' // different revision');
+  await assert.rejects(
+    run(0, false, 'api.test.cjs'),
+    /Server build differs from project input: one.ts/,
+  );
   await assert.rejects(run(0, true), /Server build differs from project input: one.ts/);
 } finally {
   await server?.terminate();

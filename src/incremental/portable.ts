@@ -38,6 +38,9 @@ const schema = z.object({
   missingViteGraph: z.boolean().optional(),
   environment: digest,
   configuration: digest,
+  serviceRevision: digest.optional(),
+  serviceSources: z.array(path).optional(),
+  served: z.array(path).optional(),
   variables: z.array(digest).optional(),
   observedValues: z.record(digest, digest).optional(),
   inputs: z.object({
@@ -63,6 +66,7 @@ const schema = z.object({
         z.array(
           z.object({
             id: digest,
+            staticImport: z.boolean().optional(),
             line: z.number().int().positive(),
             kind: z.string(),
             target: path.optional(),

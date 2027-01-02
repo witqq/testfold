@@ -346,7 +346,7 @@ See the [workflow](https://github.com/witqq/testfold/blob/master/.github/workflo
 
 ### Trace browser and server code
 
-For a private HTTP test service, set `incremental: { coverage: true }` and `NODE_ENV=test` on the Jest or Playwright suite. Jest associates Node HTTP and built-in fetch requests with the running test, even when a client was created in shared setup. No client wrapper is required. Requests outside the test, redirects, unfinished responses and missing observations prevent reuse. Use a fresh service built from current inputs or verify the running build in both `beforeSuite` and `beforeReuse`. See [Jest HTTP coverage](docs/TESTING.md#jest-http-coverage) for the server setup and its limits.
+For a private HTTP test service, set `incremental: { coverage: true }` and `NODE_ENV=test` on the Jest or Playwright suite. Jest associates Node HTTP and built-in fetch requests with the running test, even when a client was created in shared setup. No client wrapper is required. Requests outside the test, redirects, unfinished responses and missing observations prevent reuse. Use a fresh service built from current inputs or verify the running build in both `beforeSuite` and `beforeReuse`. See [Jest HTTP coverage](docs/TESTING.md#jest-http-coverage) and [verification for separately built services](docs/TESTING.md#verify-a-separately-built-service) for the server setup and its limits.
 
 For Playwright use Chromium and `use: { serviceWorkers: 'block' }`. Mount the suite's `TESTFOLD_COVERAGE_DIR` writable in the isolated Node test container. Use this same private directory for all attempts in the suite. Set the variable to the mounted path inside the container.
 

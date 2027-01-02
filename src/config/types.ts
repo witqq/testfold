@@ -56,6 +56,10 @@ export interface Suite {
 
 /** Guard result returned by hooks to influence suite success */
 export interface GuardResult {
+  /** Verified build identity of a private coverage service, supplied by both guards. */
+  serviceRevision?: string;
+  /** Build manifest of individually instrumented handlers, as project paths and SHA-256 digests. */
+  serviceSources?: readonly (readonly [string, string])[];
   /** afterSuite only. The guard repeats an existing assertion failure and reports no independent fault. */
   confirmsTestFailure?: boolean;
   ok: boolean;

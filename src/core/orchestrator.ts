@@ -272,7 +272,9 @@ export class Orchestrator {
     if (this.config.hooks?.beforeReuse && this.session?.reuses(suite)) {
       let error: string | undefined;
       try {
-        const guard = await this.observed(() => this.config.hooks!.beforeReuse!(suite));
+        const guard = await this.observed(() => this.config.hooks!.beforeReuse!(suite), suite);
+        if (guard === undefined || guard?.ok === true)
+          this.session.verifyService(suite, 'reuse', guard);
         if (guard !== undefined && guard?.ok !== true)
           error = guard?.error || 'beforeReuse guard failed';
       } catch {
@@ -302,7 +304,12 @@ export class Orchestrator {
     }
     // Run before hook and check guard result
     if (this.config.hooks?.beforeSuite) {
-      const guardResult = await this.observed(() => this.config.hooks!.beforeSuite!(suite));
+      const guardResult = await this.observed(() => this.config.hooks!.beforeSuite!(suite), suite);
+      this.session?.verifyService(
+        suite,
+        'start',
+        guardResult?.ok === true ? guardResult : undefined,
+      );
       if (
         guardResult &&
         typeof guardResult === 'object' &&
@@ -348,7 +355,10 @@ export class Orchestrator {
     this.completed.push(result);
     // Run after hook and check guard result
     if (this.config.hooks?.afterSuite) {
-      const guardResult = await this.observed(() => this.config.hooks!.afterSuite!(suite, result));
+      const guardResult = await this.observed(
+        () => this.config.hooks!.afterSuite!(suite, result),
+        suite,
+      );
       if (
         guardResult &&
         typeof guardResult === 'object' &&
@@ -377,8 +387,8 @@ export class Orchestrator {
     return result;
   }
 
-  private async observed<T>(call: () => T) {
-    return this.session ? this.session.observe(call) : call();
+  private async observed<T>(call: () => T, suite?: Suite) {
+    return this.session ? this.session.observe(call, suite) : call();
   }
 
   private async runCommand(suite: Suite, args: string[], rediscover = false): Promise<SuiteResult> {
